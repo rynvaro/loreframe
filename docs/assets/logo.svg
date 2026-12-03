@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-labelledby="title">
+  <title id="title">Loreframe logo</title>
+  <rect x="5" y="5" width="110" height="110" rx="25" fill="#171c2c"/>
+  <path d="M23 34 L57 22 L95 36 V84 L59 98 L23 84Z" fill="none" stroke="#a5b4fc" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M23 34 L59 47 L95 36 M59 47 V98" fill="none" stroke="#a5b4fc" stroke-width="2"/>
+  <path d="M36 57 L47 61 M36 67 L47 71 M36 77 L47 81" stroke="#a5b4fc" stroke-width="2" stroke-linecap="round"/>
+  <path d="M77 53 L80 64 L91 67 L80 70 L77 81 L74 70 L63 67 L74 64Z" fill="#c4b5fd"/>
+  <circle cx="59" cy="47" r="4" fill="#e0e7ff"/>
+</svg>
