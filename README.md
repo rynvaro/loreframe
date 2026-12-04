@@ -104,6 +104,30 @@ do not call a live provider. Frontend dependencies install from the lockfile
 (`npm ci`); intentional dependency updates use `npm install` outside the
 Makefile targets.
 
+## Work domain model and asset catalog
+
+`internal/work` owns the canonical authored work contract: `WorkDefinition`
+types, strict JSON decoding (size limit, duplicate keys, unknown fields,
+trailing data), typed variable values and conditions, layout/component/effect
+capability descriptors and complete reference validation. Validation collects
+structured errors (`code`, JSON `path`, message) instead of failing fast.
+`internal/assets` owns the approved catalog: `assets/catalog.json` plus
+immutable SVG files, verified at load by path containment, SHA-256 digest,
+dimensions and anchors.
+
+The canonical fixture is `testdata/works/quiet-bookshop/work.json`; it
+validates against the repository catalog. Additional valid and invalid JSON
+fixtures live in `internal/work/testdata/` and are exercised by table-driven
+tests, including duplicate keys, dangling references, invalid geometry,
+unsupported layouts/schema and unsafe or missing assets.
+
+Checks verified at this layer: R-03 (invalid kinds, fields, references and
+layout/placement combinations are rejected), R-09 and S-09 (missing, corrupt
+or traversing assets fail clearly; digests pin approved bytes), S-13 for work
+schema versions, and the backend half of R-11 (descriptors and validator
+agree by construction; the frontend half belongs to T11). Historical
+revision retention and DB schema versions belong to T04.
+
 ## Dependency pins
 
 - Axiom is pinned in `go.mod` to the reviewed source-inspection baseline

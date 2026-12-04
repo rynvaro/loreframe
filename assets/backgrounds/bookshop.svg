@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1000" viewBox="0 0 1500 1000" role="img" aria-label="A quiet bookshop interior with shelves, a counter and a window">
+  <title>The Quiet Bookshop</title>
+  <!-- Wall and floor -->
+  <rect x="0" y="0" width="1500" height="780" fill="#f3e6c8"/>
+  <rect x="0" y="780" width="1500" height="220" fill="#a97c50"/>
+  <rect x="0" y="780" width="1500" height="12" fill="#8a6240"/>
+  <!-- Rug -->
+  <rect x="520" y="830" width="460" height="130" rx="8" fill="#7d9b76"/>
+  <rect x="540" y="850" width="420" height="90" rx="6" fill="#93ad87"/>
+  <!-- Left bookshelf -->
+  <g>
+    <rect x="60" y="120" width="360" height="660" fill="#6b4a2f"/>
+    <rect x="76" y="136" width="328" height="628" fill="#8a6240"/>
+    <g>
+      <rect x="92" y="150" width="28" height="110" fill="#b3543f"/>
+      <rect x="124" y="150" width="22" height="110" fill="#3f6d8e"/>
+      <rect x="150" y="150" width="30" height="110" fill="#d9a441"/>
+      <rect x="184" y="150" width="24" height="110" fill="#5b7d4f"/>
+      <rect x="212" y="150" width="28" height="110" fill="#7a4a7d"/>
+      <rect x="244" y="150" width="22" height="110" fill="#b3543f"/>
+      <rect x="270" y="150" width="30" height="110" fill="#3f6d8e"/>
+      <rect x="304" y="150" width="24" height="110" fill="#d9a441"/>
+      <rect x="332" y="150" width="28" height="110" fill="#5b7d4f"/>
+      <rect x="364" y="150" width="24" height="110" fill="#7a4a7d"/>
+    </g>
+    <rect x="76" y="272" width="328" height="14" fill="#6b4a2f"/>
+    <g>
+      <rect x="92" y="300" width="26" height="110" fill="#3f6d8e"/>
+      <rect x="122" y="300" width="30" height="110" fill="#d9a441"/>
+      <rect x="156" y="300" width="22" height="110" fill="#b3543f"/>
+      <rect x="182" y="300" width="28" height="110" fill="#5b7d4f"/>
+      <rect x="214" y="300" width="24" height="110" fill="#7a4a7d"/>
+      <rect x="242" y="300" width="30" height="110" fill="#3f6d8e"/>
+      <rect x="276" y="300" width="22" height="110" fill="#d9a441"/>
+      <rect x="302" y="300" width="28" height="110" fill="#b3543f"/>
+      <rect x="334" y="300" width="24" height="110" fill="#5b7d4f"/>
+      <rect x="362" y="300" width="26" height="110" fill="#7a4a7d"/>
+    </g>
+    <rect x="76" y="422" width="328" height="14" fill="#6b4a2f"/>
+    <g>
+      <rect x="92" y="450" width="28" height="110" fill="#d9a441"/>
+      <rect x="124" y="450" width="24" height="110" fill="#5b7d4f"/>
+      <rect x="152" y="450" width="30" height="110" fill="#b3543f"/>
+      <rect x="186" y="450" width="22" height="110" fill="#3f6d8e"/>
+      <rect x="212" y="450" width="28" height="110" fill="#7a4a7d"/>
+      <rect x="244" y="450" width="24" height="110" fill="#d9a441"/>
+      <rect x="272" y="450" width="30" height="110" fill="#3f6d8e"/>
+      <rect x="306" y="450" width="22" height="110" fill="#5b7d4f"/>
+      <rect x="332" y="450" width="28" height="110" fill="#b3543f"/>
+      <rect x="364" y="450" width="24" height="110" fill="#7a4a7d"/>
+    </g>
+    <rect x="76" y="572" width="328" height="14" fill="#6b4a2f"/>
+    <g>
+      <rect x="92" y="600" width="30" height="110" fill="#3f6d8e"/>
+      <rect x="126" y="600" width="22" height="110" fill="#b3543f"/>
+      <rect x="152" y="600" width="28" height="110" fill="#d9a441"/>
+      <rect x="184" y="600" width="24" height="110" fill="#7a4a7d"/>
+      <rect x="212" y="600" width="30" height="110" fill="#5b7d4f"/>
+      <rect x="246" y="600" width="22" height="110" fill="#3f6d8e"/>
+      <rect x="272" y="600" width="28" height="110" fill="#b3543f"/>
+      <rect x="304" y="600" width="24" height="110" fill="#d9a441"/>
+      <rect x="332" y="600" width="28" height="110" fill="#5b7d4f"/>
+      <rect x="364" y="600" width="24" height="110" fill="#7a4a7d"/>
+    </g>
+  </g>
+  <!-- Framed picture on the middle wall -->
+  <g>
+    <rect x="560" y="180" width="180" height="130" fill="#6b4a2f"/>
+    <rect x="572" y="192" width="156" height="106" fill="#bcd6de"/>
+    <circle cx="680" cy="230" r="18" fill="#e8c85a"/>
+    <path d="M572 298 L640 250 L690 282 L720 258 L728 298 Z" fill="#5b7d4f"/>
+  </g>
+  <!-- Hanging sign above the counter -->
+  <g>
+    <line x1="700" y1="0" x2="700" y2="90" stroke="#6b4a2f" stroke-width="6"/>
+    <line x1="1000" y1="0" x2="1000" y2="90" stroke="#6b4a2f" stroke-width="6"/>
+    <rect x="620" y="90" width="460" height="70" rx="8" fill="#3f6d8e"/>
+    <text x="850" y="140" font-family="Georgia, serif" font-size="44" fill="#f3e6c8" text-anchor="middle">BOOKS</text>
+  </g>
+  <!-- Window -->
+  <g>
+    <rect x="1120" y="120" width="320" height="400" fill="#6b4a2f"/>
+    <rect x="1136" y="136" width="288" height="368" fill="#bcd6de"/>
+    <circle cx="1330" cy="200" r="34" fill="#e8c85a"/>
+    <path d="M1136 504 L1250 420 L1330 470 L1390 430 L1424 504 Z" fill="#7d9b76"/>
+    <rect x="1270" y="136" width="16" height="368" fill="#6b4a2f"/>
+    <rect x="1136" y="310" width="288" height="16" fill="#6b4a2f"/>
+  </g>
+  <!-- Counter -->
+  <g>
+    <rect x="450" y="550" width="600" height="30" rx="6" fill="#8a6240"/>
+    <rect x="470" y="580" width="560" height="200" fill="#6b4a2f"/>
+    <rect x="470" y="580" width="560" height="14" fill="#5d3f27"/>
+    <rect x="500" y="620" width="500" height="10" fill="#8a6240"/>
+    <rect x="500" y="690" width="500" height="10" fill="#8a6240"/>
+    <!-- Stack of books on the counter -->
+    <rect x="520" y="500" width="120" height="18" fill="#b3543f"/>
+    <rect x="530" y="482" width="100" height="18" fill="#3f6d8e"/>
+    <rect x="540" y="464" width="80" height="18" fill="#d9a441"/>
+    <!-- Potted plant on the counter -->
+    <path d="M950 550 L958 500 L962 470 L966 500 L974 550 Z" fill="#5b7d4f"/>
+    <circle cx="962" cy="462" r="14" fill="#5b7d4f"/>
+    <circle cx="950" cy="478" r="10" fill="#6d915f"/>
+    <circle cx="976" cy="478" r="10" fill="#6d915f"/>
+    <rect x="942" y="520" width="40" height="30" fill="#b3543f"/>
+  </g>
+  <!-- Hanging lamp -->
+  <g>
+    <line x1="240" y1="0" x2="240" y2="70" stroke="#4a3525" stroke-width="5"/>
+    <path d="M200 70 L280 70 L262 120 L218 120 Z" fill="#3f6d8e"/>
+    <circle cx="240" cy="128" r="12" fill="#f7dc6f"/>
+  </g>
+</svg>
