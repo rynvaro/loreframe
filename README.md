@@ -131,11 +131,16 @@ revision retention and DB schema versions belong to T04.
 ## Dependency pins
 
 - Axiom is pinned in `go.mod` to the reviewed source-inspection baseline
-  [`effbb06`](https://github.com/rynvaro/axiom/commit/effbb069c3230f452343f293394d84ca0722e28d).
-  No code imports Axiom yet, so the require is a documented pin: do not run
-  `go mod tidy` until T06 adds the first import, or the pin will be dropped.
-  T01 pins and resolves the revision; T06 verifies the combined regression and
-  provider compatibility and records the verified pin.
+  [`effbb06`](https://github.com/rynvaro/axiom/commit/effbb069c3230f452343f293394d84ca0722e28d)
+  as a direct require, imported by `internal/agent`. T06 verified the pin:
+  the pinned commit is code-identical to Axiom main `a7facc7` (only docs
+  differ), Axiom's own test suite passes on that main, and
+  `internal/agent` proves the integration against a fake OpenAI-compatible
+  endpoint (text, multi-turn, tool, PublicError, cancel, session deletion
+  and trace tests) plus a go.mod pin test. The opt-in live-provider smoke
+  (`TestLiveProviderSmoke`, `LOREFRAME_LIVE_SMOKE=1` with `LLM_API_KEY` and
+  `LLM_MODEL`) is not part of the deterministic local suite and was not run
+  here (no live key).
 - SQLite uses [`modernc.org/sqlite` v1.64.0](https://pkg.go.dev/modernc.org/sqlite@v1.64.0),
   a pure-Go driver. It was chosen over `mattn/go-sqlite3` (CGO) because the
   single deployable service should build as a static binary without a C
