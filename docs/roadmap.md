@@ -9,9 +9,10 @@ Status: proposed. The implementation milestones below are provisional until the 
 - [x] Review D3 [renderer design](design/renderer.md): layout/component contracts, PageView, asset geometry, state binding and preview reuse.
 - [x] Review D4 [player runtime design](design/player-runtime.md): session lifecycle, action atomicity, sequence, idempotency, concurrent admission and dialogue boundary.
 - [x] Review D5 [work editor design](design/work-editor.md): editing state, shared operations, candidate validation, diff, approval, preview and revision lifecycle.
+- [x] Review D6 [AI integration](design/ai-integration.md): scoped tools, context projection, provider inspection, shared Store lifecycle, public tool errors and terminal reconciliation.
 - [ ] Complete and review domain, renderer, player runtime, editor, AI integration, persistence/API contracts and dependency-based implementation plan before coding.
 - [ ] Review architecture, domain model, change/approval protocol, context ownership and persistence limits.
-- [ ] Confirm Go + React/TypeScript + SQLite and pin a verified Axiom revision (currently baseline de15d07).
+- [ ] Confirm Go + React/TypeScript + SQLite and pin a verified Axiom revision (currently source-inspection baseline effbb06; combined-main regression and real integration outstanding).
 - [ ] Establish small implementation issues after the design PR is accepted.
 
 ## Milestone 1 — work definition and revision repository
@@ -33,7 +34,7 @@ Gate: a fixture is playable, including a full chat-to-scene-to-chat sequence wit
 ## Milestone 3 — Axiom integration and context
 
 - [ ] Real adapter smoke test: text, tool invocation, multiple turns, failure and usage if reported.
-- [ ] Compose creator and character services with distinct sessions and scoped tools.
+- [ ] Compose creator and character services with distinct session IDs, shared Store with SessionDeleter, scoped tools and PublicError; verify AI-01 through AI-16 as applicable, including last-attempt correlation and safe terminal reconciliation.
 - [ ] Implement ContextModel with state snapshot, deterministic worldbook matching and per-invocation trace.
 - [ ] Verify against fake model/HTTP endpoint: outgoing payload, matched vs unmatched lore, no injected-history leakage, unchanged call/result ordering, cancellation/error behavior.
 - [ ] Verify real model chat, action, return to chat, and response that uses state and dialogue history. Capture actual sanitized outgoing messages.

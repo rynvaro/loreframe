@@ -128,7 +128,7 @@ An Action is an independently authored behavior with an optional condition and a
 
 ### 2.7 Play sessions, events and dialogue
 
-Starting play initializes a new session from a selected revision and its entry page/defaults. Navigation changes the current page, not the session identity. Independent sessions never share mutable state or Axiom dialogue IDs. ActionEvent records committed changes, action/element identity, sequence, request ID and visible feedback; it is an event record, not a second state authority. ContextTrace records the actual invocation association and inspection data, not additional conversation history. [D4 player runtime](design/player-runtime.md) defines action admission, sequence, idempotency, event and turn snapshot semantics. D6 refines context construction and Axiom lifecycle. Runtime and Axiom history are process-local together in this release.
+Starting play initializes a new session from a selected revision and its entry page/defaults. Navigation changes the current page, not the session identity. Independent sessions never share mutable state or Axiom dialogue IDs. ActionEvent records committed changes, action/element identity, sequence, request ID and visible feedback; it is an event record, not a second state authority. ContextTrace records the actual invocation association and inspection data, not additional conversation history. [D4 player runtime](design/player-runtime.md) defines action admission, sequence, idempotency, event and turn snapshot semantics. [D6 AI integration](design/ai-integration.md) defines context construction, shared Store deletion and Run correlation. Runtime and Axiom history are process-local together in this release.
 
 ## 3. Change protocol
 

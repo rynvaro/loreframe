@@ -63,7 +63,7 @@ Start a creator Run against an exact saved revision. Read-only tools locate curr
 
 The creator reviews the changes and validation results, optionally previews the candidate, then explicitly applies or rejects. Apply is a separate application operation, never a model tool. Atomically recheck the work/base, proposal status and candidate validity, insert a new immutable revision, compare-and-set head, and mark applied with the revision ID. An applied proposal retry returns that same revision; rejected or conflicted proposals cannot be applied. A stale base becomes conflicted and requires a new proposal. No automatic rebase. A storage failure rolls back all durable changes, not just the head pointer.
 
-Durable proposal status: pending -> applied | rejected | conflicted. All three outcomes are terminal. Staged candidates are not persisted pending proposals. Invalid candidates return actionable validation errors and are not approvable. Pending proposals remain inspectable after reopening/restart. D6 covers actual Axiom terminal and tool contracts.
+Durable proposal status: pending -> applied | rejected | conflicted. All three outcomes are terminal. Staged candidates are not persisted pending proposals. Invalid candidates return actionable validation errors and are not approvable. Pending proposals remain inspectable after reopening/restart. [D6 AI integration](ai-integration.md) specifies PublicError for safe rejected proposals and terminal transcript correlation of the last propose_changes attempt, including schema rejection before executor entry.
 
 ## 7. Diff and review
 

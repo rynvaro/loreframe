@@ -20,7 +20,7 @@ GameState is the logical view of currentPageId, variable values and stateSequenc
 
 Lifecycle: initialization → active → closed or expired. Initialization is not a durable state. Support explicit end and configurable idle expiration; reject operations after closing/expiration and do not expire an active operation as idle. Admission and reclamation must be synchronized. Bound session count, action count, event/result bytes, turn count and trace/history resource use; return clear capacity errors rather than silently dropping required idempotency data. The runtime, history and traces remain process-local in this version; restart invalidates live sessions but not saved works.
 
-Closing and expiration release associated runtime, event, idempotency and trace data. Coordinate Axiom history reclamation through supported store APIs; D6 must verify the pinned Axiom contract. If a store cannot reclaim individual sessions, use an explicitly bounded lifetime or isolated store ownership compatible with Axiom rather than pretending cleanup succeeded. No kernel change is assumed. Do not free a running session before its operation is terminal; close may return busy and be retried.
+Closing and expiration fence admission, wait for admitted operations to finish and reconcile their results, and invoke the shared Axiom Store's optional SessionDeleter (supported by the pinned memory Store). Use fresh non-reused session identities. On session_busy or other cleanup failure keep admission closed and retain a cleanup record; no force deletion or reopening. Release Loreframe state, event, idempotency and trace references after successful cleanup. See [D6 AI integration](ai-integration.md). Closing an active session may return busy rather than destroy an in-flight operation.
 
 ## 3. Action activation and execution
 
@@ -70,7 +70,7 @@ Use cancellation and bounded deadlines. Release the gate on error, cancellation 
 
 Only chat layouts admit player messages in this version. Resolve the dialogue character from the pinned work and validate input, page and session at admission. Acquire the same exclusive gate as actions, then capture an immutable TurnSnapshot: playSessionId, work/revision identity, characterId, currentPageId, stateSequence, copied typed values, relevant committed action events or bounded event snapshot, and raw input. Axiom SessionID is supplied by the host, not the model or arbitrary client input.
 
-The dialogue service invokes Axiom using this snapshot; the Loreframe-owned ContextModel enriches the model request with authored character/opening data, gameplay facts, relevant event data and matched worldbook entries without mutating canonical history. D6 defines the exact context formatting, selection, provider inspection and Axiom integration. Use the same immutable snapshot across model invocations for the admitted turn.
+The dialogue service invokes Axiom using this snapshot; the Loreframe-owned ContextModel enriches the model request with authored character/opening data, gameplay facts, relevant event data and matched worldbook entries without mutating canonical history. [D6 AI integration](ai-integration.md) defines context formatting, selection, provider inspection and Axiom integration; use explicit Isolate and reconcile actual committed history. Use the same immutable snapshot across model invocations for the admitted turn.
 
 Wait/terminal results are authoritative. Reconcile the committed history before returning success or failure; do not assume a failed run committed nothing. Streaming, if implemented, is provisional until the terminal result. Do not fabricate a reply or blindly retry a failed/uncertain dialogue request. D6/D7 must define safe message request correlation and retry based on the actual Axiom history contract. On a model error, preserve previously committed gameplay actions and state. Only release the logical gate when it is safe for the next operation.
 
@@ -112,4 +112,4 @@ Test deterministic runtime logic without a model, including fault injection and 
 
 ## 11. Deferred details
 
-D6 verifies Axiom lifecycle, history correlation, message retry and provider behavior. D7 defines HTTP contracts, explicit configurable resource bounds and persistence/asset serving. Durable play, multi-character control, autonomous NPC actions, arbitrary effects and distributed concurrency are not part of this release.
+D6 defines Axiom lifecycle, history correlation, message retry and provider behavior; integration remains to be verified. D7 defines HTTP contracts, explicit configurable resource bounds and persistence/asset serving. Durable play, multi-character control, autonomous NPC actions, arbitrary effects and distributed concurrency are not part of this release.
