@@ -90,8 +90,8 @@ Illustrative independent sample (not a fixed story engine). The same model must 
     }
   },
   "assets": {
-    "shop_art": {"kind": "image", "path": "assets/bookshop.svg"},
-    "parcel_art": {"kind": "image", "path": "assets/parcel.svg"}
+    "shop_art": {"kind": "image", "catalogId": "bookshop_v1"},
+    "parcel_art": {"kind": "image", "catalogId": "parcel_v1"}
   }
 }
 ```
@@ -102,7 +102,7 @@ Character defines durable authored persona data; Opening is authored text attrib
 
 ### 2.2 Assets
 
-Assets are approved local bundled paths or managed asset IDs, not arbitrary filesystem paths or executable HTML. SVG assets must be trusted/sanitized and displayed as images. Do not allow model-supplied scripts, raw HTML, JS expressions or remote fetch instructions. A revision's asset reference must continue resolving to the same content for the lifetime of that revision: use immutable bundled resources or immutable managed references; replacing an asset requires a new reference rather than overwriting old content. Storage and renderer designs will specify the resource resolution contract. Optional authored location hints (anchors) may help an editor locate objects, but are not a required field or a separate scene-object system in D2.
+Assets use work-local keys that reference approved immutable catalog IDs, not authored filesystem paths or executable HTML. The [D7 persistence design](design/persistence-api.md) specifies the catalog resolver. SVG assets must be trusted/sanitized and displayed as images. Do not allow model-supplied scripts, raw HTML, JS expressions or remote fetch instructions. A revision's asset reference must continue resolving to the same content for the lifetime of that revision: use immutable bundled resources or immutable managed references; replacing an asset requires a new reference rather than overwriting old content. The catalog resolves stable bytes, intrinsic dimensions and optional authoring anchors; a PageView exposes controlled asset URLs. Optional authored location hints (anchors) may help an editor locate objects, but are not a required field or a separate scene-object system in D2.
 
 ### 2.3 Page, layout, element and component
 
@@ -167,6 +167,6 @@ Work creation and revision commits require strict decoding, size/count limits, k
 
 Validation is a Loreframe domain responsibility. Axiom tool-schema validation is complementary and cannot establish resource existence, layout compatibility, state types or revision integrity. Validate complete candidates, not only individual model arguments. Preserve the previous playable revision on every failure.
 
-SQLite tables: works (head revision pointer), revisions (work ID, parent ID, schema version, JSON snapshot), proposals (base, JSON operations/candidate, status, applied revision). Foreign keys and a single transaction for snapshot insertion + compare-and-set head + proposal update. Validate that all referenced revisions belong to the same work. Store the full snapshot rather than reconstructing history from patches. A saved revision is editable by creating a new revision from the active head; restoring older content creates a new head rather than moving or mutating historical records. Historical play loads the exact selected revision.
+SQLite core tables: works, work_revisions, change_proposals. Work format schemaVersion lives in definition_json; DB migration version is independent. Same-work foreign keys and atomic snapshot/head/proposal transactions enforce consistency. See [D7 persistence and API](design/persistence-api.md) for exact logical columns, idempotency and constraints. Restore older content as a new revision with current head as parent; never mutate prior snapshots. Historical play loads the exact selected revision.
 
 Initial runtime data and dialogue history are ephemeral together. Record opening text as authored content shown in UI and provided as context data; it is not a fabricated historical model reply. Do not duplicate Axiom history. Use session/run references and committed history for player transcript display; action notifications are separate UI events. See [architecture](architecture.md) for context injection and lifecycle.

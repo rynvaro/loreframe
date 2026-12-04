@@ -10,7 +10,8 @@ Status: proposed. The implementation milestones below are provisional until the 
 - [x] Review D4 [player runtime design](design/player-runtime.md): session lifecycle, action atomicity, sequence, idempotency, concurrent admission and dialogue boundary.
 - [x] Review D5 [work editor design](design/work-editor.md): editing state, shared operations, candidate validation, diff, approval, preview and revision lifecycle.
 - [x] Review D6 [AI integration](design/ai-integration.md): scoped tools, context projection, provider inspection, shared Store lifecycle, public tool errors and terminal reconciliation.
-- [ ] Complete and review domain, renderer, player runtime, editor, AI integration, persistence/API contracts and dependency-based implementation plan before coding.
+- [x] Review D7 [persistence and API](design/persistence-api.md): schema, atomic repository operations, durable retries, session API, assets, bounds and deployment.
+- [ ] Complete cross-document review and dependency-based implementation plan (D8) before coding.
 - [ ] Review architecture, domain model, change/approval protocol, context ownership and persistence limits.
 - [ ] Confirm Go + React/TypeScript + SQLite and pin a verified Axiom revision (currently source-inspection baseline effbb06; combined-main regression and real integration outstanding).
 - [ ] Establish small implementation issues after the design PR is accepted.
@@ -18,7 +19,7 @@ Status: proposed. The implementation milestones below are provisional until the 
 ## Milestone 1 — work definition and revision repository
 
 - [ ] Strict domain decoding/validation, seed fixture, create/reopen and manual edit using shared operations; verify relevant E-01 through E-05 checks.
-- [ ] SQLite snapshots and optimistic head checks; prior revision remains readable after commit/restart.
+- [ ] SQLite snapshots, optimistic head checks, durable request identity and same-work constraints; verify S-01 through S-14 as applicable across implementation milestones.
 - [ ] Test invalid references, missing targets, stale base, unknown types and atomic failure.
 
 Gate: independent work data can be created, reopened, inspected and edited without model or frontend code changes.

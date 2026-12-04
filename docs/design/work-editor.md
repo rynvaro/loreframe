@@ -55,7 +55,7 @@ Example: changing an existing button into a hotspot uses one upsert_element carr
 
 ## 5. Manual save
 
-Read the exact base revision, apply the buffer's operations to an independent candidate, validate it, compute changes, and atomically insert a new immutable revision and compare-and-set the work head. Save is the creator's explicit confirmation; it does not require a separate AI proposal. On error, preserve the saved head and the local buffer; return structured errors. A stale base requires explicit reconciliation. D7 defines the transaction and request retry contract.
+Read the exact base revision, apply the buffer's operations to an independent candidate, validate it, compute changes, and atomically insert a new immutable revision and compare-and-set the work head. Save is the creator's explicit confirmation; it does not require a separate AI proposal. On error, preserve the saved head and the local buffer; return structured errors. A stale base requires explicit reconciliation. [D7 persistence and API](persistence-api.md) defines the transaction and request retry contract.
 
 ## 6. AI editing and proposals
 
@@ -73,7 +73,7 @@ A review panel identifies the base revision, changed resources, validation statu
 
 ## 8. Preview and play
 
-Reuse the D3 PageView projection and renderer. Preview saved revision, valid manual candidate or valid proposal candidate with initial/default variables. The backend constructs/validates transient manual candidates and returns a projection without writing a revision or creating a play session. Invalid candidate errors map to the resource editor; do not pretend invalid content is playable. Mark the preview source clearly (saved revision or candidate), never assign a nonexistent revision ID to unsaved data. D7 specifies the exact response envelope.
+Reuse the D3 PageView projection and renderer. Preview saved revision, valid manual candidate or valid proposal candidate with initial/default variables. The backend constructs/validates transient manual candidates and returns a projection without writing a revision or creating a play session. Invalid candidate errors map to the resource editor; do not pretend invalid content is playable. Mark the preview source clearly (saved revision or candidate), never assign a nonexistent revision ID to unsaved data. [D7 persistence and API](persistence-api.md) specifies the source-tagged preview envelope.
 
 In preview, interactions select elements; chat input is disabled. Show hidden authored resources through the explorer/selection overlay without changing normal page visibility. Real play starts a separate session pinned to an already saved revision, with actual actions and dialogue. Save/discard local edits before playing the new version; historical saved revisions remain playable. No second simulated gameplay engine.
 

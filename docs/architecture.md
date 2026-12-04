@@ -88,29 +88,38 @@ Bind an immutable per-turn context snapshot (play ID, work revision, state/event
 
 The wrapper adds no extra model calls; usage remains Axiom's provider-reported usage. Worldbook data from a previous turn is not automatically injected on the next one. A character may still remember a fact in genuine history: a non-match proves absence of the entry in the current injected block, not guaranteed model amnesia.
 
-## 6. API outline
+## 6. API and persistence
 
-These are proposed resource boundaries, not a frozen OpenAPI specification.
+See [D7 persistence and API design](design/persistence-api.md) for the authoritative schema, transactions, retry semantics, resource limits, typed DTOs and HTTP routes. The creator session message route can return a reply without a proposal; explicit approval is separate. SQLite holds immutable work snapshots and proposals; active session state remains process-local. Assets use immutable approved catalog IDs. Default same-origin loopback service, not a public multi-tenant deployment.
 
-| Method and path | Responsibility |
-| --- | --- |
-| POST /api/works | Create work with validated initial revision |
-| GET /api/works/{id} | Read current head and revision list |
-| GET /api/works/{id}/revisions/{rev} | Read exact work snapshot |
-| POST /api/works/{id}/revisions | Manual edit, with expected base revision |
-| POST /api/works/{id}/preview | Validate transient candidate and derive editor PageView without writes |
-| POST /api/works/{id}/proposals | Run creator agent against specified base |
-| GET /api/proposals/{id} | Review candidate, diff, status and checks |
-| POST /api/proposals/{id}/apply | Explicit human approval and atomic commit |
-| POST /api/proposals/{id}/reject | Reject pending proposal |
-| POST /api/play-sessions | Start play at selected work revision |
-| GET /api/play-sessions/{id} | Read current PageView, session state sequence and visible action events |
-| POST /api/play-sessions/{id}/actions | Activate element with expected state sequence and request ID |
-| POST /api/play-sessions/{id}/messages | Send dialogue turn |
-| DELETE /api/play-sessions/{id} | Close an idle play session and reclaim resources |
-| GET /api/play-sessions/{id}/traces | Inspect model-context trace in demo/debug mode |
-
-Use typed error codes (invalid_work, invalid_action, stale_revision, busy, model_failed), appropriate HTTP status, bounded inputs and server-side checks. Start with ordinary request/response and final results; add SSE if it serves the demo, keeping Axiom events transport-independent. Never persist secrets; model configuration is server-side environment configuration. Local single-user demo only; authentication, per-user authorization and isolation must be implemented before an Internet-facing deployment.
+| Method | Path | Responsibility |
+| --- | --- | --- |
+| GET | /api/works | Paginated work summaries |
+| POST | /api/works | Create valid chat-only work |
+| GET | /api/works/{id} | Work/head metadata |
+| GET | /api/works/{id}/revisions | Revision summaries |
+| GET | /api/works/{id}/revisions/{rev} | Exact authored snapshot |
+| POST | /api/works/{id}/revisions | Manual save |
+| POST | /api/works/{id}/restore | Restore snapshot as new head |
+| POST | /api/works/{id}/preview | Project saved/manual/proposal candidate without writes |
+| GET | /api/works/{id}/proposals | Durable proposal summaries |
+| POST | /api/works/{id}/creator-sessions | Create work-scoped creator conversation |
+| GET | /api/creator-sessions/{id} | Active conversation, committed history and outcomes |
+| POST | /api/creator-sessions/{id}/messages | Creator instruction against saved base |
+| DELETE | /api/creator-sessions/{id} | Close/fence and clean up |
+| GET | /api/proposals/{id} | Inspect exact candidate and diff |
+| POST | /api/proposals/{id}/apply | Explicit approval |
+| POST | /api/proposals/{id}/reject | Explicit rejection |
+| POST | /api/play-sessions | Start exact work revision |
+| GET | /api/play-sessions/{id} | Committed PageView, history, feedback and busy state |
+| POST | /api/play-sessions/{id}/actions | Activate bound element |
+| POST | /api/play-sessions/{id}/messages | Character turn |
+| GET | /api/play-sessions/{id}/traces | Local opt-in trace inspection |
+| DELETE | /api/play-sessions/{id} | Close/fence and clean up |
+| GET | /api/capabilities | Shared domain capability descriptors |
+| GET | /api/assets | Approved catalog metadata |
+| GET | /api/assets/{id} | Approved immutable image bytes |
+| GET | /healthz | Local service health |
 
 ## 7. Key tradeoffs and extension
 

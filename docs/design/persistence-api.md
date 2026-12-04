@@ -1,0 +1,180 @@
+# Persistence and API design
+
+Status: **D7 reviewed; proposed design baseline**. Refines the durable and transport contracts for FR-01/02/03/04/05/06/07/08 and NFR-02/05/06/07/08/09/10/11. Builds on [requirements](../requirements.md), [domain model](../domain-model.md), [renderer](renderer.md), [player runtime](player-runtime.md), [work editor](work-editor.md) and [AI integration](ai-integration.md). Intended behavior, not an implementation claim.
+
+## 1. Storage ownership
+
+![Persistence and API architecture](../assets/diagrams/persistence-api.svg)
+
+One Go service, SQLite, approved local assets, and bounded process-local memory. Persist works, immutable revisions and validated proposals. The work definition is a full JSON snapshot. Catalog assets must retain stable bytes across revisions and restarts. Browser edit buffers are unsaved local data. Play sessions, game state, events, request records for active sessions, Axiom canonical history and traces are process-local, with coordinated lifetime and cleanup. Restart invalidates old session IDs; durable works and pending proposals remain accessible. Model credentials are server-side configuration, never work data.
+
+No separate Redis, queue, remote database, distributed lock, durable play recovery, persistent creator transcript or duplicate Axiom history.
+
+## 2. Relational schema
+
+Three core business tables. Column types: opaque identifiers/status/source/hash as TEXT, JSON as TEXT, UTC Unix millisecond timestamps as INTEGER. IDs are host-generated. Work title is read from the selected definition; no second editable title field. The repository may derive display metadata but never treat it as a separate authority.
+
+| Table | Fields |
+| --- | --- |
+| works | id (PK), head_revision_id (required), created_at, updated_at |
+| work_revisions | id (PK), work_id, parent_revision_id (nullable only for initial revision), definition_json, change_source (create/manual/ai/restore), request_id, request_hash, created_at |
+| change_proposals | id (PK), work_id, base_revision_id, candidate_json, operations_json, diff_json, validation_json, status, applied_revision_id (nullable), source_session_id, source_run_id, request_id, request_hash, created_at, resolved_at (nullable) |
+
+Required fields are NOT NULL except the explicitly optional ones (request metadata may be absent on an AI-applied revision because the proposal is the retry authority). Define UNIQUE(work_id,id) on revisions to support same-work composite foreign keys. Reference work ownership, (work_id,parent_revision_id), (work_id,base_revision_id), (work_id,applied_revision_id) and (works.id,head_revision_id) with foreign keys; defer the circular initial work/head reference until transaction commit. Forbid cross-work references. CHECK allowed proposal/source states, applied_revision_id present iff applied, resolved_at present iff terminal, and initial parent absent iff create. No UPDATE or DELETE path for historical snapshots; use database protection for immutable revision rows. No destructive work deletion API in this release.
+
+Use partial unique indexes for global creation request_id on create revisions and (work_id,request_id) on manual/restore revisions; same scope must cover both manual and restore. Proposal UNIQUE(source_session_id,request_id) and UNIQUE(source_session_id,source_run_id) enforce one durable result per creator request/Run. Store canonical request fingerprints (including operation kind and relevant scope/fields) with successful durable outcomes; compare them before replay. Enforce constraints within the transaction, not through an unchecked preliminary query. Index revisions by work/creation order and proposals by work/status/creation order. Lists use stable ordering and bounded pagination. Applied revision IDs are unique among applied proposals.
+
+Keep WorkDefinition.schemaVersion inside the JSON snapshot; it describes the content format, not a database migration version or content revision number. Strict decode and validate at creation/commit; reject unsupported formats on read/play. Validate internal references in the domain, not separate SQL tables for every element. No JSON Patch reconstruction, event sourcing or full relational modeling of each page. Snapshots trade storage for straightforward version isolation and validation.
+
+## 3. Repository and transactions
+
+The work domain defines narrow repository operations: create/read/list work, read/list revisions, commit revision with expected head, save/read/list proposal, apply/reject proposal. SQLite implements them in internal/storage. Atomic use cases are repository operations, not independently callable insert/update pieces exposed to services. Domain computation and candidate validation occur before the short transaction where possible; transaction rechecks the exact validated candidate and all mutable preconditions. Never call a model inside a transaction.
+
+- Create: allocate work and first revision IDs; insert work with initial head and revision in a single deferred-constraint transaction. No incomplete work is visible.
+- Manual save: stage and validate from the exact base, insert revision, compare-and-set work head with UPDATE ... WHERE id = ? AND head_revision_id = ?, require one affected row, commit together. Restore uses an old snapshot as content and current expected head as parent; never move the pointer backwards.
+- Save proposal: only after D6 terminal success and last-attempt correlation; persist the exact candidate, operations, diff, diagnostics and origin. Do not regenerate content during approval. If its base has become stale it may remain pending for review, but apply must reject it.
+- Apply: check terminal replay first; for pending proposal revalidate immutable candidate; inside the transaction check status and base again, insert revision, CAS head, mark applied with revision ID and resolved timestamp. On stale head, commit only pending -> conflicted, with no new revision. All other write failures roll back, leaving pending and old head intact. Competing approval/rejection is serialized by transactional status checks.
+- Reject: pending -> rejected, no revision change; repeated reject is idempotent. Other terminal status conflicts. Applied retry returns its existing revision even after head advances.
+
+Use database/sql with a compatible SQLite driver chosen during foundation implementation (CGO/toolchain/distribution considerations). Enable foreign keys on every connection, WAL for file-backed databases, bounded busy timeout, and parameterized SQL. Keep a single serialized writer path/transaction admission (a simple single-connection configuration is acceptable if sufficient; avoid nested queries that deadlock it). Handle SQLite busy/transaction failure distinctly from semantic stale_revision; no silent rebasing or replay of ambiguous writes. Numbered transactional migration scripts, schema version metadata and startup verification; unknown newer schema fails clearly. Test real temporary SQLite files, reopen, contention, foreign keys and failure injection.
+
+## 4. Request identity and retry
+
+Request IDs are opaque bounded strings. Compare a deterministic fingerprint of validated normalized request data, not whitespace or JSON object key order. Include operation type, base revision, target IDs and other meaningful fields; reject ambiguous duplicate JSON keys. For durable writes check successful retry before mutable preconditions; transaction uniqueness handles racing duplicates. Identical request returns the original committed identity; differing payload in the same scope returns idempotency_conflict. Do not automatically create a new request ID on transport failure.
+
+| Operation | Scope / durable authority |
+| --- | --- |
+| Create work | Global creation requestId; initial revision |
+| Manual save / restore | Work ID + requestId; revision |
+| Apply / reject proposal | Proposal ID + operation; terminal status and applied revision |
+| Creator message | Creator session ID + requestId; process-local outcome, durable proposal when one exists |
+| Player action / message | Play session ID + requestId, shared across operation kinds; process-local outcome |
+| Start creator/play session | Fresh session ID; bounded process-local creation retry record keyed by requestId and kind |
+
+For session creation, keep successful creation retry mappings while the session is retained; a retry after cleanup must not be treated as an automatic continuation of that session. Client starts a new session deliberately with a new request ID; no crash-resumable session creation promise. For creator retries check the durable proposal lookup by original creator session ID/requestId before rejecting a missing active session; verify fingerprint and return a durable proposal result with origin and status, not invented lost reply/history. If no durable proposal exists and old session is gone, return session_not_found; never recreate the run. Active-session confirmed failed model requests may be retried deliberately with a new requestId after reconciliation. Bound all records including failed attempts and terminal/no-proposal outcomes; never evict committed records while claiming retry safety. If capacity is exhausted reject new operations and allow close/new session. Do not promise exactly-once provider-side billing or recovery after process failure.
+
+## 5. Approved asset catalog
+
+Use local approved image files and a manifest, not BLOB tables or arbitrary filesystem access. The manifest maps immutable catalogId to kind, relative server-owned path, content digest, dimensions/aspectRatio, description and optional normalized anchors. WorkDefinition.assets uses work-local keys with values {kind:"image", catalogId:"bookshop_v1"}; only the catalog resolver accesses paths. This chooses one canonical reference representation rather than accepting both authored paths and catalog IDs. The renderer projects a work-local asset ID to a controlled URL /api/assets/{catalogId}. Catalog ID and digest are stable across releases; never overwrite bytes or remove referenced assets. Check digest/geometry and availability during startup/validation; report missing/corrupt assets explicitly. Deliver the data directory and referenced assets together for portability.
+
+Serve only catalog entries with verified safe root containment and approved content type, no directory listing, arbitrary paths, remote URLs or script injection. SVG is trusted bundled/approved sanitized content rendered as an image; enforce safe serving headers and no active SVG execution. Use immutable cache semantics only for immutable URLs. New art can be supplied by the maintainer in the local catalog without changing platform logic. No user upload platform or image generation service. D3 coordinate and accessibility constraints apply.
+
+## 6. HTTP resource boundaries
+
+Use ordinary same-origin HTTP + JSON, except asset bytes. Default browser flow is synchronous final response; SSE remains optional. Handlers strictly decode bounded typed bodies, validate scope and delegate to application services. Handlers do not execute SQL or run Axiom directly. Do not create generic transport/domain abstractions without need.
+
+| Method | Path | Responsibility |
+| --- | --- | --- |
+| GET | /api/works | Paginated work summaries |
+| POST | /api/works | Create valid chat-only work |
+| GET | /api/works/{id} | Work/head metadata |
+| GET | /api/works/{id}/revisions | Revision summaries |
+| GET | /api/works/{id}/revisions/{rev} | Exact authored snapshot |
+| POST | /api/works/{id}/revisions | Manual save |
+| POST | /api/works/{id}/restore | Restore snapshot as new head |
+| POST | /api/works/{id}/preview | Project saved/manual/proposal candidate without writes |
+| GET | /api/works/{id}/proposals | Durable proposal summaries |
+| POST | /api/works/{id}/creator-sessions | Create work-scoped creator conversation |
+| GET | /api/creator-sessions/{id} | Active conversation, committed history and outcomes |
+| POST | /api/creator-sessions/{id}/messages | Creator instruction against saved base |
+| DELETE | /api/creator-sessions/{id} | Close/fence and clean up |
+| GET | /api/proposals/{id} | Inspect exact candidate and diff |
+| POST | /api/proposals/{id}/apply | Explicit approval |
+| POST | /api/proposals/{id}/reject | Explicit rejection |
+| POST | /api/play-sessions | Start exact work revision |
+| GET | /api/play-sessions/{id} | Committed PageView, history, feedback and busy state |
+| POST | /api/play-sessions/{id}/actions | Activate bound element |
+| POST | /api/play-sessions/{id}/messages | Character turn |
+| GET | /api/play-sessions/{id}/traces | Local opt-in trace inspection |
+| DELETE | /api/play-sessions/{id} | Close/fence and clean up |
+| GET | /api/capabilities | Shared domain capability descriptors |
+| GET | /api/assets | Approved catalog metadata |
+| GET | /api/assets/{id} | Approved immutable image bytes |
+| GET | /healthz | Local service health |
+
+The creator message route supersedes the earlier POST /api/works/{id}/proposals outline; not every message creates a proposal. Work/proposal resources are durable; creator and play conversations are not. No publish or arbitrary action-ID execution endpoint.
+
+## 7. Critical request/response contracts
+
+Examples are logical JSON contracts; implementation task freezes typed DTOs and contract tests before parallel frontend work.
+
+- Create work: {requestId,title,character:{name,persona,optional avatarCatalogId},opening}; returns {workId,revisionId}. Work service generates IDs and the initial chat page.
+- Manual revision: {requestId,baseRevisionId,operations:[...]}; returns {workId,revisionId,parentRevisionId}. Restore: {requestId,baseRevisionId,sourceRevisionId}; same response.
+- Preview: {pageId,source:{kind:"revision",revisionId}} or source kind manual with baseRevisionId and operations, or source kind proposal with proposalId. Validate scope and candidate and return source identity plus PageView with default state and disabled chat input. No fake revision ID for unsaved content; use explicit candidate source and omit committed revisionId in that case. No writes or live play session.
+- Create creator session: {requestId}; returns creatorSessionId bound to path work ID. Create play: {requestId,workId,revisionId}; returns playSessionId and committed initial view/feed. Host generates Axiom IDs.
+- Creator message: {requestId,baseRevisionId,input,optional selection:{kind,id,parentPageId}}. Require current saved base at admission (not browser draft); pin it for Run; recheck head at apply. Return {runRef,status,reply,optional proposalId} with explicit application outcome if proposal staging/persistence fails. Free text without proposal is legitimate; no approval by text. Same-ID durable replay after restart may omit unavailable reply and identify the saved proposal instead.
+- Apply/reject: exact proposal path identity, no editable candidate in the body. Return authoritative proposal status and appliedRevisionId if applicable. Conflict response includes current head when known.
+- Player activation: {requestId,pageId,elementId,expectedStateSequence}. Resolve binding from pinned definition; no client action/effect input. Return {stateSequence,actionEvent,pageView} from committed snapshot. Replay preserves original event and sequence.
+- Player message: {requestId,expectedStateSequence,input}. Check current chat page/state after retry lookup and admission; use immutable snapshot. Return RunRef, committed reply/history reference, stateSequence and available trace reference. On uncertain outcome reconcile rather than reissue. StateSequence does not order dialogue turns; use committed history order and RunRef/request correlation to avoid duplicate messages and stale responses.
+
+PageView includes schemaVersion, revision/source identity, stateSequence, page layout/elements and display-safe character/asset references as appropriate. Omit hidden elements and internal action effects, condition expressions, persona prompts and worldbook content from ordinary player responses. Feed uses authored opening, actual committed history and separate action feedback, correlated by D6 turn boundary metadata. Do not duplicate canonical history. Creator/debug routes intentionally expose authorized work/trace data in local single-user mode. List responses support bounded limit/cursor or equivalent deterministic pagination, including trace inspection.
+
+## 8. Errors and cancellation
+
+Return successful resource-specific DTOs; use a common error envelope:
+```json
+{"error":{"code":"invalid_reference","message":"Referenced action does not exist.","details":[{"path":"pages.shop.elements.delivery.actionId","code":"invalid_reference"}]}}
+```
+
+| HTTP status | Typical code |
+| --- | --- |
+| 400 | malformed_request / invalid_input |
+| 404 | work_not_found / revision_not_found / session_not_found / proposal_not_found |
+| 409 | stale_revision / stale_state / busy / idempotency_conflict / proposal_terminal |
+| 413 | request_too_large |
+| 422 | invalid_work / invalid_reference / invalid_element / action_not_allowed / context_too_large |
+| 429 | capacity_exceeded |
+| 500 | storage_failed / execution_failed / outcome_unavailable |
+| 502 | model_failed |
+| 504 | model_timeout |
+
+Use explicit typed error codes and safe diagnostics, not raw error strings or HTTP status alone. Tool failure can be corrected inside a completed Run. Never report a committed proposal merely because Run completed. Unknown/closed session after cleanup can be 404; distinguish expired only when known without permanent tombstones. Active close may report busy, and cleanup failures keep admission fenced. On client disconnect or deadline, request cancellation as appropriate and keep the D4/D6 gate until actual terminal reconciliation; a cancelled Wait alone does not cancel the Run. Model deadline and HTTP timeouts must permit the configured Run/cleanup lifecycle or return an explicit uncertain result. Never roll back an already committed gameplay action because a later model call fails.
+
+## 9. Resource bounds and configuration
+
+Initial configurable defaults for local use, not performance claims:
+
+| Limit | Initial value |
+| --- | --- |
+| JSON request body | 1 MiB |
+| WorkDefinition / candidate | 256 KiB each |
+| Operations per batch | 64 |
+| Total active/closing retained sessions | 32 |
+| Concurrent model Runs | 4 |
+| Successful actions per play session | 128 |
+| Model turn attempts per logical conversation | 32 |
+| Idle timeout | 30 minutes |
+| Character / creator MaxSteps | 1 / 16 |
+| Run timeout / invocation timeout | 120 s / 60 s |
+| Per detailed trace | 256 KiB |
+
+Also enforce explicit bounded field/resource counts, message/input size, tool arguments/results, accumulated retained history/Run records, event/result and trace bytes, total provider request/response bytes and list page sizes. Implementation must set/test exact compatible byte budgets and count attempted Runs and failed request records, not only successes. Enforce streaming byte limits while reading/producing data rather than only after an unbounded allocation; verify actual adapter/transport behavior and provider output controls. Axiom steps/time/usage do not alone guarantee a token or memory budget. Report an explicit limit error, do not silently trim required worldbook/history or evict live idempotency records. Reject overlarge authored snapshots, including candidate/diff/validation storage and API response amplification. No claimed hard memory or throughput guarantee until measured.
+
+Use server configuration for listen address, DB path, asset catalog path, LLM base URL, model, key, provider usage option and debug trace opt-in. Example names: LOREFRAME_ADDR=127.0.0.1:8080, LOREFRAME_DB_PATH=./data/loreframe.db, LLM_BASE_URL, LLM_MODEL, LLM_API_KEY, LOREFRAME_DEBUG_TRACE=false. Provide env/config example without secrets. Model settings cannot be overridden by story data or ordinary API callers. Use explicit HTTP connection/read/write/cancellation policy compatible with bounded Run execution.
+
+## 10. Deployment and security
+
+Serve built web UI and API from one local Go service (embed or static files). Default to loopback and same origin; enforce allowed Host/Origin on browser writes to mitigate cross-site/localhost attacks; no permissive CORS. Use bounded request parsing, safe text rendering, approved image content, server-side credentials and redacted diagnostics. Trace routes disabled by default; only explicit local debug mode exposes sanitized outgoing messages. Protect data directory with local permissions. Do not commit secrets, private assessment materials or generated builds. Provide startup, configuration, restart and verification instructions.
+
+Local single-user scope is intentional. Separate product roles are not authenticated principals. Do not expose this version as a public multi-tenant service; public deployment needs authentication, authorization, isolation, privacy and further security work. No Docker/Kubernetes requirement.
+
+## 11. Verification
+
+| ID | Acceptance check |
+| --- | --- |
+| S-01 | Create work and initial revision atomically. |
+| S-02 | Saved work, history of revisions and pending proposals survive restart. |
+| S-03 | Historical snapshots remain immutable and independently readable. |
+| S-04 | Reject cross-work foreign keys and invalid parent/head/proposal state. |
+| S-05 | Concurrent expected-head commits have only one winner; distinguish lock contention. |
+| S-06 | Apply revision/head/proposal atomically, including concurrent reject and stale conflict. |
+| S-07 | Duplicate create/save/restore/apply/reject returns original outcome; mismatched ID conflicts. |
+| S-08 | Fault injection and rollback leave previous work playable. |
+| S-09 | Approved asset bytes/references remain stable for old revisions; reject traversal/corruption. |
+| S-10 | Strict DTOs, same-origin protections and redacted/player-safe responses. |
+| S-11 | Configured body, resource, history, trace and concurrency limits are enforced. |
+| S-12 | Restart does not recreate stale player/creator conversations. |
+| S-13 | Incompatible DB/work schema versions fail clearly. |
+| S-14 | Creator retry after response loss/restart finds stored proposal without another Run. |
+
+Test actual SQLite and HTTP handlers, not mock-only persistence. Cross-check D3/D4/D5/D6 scenarios, deterministic fixtures, race/fault tests and real-provider acceptance. Exact driver, schema migration SQL, DTO implementation and budget tuning belong to scoped implementation issues; the agreed semantics above are mandatory.
