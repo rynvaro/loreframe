@@ -1,6 +1,6 @@
 # Domain model
 
-Status: **D2 reviewed; proposed design baseline**. This document defines the domain contract for the accepted [product requirements](requirements.md). It is not a claim of implemented behavior. Renderer, runtime, editor, AI and persistence designs refine these semantics; exact Go structs and JSON Schema remain implementation work.
+Status: **D2 accepted design baseline (PR #1)**. This document defines the domain contract for the accepted [product requirements](requirements.md). It is not a claim of implemented behavior. Renderer, runtime, editor, AI and persistence designs refine these semantics; exact Go structs and JSON Schema remain implementation work.
 
 ## 1. Identities and ownership
 
@@ -102,7 +102,7 @@ Character defines durable authored persona data; Opening is authored text attrib
 
 ### 2.2 Assets
 
-Assets use work-local keys that reference approved immutable catalog IDs, not authored filesystem paths or executable HTML. The [D7 persistence design](design/persistence-api.md) specifies the catalog resolver. SVG assets must be trusted/sanitized and displayed as images. Do not allow model-supplied scripts, raw HTML, JS expressions or remote fetch instructions. A revision's asset reference must continue resolving to the same content for the lifetime of that revision: use immutable bundled resources or immutable managed references; replacing an asset requires a new reference rather than overwriting old content. The catalog resolves stable bytes, intrinsic dimensions and optional authoring anchors; a PageView exposes controlled asset URLs. Optional catalog location hints (anchors) may help an editor locate objects. They are catalog metadata, not authored gameplay objects or a required WorkDefinition field.
+Assets use work-local keys that reference approved immutable catalog IDs, not authored filesystem paths or executable HTML. The [D7 persistence design](design/persistence-api.md) specifies the catalog resolver. Use only maintainer-approved trusted bundled/catalog SVG assets with immutable content identity and image-only rendering. No arbitrary user/model SVG uploads, inline executable markup or general-purpose sanitizer subsystem. Do not allow model-supplied scripts, raw HTML, JS expressions or remote fetch instructions. A revision's asset reference must continue resolving to the same content for the lifetime of that revision: use immutable bundled resources or immutable managed references; replacing an asset requires a new reference rather than overwriting old content. The catalog resolves stable bytes, intrinsic dimensions and optional authoring anchors; a PageView exposes controlled asset URLs. Optional catalog location hints (anchors) may help an editor locate objects. They are catalog metadata, not authored gameplay objects or a required WorkDefinition field.
 
 ### 2.3 Page, layout, element and component
 

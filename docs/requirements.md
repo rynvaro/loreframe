@@ -1,6 +1,6 @@
 # Product requirements
 
-Status: accepted requirements for the proposed design baseline. Implementation is not yet complete. See [architecture](architecture.md), [domain model](domain-model.md), and [roadmap](roadmap.md).
+Status: accepted requirements for the merged design baseline. Implementation is not yet complete. See [architecture](architecture.md), [domain model](domain-model.md), and [roadmap](roadmap.md).
 
 ## 1. Product definition
 
@@ -173,4 +173,4 @@ Deliver runnable source, startup and model configuration instructions, verificat
 
 Complete the overall design and critical contracts before implementation task breakdown. Determine task ordering from actual dependencies, complexity and verification needs, not a preference for early visual feedback. Use integration slices as verification gates rather than a substitute for design.
 
-The design sequence is requirements, domain model, renderer, player runtime, work editor, AI integration, persistence and API, then implementation planning. Review existing design material rather than duplicating it. Each implementation issue should identify its scope, dependencies, applicable requirements, constraints, acceptance criteria and tests. The design baseline must be reviewed before implementation begins.
+The design sequence is requirements, domain model, renderer, player runtime, work editor, AI integration, persistence and API, then implementation planning. The overall architecture is established alongside these stages as a cross-cutting design document, not a separate additional stage. Review existing design material rather than duplicating it. Each implementation issue should identify its scope, dependencies, applicable requirements, constraints, acceptance criteria and tests. The design baseline must be reviewed before implementation begins.

@@ -67,7 +67,7 @@ Axiom handles generic model and tool execution. Loreframe owns storytelling-spec
 - [Implementation plan and recommended engineering structure](docs/design/implementation-plan.md)
 - [Roadmap and acceptance gates](docs/roadmap.md)
 
-The design is proposed until reviewed.
+The D1–D8 design baseline was accepted and merged in PR #1; scoped follow-up refinements and implementation verification remain separate.
 
 ## Development
 
