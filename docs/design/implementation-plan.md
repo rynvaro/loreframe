@@ -56,8 +56,6 @@ loreframe/
 │   ├── architecture.md
 │   ├── domain-model.md
 │   └── roadmap.md
-├── .github/
-│   └── workflows/
 ├── .env.example
 ├── .gitignore
 ├── AGENTS.md
@@ -100,11 +98,11 @@ T01–T14 are planning IDs, not actual GitHub issue numbers. After design accept
 | T01 | Project initialization | None | NFR-09/10/11 |
 | T02 | Work domain model and asset catalog | T01 | FR-02, R-03/09/11, S-09/13 |
 | T03 | Domain change engine | T02 | E-04/05/06/11 |
-| T04 | SQLite repository and work services | T03 | E-01/02/07–10/13/14, S-01–08/13/14 |
+| T04 | SQLite repository and work services | T03 | E-01/02/07–10/13/14, S-01–08/13 |
 | T05 | Player runtime and PageView | T02 | P-01–12/14/17, R-06/07 |
 | T06 | Axiom integration foundation | T01 | AI-01/05/12/13/15/16 |
 | T07 | Character dialogue and worldbook | T05, T06 | FR-06/07, AI-07–13/15/16, P-13–16 |
-| T08 | Creator agent and proposal generation | T03, T04, T06 | FR-03, AI-02–07/13, E-15 |
+| T08 | Creator agent and proposal generation | T03, T04, T06 | FR-03, AI-02–07/13, E-15, S-14 (durable origin/retry) |
 | T09 | Work and preview API | T04, T05 | E-01–06/09–14, S-10/11 |
 | T10 | Creator and player session API | T07, T08, T09 | P-08–17, S-10–12/14 |
 | T11 | Shared frontend renderer | T02, reviewed T05 PageView contract | R-01–11 |
@@ -116,7 +114,7 @@ All 73 module-level checks (R-01–11, P-01–17, E-01–15, AI-01–16, S-01–
 
 ### T01 — Project initialization
 
-Initialize Go module, compatible toolchain, React/TypeScript project, configuration loading, Makefile build/test/lint/run targets and CI. Select SQLite driver based on Go compatibility, CGO and distribution; pin the reviewed Axiom source baseline and verify resolution. The actual combined regression/provider smoke gate belongs to T06. Provide safe config examples and ignore rules. Acceptance: reproducible backend/frontend build and basic tests/CI without live model secrets. No speculative package scaffolding.
+Initialize Go module, compatible toolchain, React/TypeScript project, configuration loading, Makefile build/test/lint/run targets and reproducible local verification commands. Select SQLite driver based on Go compatibility, CGO and distribution; pin the reviewed Axiom source baseline and verify resolution. The actual combined regression/provider smoke gate belongs to T06. Provide safe config examples and ignore rules. Acceptance: reproducible backend/frontend build and basic local tests without live model secrets. Do not create .github/workflows or configure GitHub Actions. No speculative package scaffolding.
 
 ### T02 — Work domain model and asset catalog
 
@@ -136,7 +134,7 @@ Implement D4 session lifecycle, pinned revisions, independent state, action exec
 
 ### T06 — Axiom integration foundation
 
-Independently verify the pinned Axiom source baseline, combined-main regression evidence, real compilation, fake OpenAI-compatible endpoint, text/multi-turn/tool smoke tests and opt-in real-provider compatibility. Establish shared memory Store and SessionDeleter capability, provider config, run composition, PublicError, Wait/Cancel reconciliation, ContextModel wrapping and bounded HTTP trace transport. Check representative supported tool schemas now; actual Loreframe operation schema compatibility belongs to T08 after T02/T03. Verify enforceable input/output/history/trace limits and safe provider error handling. Acceptance: documented tests demonstrate required Axiom contracts and configured provider; no new kernel abstraction unless concrete failure warrants review. Keep normal CI offline from paid providers.
+Independently verify the pinned Axiom source baseline, combined-main regression evidence, real compilation, fake OpenAI-compatible endpoint, text/multi-turn/tool smoke tests and opt-in real-provider compatibility. Establish shared memory Store and SessionDeleter capability, provider config, run composition, PublicError, Wait/Cancel reconciliation, ContextModel wrapping and bounded HTTP trace transport. Check representative supported tool schemas now; actual Loreframe operation schema compatibility belongs to T08 after T02/T03. Verify enforceable input/output/history/trace limits and safe provider error handling. Acceptance: documented tests demonstrate required Axiom contracts and configured provider; no new kernel abstraction unless concrete failure warrants review. Keep the deterministic local verification suite independent of paid providers.
 
 ### T07 — Character dialogue and worldbook
 
@@ -189,9 +187,9 @@ Advance any task when its actual prerequisites are satisfied; do not wait for un
 
 ## 5. Verification strategy
 
-Unit tests: work model, conditions, operations/diff, matcher and atomic action execution; deterministic and independent of provider/network. Integration tests: real temporary SQLite, actual pinned Axiom with fake HTTP endpoint, provider payload inspection, terminal/fault/race and API contract tests. Browser tests: responsive layout, editing, approval, version playback, navigation and state. Opt-in real-provider smoke/acceptance separately from normal CI.
+Unit tests: work model, conditions, operations/diff, matcher and atomic action execution; deterministic and independent of provider/network. Integration tests: real temporary SQLite, actual pinned Axiom with fake HTTP endpoint, provider payload inspection, terminal/fault/race and API contract tests. Browser tests: responsive layout, editing, approval, version playback, navigation and state. Opt-in real-provider smoke/acceptance separately from the deterministic local verification suite.
 
-Use applicable go test ./..., go test -race ./..., go vet ./..., go build ./..., TypeScript checking, component tests and production frontend build. Provide reproducible commands in T01 and extend them as tests land. Record actual results and untested paths in each PR; do not claim a passing test from review alone. Do not require live keys in standard CI.
+Use applicable go test ./..., go test -race ./..., go vet ./..., go build ./..., TypeScript checking, component tests and production frontend build. Provide reproducible commands in T01 and extend them as tests land. Record actual results and untested paths in each PR; do not claim a passing test from review alone. Do not require live keys for standard local verification. No GitHub Actions or hosted CI dependency; maintainers verify actual PR evidence, and may rerun the same local commands.
 
 ## 6. Issue and PR workflow
 
@@ -213,6 +211,6 @@ Defer all previously excluded functionality. Single-user loopback deployment wit
 
 ## 8. Final consistency and implementation gates
 
-The design documents were reviewed for the main ownership and data contracts, requirement/check coverage and dependency planning. Creator API session identity is the host-generated Axiom SessionID, so a persisted proposal can be found directly by source_session_id plus request_id after restart; player session identity remains distinct from its dialogue identity. Session creation idempotency is explicitly bounded by retained process-local creation records; closing never resurrects an old session. Exact Go/TypeScript DTOs, SQLite migration SQL, provider schema and enforceable cumulative budgets are implementation deliverables, not additional speculative design stages. The reviewed design remains a proposal until the final PR review. Full link/diagram review and implementation verification are not claimed complete.
+The design documents were reviewed for the main ownership and data contracts, requirement/check coverage and dependency planning. Creator API session identity is the host-generated Axiom SessionID, so a persisted proposal can be found directly by source_session_id plus request_id after restart; player session identity remains distinct from its dialogue identity. Session creation idempotency is explicitly bounded by retained process-local creation records; closing never resurrects an old session. Exact Go/TypeScript DTOs, SQLite migration SQL, provider schema and enforceable cumulative budgets are implementation deliverables, not additional speculative design stages. The reviewed design remains a proposal until the final PR review. The cross-document contract pass aligns session closing, request identity, proposal outcomes, preview selection and work/asset references. Local verification replaces hosted CI. Implementation verification and final rendered-diagram inspection remain outstanding.
 
 After final review and merge, create the fourteen implementation issues, link dependencies, and start T01. No implementation issue has yet been created by this document.

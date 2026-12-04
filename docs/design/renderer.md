@@ -62,7 +62,7 @@ Use the shared typed Condition evaluator on the server. Derive visibility from E
 
 A PageView is a read projection of one page and one coherent state snapshot. A player view omits hidden elements entirely (including their content) and returns only display-safe data. Visible interactive elements carry enabled; disabled targets must not dispatch actions. The editor can inspect hidden resources through the authored resource model. A preview projection may include visibility metadata for selection overlays, but the actual page appearance follows the same visibility rules.
 
-Illustrative projection (exact HTTP envelope in D7):
+Illustrative player projection after parcel delivery (the hotspot is visible but disabled; exact HTTP envelope in D7):
 
 ```json
 {
@@ -78,6 +78,7 @@ Illustrative projection (exact HTTP envelope in D7):
       "aspectRatio": 1.5
     },
     "elements": [
+      {"id": "counter", "kind": "hotspot", "label": "Leave parcel", "rect": {"x": 0.3, "y": 0.55, "width": 0.4, "height": 0.2}, "visible": true, "enabled": false},
       {
         "id": "parcel_image",
         "kind": "image",
@@ -112,7 +113,7 @@ Dialogue sending is a separate player operation, not an authored action effect. 
 
 ## 8. Shared editor preview
 
-The editor uses the same PageView projection and PageRenderer/layout/component implementations. Default preview is based on the selected definition and initial variable values, without creating or mutating a live play session. In edit preview, activation selects an element for inspection rather than executing an action; chat input is disabled. Editor selection and property overlays belong to the editor, not authored data. Actual play uses a separate pinned play session. [D5 work editor design](work-editor.md) specifies saved/manual/proposal preview sources, candidate validation and unsaved changes. Unsaved preview uses a transient candidate without revision creation or a live play session. No separate simulated action engine.
+The editor uses the same PageView projection and PageRenderer/layout/component implementations. Default preview is based on the selected definition and initial variable values, without creating or mutating a live play session. In edit preview, selection is an editor-owned interaction independent of gameplay enabled state: a visible disabled action element may still be selected through an editor selection overlay or resource explorer. Player mode never dispatches disabled actions. Chat input is disabled in preview. Editor selection and property overlays belong to the editor, not authored data. Actual play uses a separate pinned play session. [D5 work editor design](work-editor.md) specifies saved/manual/proposal preview sources, candidate validation and unsaved changes. Unsaved preview uses a transient candidate without revision creation or a live play session. No separate simulated action engine.
 
 ## 9. Implementation organization
 

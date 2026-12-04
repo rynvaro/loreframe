@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: proposed. The implementation milestones below are provisional until the design baseline and dependency-based task breakdown are reviewed. Priorities are dependency order, not delivery commitments. Keep design review separate from implementation and use small Issues/PRs. No Axiom Vision expansion is a prerequisite.
+Status: D1–D8 reviewed; final design PR acceptance pending. The implementation milestones below are verification gates, not mandatory serial stages. Priorities are dependency order, not delivery commitments. Keep design review separate from implementation and use small Issues/PRs. No Axiom Vision expansion is a prerequisite.
 
 ## Milestone 0 — design baseline
 
@@ -12,13 +12,19 @@ Status: proposed. The implementation milestones below are provisional until the 
 - [x] Review D6 [AI integration](design/ai-integration.md): scoped tools, context projection, provider inspection, shared Store lifecycle, public tool errors and terminal reconciliation.
 - [x] Review D7 [persistence and API](design/persistence-api.md): schema, atomic repository operations, durable retries, session API, assets, bounds and deployment.
 - [x] Review D8 [implementation plan](design/implementation-plan.md): recommended engineering layout, fourteen scoped tasks, dependency order, acceptance mapping and verification strategy.
-- [ ] Complete final cross-document/diagram review and accept the design PR before implementation.
-- [ ] Confirm Go + React/TypeScript + SQLite and pin a verified Axiom revision (currently source-inspection baseline effbb06; combined-main regression and real integration outstanding).
+- [x] Reconcile remaining cross-document contracts and align the roadmap/implementation tasks; use local verification, not GitHub Actions.
+- [ ] Complete final rendered-diagram inspection and maintainer review; accept the design PR before implementation.
+- [x] Confirm Go + React/TypeScript + SQLite and Axiom source-inspection baseline effbb06. Actual dependency pin/build (T01) and combined-main regression/provider verification (T06) are implementation tasks, not design-merge prerequisites.
 - [ ] Establish small implementation issues after the design PR is accepted.
 
 The [implementation plan](design/implementation-plan.md) is the task-level reference (T01–T14); the milestones below are integration/acceptance gates, not serial implementation barriers. Create actual linked issues after design acceptance.
 
-## Milestone 1 — work definition and revision repository
+## Implementation foundation — T01 and T06
+
+- [ ] T01: initialize reproducible Go/React project, dependency pin, configuration, Makefile and local build/test/lint commands. No GitHub Actions or hosted CI.
+- [ ] T06: independently verify pinned Axiom build, regression, fake-provider contracts, resource limits and opt-in real-provider smoke. May progress alongside T02.
+
+## Milestone 1 — work definition and revision repository (T02–T04)
 
 - [ ] Strict domain decoding/validation, seed fixture, create/reopen and manual edit using shared operations; verify relevant E-01 through E-05 checks.
 - [ ] SQLite snapshots, optimistic head checks, durable request identity and same-work constraints; verify S-01 through S-14 as applicable across implementation milestones.
@@ -26,7 +32,7 @@ The [implementation plan](design/implementation-plan.md) is the task-level refer
 
 Gate: independent work data can be created, reopened, inspected and edited without model or frontend code changes.
 
-## Milestone 2 — playable runtime
+## Milestone 2 — playable runtime (T05, T11; API/UI integration in T09/T10/T13)
 
 - [ ] Start play at any selected revision; implement chat and scene layouts and component registry.
 - [ ] Server-side action execution and PageView projection, normalized mobile hotspots, state/event feedback and navigation; verify renderer checks R-01 through R-11 as applicable.
@@ -34,7 +40,7 @@ Gate: independent work data can be created, reopened, inspected and edited witho
 
 Gate: a fixture is playable, including a full chat-to-scene-to-chat sequence with shared state, using deterministic test dialogue until real provider integration.
 
-## Milestone 3 — Axiom integration and context
+## Milestone 3 — Axiom integration and context (T06, T07, T10)
 
 - [ ] Real adapter smoke test: text, tool invocation, multiple turns, failure and usage if reported.
 - [ ] Compose creator and character services with distinct session IDs, shared Store with SessionDeleter, scoped tools and PublicError; verify AI-01 through AI-16 as applicable, including last-attempt correlation and safe terminal reconciliation.
@@ -44,7 +50,7 @@ Gate: a fixture is playable, including a full chat-to-scene-to-chat sequence wit
 
 Gate: provider-driven dialogue and context inspection work; no changes to Axiom Core required unless concrete evidence demonstrates a gap.
 
-## Milestone 4 — AI editing and approval
+## Milestone 4 — AI editing and approval (T08–T10, T12)
 
 - [ ] Creator tools locate draft resources and stage typed candidate changes.
 - [ ] Display affected resources, server-side diff, validation report and approval/rejection.
@@ -53,7 +59,7 @@ Gate: provider-driven dialogue and context inspection work; no changes to Axiom 
 
 Gate: author adds a scene and interaction, subsequently moves its binding without replacing the action, and adds/updates conditional worldbook data using natural-language instructions with actual model tool calls.
 
-## Milestone 5 — end-to-end demo
+## Milestone 5 — end-to-end demo (T14 after T12 and T13)
 
 - [ ] Initial work: create and play chat-only revision.
 - [ ] Scene revision: add distinct scene, entry and action through AI; approve and play.
@@ -63,7 +69,7 @@ Gate: author adds a scene and interaction, subsequently moves its binding withou
 - [ ] Demonstrate both layouts at phone width; add setup/config/verification guide and architecture summary with design tradeoffs and new-scene extension example.
 - [ ] Record actual end-to-end play and edit evidence; redact credentials and private content.
 
-Tests: deterministic domain/transaction/runtime tests; Axiom integration with fake provider; browser tests for mobile navigation, approval, historical revision and state; one configured real-provider manual or opt-in integration run. No fabricated success from mocks. SSE is optional polish unless required by real usage; final results remain authoritative.
+Local verification through reproducible Makefile targets and PR evidence (no GitHub Actions): deterministic domain/transaction/runtime tests; Axiom integration with fake provider; browser tests for mobile navigation, approval, historical revision and state; one configured real-provider manual or opt-in integration run. No fabricated success from mocks. SSE is optional polish unless required by real usage; final results remain authoritative.
 
 ## Deferred
 

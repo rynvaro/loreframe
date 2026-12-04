@@ -36,7 +36,7 @@ See [Architecture](docs/architecture.md) for detailed boundaries and interaction
 - **Data-driven:** a structured work definition separates content from execution.
 - **Composable:** the editor, AI assistant, and player runtime have explicit boundaries.
 - **Creator-controlled:** AI proposes changes; creators decide what to apply.
-- **Reproducible:** a published work version remains independently playable.
+- **Reproducible:** a saved immutable work revision remains independently playable.
 - **Inspectable:** changes and model context should be observable and verifiable.
 
 ## Relationship to Axiom
@@ -74,5 +74,7 @@ The design is proposed until reviewed.
 English is the sole language for project documentation and source-code comments. See [AGENTS.md](AGENTS.md) for contributor guidance.
 
 For implementation, use the [recommended engineering directory and task dependencies](docs/design/implementation-plan.md#2-recommended-engineering-directory). Create packages as their responsibilities are implemented, not as empty scaffolding.
+
+Development verification is local using reproducible Makefile targets and PR review evidence. GitHub Actions and hosted CI are not part of the development workflow. Real-provider checks are explicit opt-in tests.
 
 The project is at an early stage. Setup instructions and runnable examples will be added as the initial implementation becomes available.
