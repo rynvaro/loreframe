@@ -5,6 +5,7 @@ Status: proposed. The implementation milestones below are provisional until the 
 ## Milestone 0 — design baseline
 
 - [x] Confirm [product requirements](requirements.md), initial scope and acceptance scenarios.
+- [x] Review D2 [domain model](domain-model.md): authored resources, version/state boundaries, shared conditions, action effects and change invariants. Cross-module contract review remains part of the overall design gate.
 - [ ] Complete and review domain, renderer, player runtime, editor, AI integration, persistence/API contracts and dependency-based implementation plan before coding.
 - [ ] Review architecture, domain model, change/approval protocol, context ownership and persistence limits.
 - [ ] Confirm Go + React/TypeScript + SQLite and pin a verified Axiom revision (currently baseline de15d07).
