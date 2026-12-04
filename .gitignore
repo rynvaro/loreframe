@@ -1,0 +1,18 @@
+# Local configuration and runtime data (never commit credentials or databases).
+.env
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+/data/
+
+# Build outputs.
+/loreframe
+coverage.out
+web/dist/
+
+# Frontend dependencies.
+web/node_modules/
+
+# OS files.
+.DS_Store
