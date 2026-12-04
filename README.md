@@ -23,6 +23,14 @@ Rather than generating a new application for every story, Loreframe aims to let 
 - **Worldbook** — inject relevant world knowledge into character dialogue when conditions are met.
 - **Versioned works** — review, validate, and apply changes while preserving previous playable versions.
 
+## Architecture
+
+![Loreframe architecture overview](docs/assets/diagrams/overview.svg)
+
+Loreframe owns application policy and work data; Axiom owns generic agent execution. The application-owned ContextModel wrapper implements Axiom's model port and delegates to the provider adapter after building the required context. Arrows show the main runtime call path rather than source dependencies.
+
+See [Architecture](docs/architecture.md) for detailed boundaries and interaction flows.
+
 ## Design principles
 
 - **Data-driven:** a structured work definition separates content from execution.

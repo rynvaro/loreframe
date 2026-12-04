@@ -10,6 +10,12 @@ Prefer a single deployable Go service and a browser frontend (proposed React + T
 
 Axiom is an independent dependency. Baseline verified by source inspection: [de15d07](https://github.com/rynvaro/axiom/commit/de15d076012c870f279814e445e4a747f00f9c9f). It provides bounded runs, model/tool coordination, ordered conversation history, streaming, events, tool argument validation, limits and usage, and an OpenAI-compatible adapter. Pin a tested revision through Go modules; verify actual provider integration before claiming it works. No changes to Axiom Core are assumed.
 
+## Architecture overview
+
+![Loreframe architecture overview](assets/diagrams/overview.svg)
+
+The overview presents the main runtime call path and ownership boundaries. The detailed diagram below expands the business services, storage access, and scoped tools. The ContextModel wrapper is owned by Loreframe even though it is invoked through Axiom's model port.
+
 ## 2. Boundaries and call paths
 
 ![Loreframe architecture](assets/diagrams/architecture.svg)
