@@ -278,9 +278,26 @@ func (l *Layout) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// has reports whether the named JSON field was present.
+// has reports whether the named JSON field was present. When the
+// Layout was built in Go code rather than decoded from JSON, present
+// is nil and presence is derived from the field value instead, so
+// Validate also accepts programmatically built definitions.
 func (l *Layout) has(field string) bool {
-	return l.present != nil && l.present[field]
+	if l.present != nil {
+		return l.present[field]
+	}
+	switch field {
+	case "kind":
+		return l.Kind != ""
+	case "characterId":
+		return l.CharacterID != ""
+	case "backgroundAssetId":
+		return l.BackgroundAssetID != ""
+	case "aspectRatio":
+		return l.AspectRatio != 0
+	default:
+		return false
+	}
 }
 
 // ElementKind is an authored element kind.
@@ -334,9 +351,37 @@ func (e *Element) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// has reports whether the named JSON field was present.
+// has reports whether the named JSON field was present. When the
+// Element was built in Go code rather than decoded from JSON,
+// present is nil and presence is derived from the field value
+// instead, so Validate also accepts programmatically built
+// definitions.
 func (e *Element) has(field string) bool {
-	return e.present != nil && e.present[field]
+	if e.present != nil {
+		return e.present[field]
+	}
+	switch field {
+	case "id":
+		return e.ID != ""
+	case "kind":
+		return e.Kind != ""
+	case "label":
+		return e.Label != ""
+	case "actionId":
+		return e.ActionID != ""
+	case "assetId":
+		return e.AssetID != ""
+	case "alt":
+		return e.Alt != ""
+	case "text":
+		return e.Text != ""
+	case "rect":
+		return e.Rect != nil
+	case "visibleWhen":
+		return e.VisibleWhen != nil
+	default:
+		return false
+	}
 }
 
 // Page is an authored resource with one Layout and an ordered

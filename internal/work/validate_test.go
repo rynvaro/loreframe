@@ -172,3 +172,27 @@ func TestValidationErrorMessage(t *testing.T) {
 		t.Error("ValidationError.Error() is empty")
 	}
 }
+
+// TestValidateGoConstructedDefinition covers definitions built in Go
+// code rather than decoded from JSON: Layout and Element presence
+// tracking must not reject fields that are set in the struct.
+func TestValidateGoConstructedDefinition(t *testing.T) {
+	def := &WorkDefinition{
+		SchemaVersion: 1,
+		Title:         "Scratch",
+		Characters:    map[string]Character{"keeper": {Name: "Avery", Persona: "Keeper"}},
+		Opening:       Opening{CharacterID: "keeper", Text: "Hello"},
+		EntryPageID:   "chat",
+		Pages: map[string]Page{"chat": {
+			Title:  "Messages",
+			Layout: Layout{Kind: LayoutChat, CharacterID: "keeper"},
+			Elements: []Element{
+				{ID: "visit", Kind: ElementButton, Label: "Visit", ActionID: "go"},
+			},
+		}},
+		Actions: map[string]Action{"go": {Effects: []Effect{{Kind: EffectNotify, Text: "hi"}}}},
+	}
+	if err := Validate(def, nil); err != nil {
+		t.Errorf("Validate(Go-constructed definition): %v", err)
+	}
+}
