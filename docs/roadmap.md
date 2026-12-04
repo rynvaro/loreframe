@@ -1,9 +1,11 @@
 # Roadmap
 
-Status: proposed. Priorities are dependency order, not delivery commitments. Keep design review separate from implementation and use small Issues/PRs. No Axiom Vision expansion is a prerequisite.
+Status: proposed. The implementation milestones below are provisional until the design baseline and dependency-based task breakdown are reviewed. Priorities are dependency order, not delivery commitments. Keep design review separate from implementation and use small Issues/PRs. No Axiom Vision expansion is a prerequisite.
 
 ## Milestone 0 — design baseline
 
+- [x] Confirm [product requirements](requirements.md), initial scope and acceptance scenarios.
+- [ ] Complete and review domain, renderer, player runtime, editor, AI integration, persistence/API contracts and dependency-based implementation plan before coding.
 - [ ] Review architecture, domain model, change/approval protocol, context ownership and persistence limits.
 - [ ] Confirm Go + React/TypeScript + SQLite and pin a verified Axiom revision (currently baseline de15d07).
 - [ ] Establish small implementation issues after the design PR is accepted.
