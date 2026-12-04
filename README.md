@@ -46,6 +46,14 @@ Axiom handles generic model and tool execution. Loreframe owns storytelling-spec
 - [ ] Add worldbook matching and context inspection.
 - [ ] Deliver an end-to-end playable example.
 
+## Design documents
+
+- [Architecture](docs/architecture.md)
+- [Domain model](docs/domain-model.md)
+- [Roadmap and acceptance gates](docs/roadmap.md)
+
+The design is proposed until reviewed.
+
 ## Development
 
 The project is at an early stage. Setup instructions and runnable examples will be added as the initial implementation becomes available.

@@ -1,0 +1,60 @@
+# Roadmap
+
+Status: proposed. Priorities are dependency order, not delivery commitments. Keep design review separate from implementation and use small Issues/PRs. No Axiom Vision expansion is a prerequisite.
+
+## Milestone 0 — design baseline
+
+- [ ] Review architecture, domain model, change/approval protocol, context ownership and persistence limits.
+- [ ] Confirm Go + React/TypeScript + SQLite and pin a verified Axiom revision (currently baseline de15d07).
+- [ ] Establish small implementation issues after the design PR is accepted.
+
+## Milestone 1 — work definition and revision repository
+
+- [ ] Strict domain decoding/validation, seed fixture, create/reopen and manual edit.
+- [ ] SQLite snapshots and optimistic head checks; prior revision remains readable after commit/restart.
+- [ ] Test invalid references, missing targets, stale base, unknown types and atomic failure.
+
+Gate: independent work data can be created, reopened, inspected and edited without model or frontend code changes.
+
+## Milestone 2 — playable runtime
+
+- [ ] Start play at any selected revision; implement chat and scene layouts and component registry.
+- [ ] Server-side action execution, normalized mobile hotspots, state/event feedback and navigation.
+- [ ] Preserve dialogue identity across navigation; test same action bound to button and hotspot, duplicate request and stale state.
+
+Gate: a fixture is playable, including a full chat-to-scene-to-chat sequence with shared state, using deterministic test dialogue until real provider integration.
+
+## Milestone 3 — Axiom integration and context
+
+- [ ] Real adapter smoke test: text, tool invocation, multiple turns, failure and usage if reported.
+- [ ] Compose creator and character services with distinct sessions and scoped tools.
+- [ ] Implement ContextModel with state snapshot, deterministic worldbook matching and per-invocation trace.
+- [ ] Verify against fake model/HTTP endpoint: outgoing payload, matched vs unmatched lore, no injected-history leakage, unchanged call/result ordering, cancellation/error behavior.
+- [ ] Verify real model chat, action, return to chat, and response that uses state and dialogue history. Capture actual sanitized outgoing messages.
+
+Gate: provider-driven dialogue and context inspection work; no changes to Axiom Core required unless concrete evidence demonstrates a gap.
+
+## Milestone 4 — AI editing and approval
+
+- [ ] Creator tools locate draft resources and stage typed candidate changes.
+- [ ] Display affected resources, server-side diff, validation report and approval/rejection.
+- [ ] Apply with optimistic revision check and atomic transaction. Preserve prior playable revisions.
+- [ ] Validate candidate errors, rejected/stale proposal, no candidate on failed Run, duplicate apply, and corrected proposal.
+
+Gate: author adds a scene and interaction, subsequently moves its binding without replacing the action, and adds/updates conditional worldbook data using natural-language instructions with actual model tool calls.
+
+## Milestone 5 — end-to-end demo
+
+- [ ] Initial work: create and play chat-only revision.
+- [ ] Scene revision: add distinct scene, entry and action through AI; approve and play.
+- [ ] Local revision: move button to hotspot while retaining action ID; approve and repeat full flow.
+- [ ] Lore revision: add/update independent conditional entry; prove matching and non-matching payloads; final version includes both edits.
+- [ ] Show failure recovery and playable older versions; reopen final work and edit a page/entry.
+- [ ] Demonstrate both layouts at phone width; add setup/config/verification guide and architecture summary with design tradeoffs and new-scene extension example.
+- [ ] Record actual end-to-end play and edit evidence; redact credentials and private content.
+
+Tests: deterministic domain/transaction/runtime tests; Axiom integration with fake provider; browser tests for mobile navigation, approval, historical revision and state; one configured real-provider manual or opt-in integration run. No fabricated success from mocks. SSE is optional polish unless required by real usage; final results remain authoritative.
+
+## Deferred
+
+Durable Axiom Run recovery, generic pause/resume, Context Hook, history compression, RAG, MCP, multiple-agent scheduling, arbitrary UI code, generic expression DSL, multiplayer, auth/billing/hosting, and production observability. Reassess after the first vertical slice. Before public deployment, add authentication, authorization, isolation, security and privacy controls.
