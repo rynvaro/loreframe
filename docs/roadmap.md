@@ -11,10 +11,12 @@ Status: proposed. The implementation milestones below are provisional until the 
 - [x] Review D5 [work editor design](design/work-editor.md): editing state, shared operations, candidate validation, diff, approval, preview and revision lifecycle.
 - [x] Review D6 [AI integration](design/ai-integration.md): scoped tools, context projection, provider inspection, shared Store lifecycle, public tool errors and terminal reconciliation.
 - [x] Review D7 [persistence and API](design/persistence-api.md): schema, atomic repository operations, durable retries, session API, assets, bounds and deployment.
-- [ ] Complete cross-document review and dependency-based implementation plan (D8) before coding.
-- [ ] Review architecture, domain model, change/approval protocol, context ownership and persistence limits.
+- [x] Review D8 [implementation plan](design/implementation-plan.md): recommended engineering layout, fourteen scoped tasks, dependency order, acceptance mapping and verification strategy.
+- [ ] Complete final cross-document/diagram review and accept the design PR before implementation.
 - [ ] Confirm Go + React/TypeScript + SQLite and pin a verified Axiom revision (currently source-inspection baseline effbb06; combined-main regression and real integration outstanding).
 - [ ] Establish small implementation issues after the design PR is accepted.
+
+The [implementation plan](design/implementation-plan.md) is the task-level reference (T01–T14); the milestones below are integration/acceptance gates, not serial implementation barriers. Create actual linked issues after design acceptance.
 
 ## Milestone 1 — work definition and revision repository
 

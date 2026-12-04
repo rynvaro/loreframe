@@ -34,7 +34,7 @@ Arrows show runtime calls, not Go import dependencies. The composition root inje
 | Axiom | Execution, canonical conversation history for active sessions, tools, events | Work-specific policy |
 | Provider adapter | Protocol mapping, streaming, usage | Loreframe rules |
 
-Initial package boundaries (not an instruction to create empty packages): cmd/loreframe, internal/work (model, validation, revision/proposal service), internal/player (state/actions/dialogue orchestration), internal/agent (composition, creator tools, ContextModel), internal/storage (SQLite), internal/httpapi, web. Split only when concrete dependencies justify it. Go toolchain must satisfy the pinned Axiom module (currently Go 1.26+).
+Initial package boundaries (not an instruction to create empty packages): cmd/loreframe, internal/work (model, validation, revision/proposal service), internal/player (state/actions/dialogue orchestration), internal/agent (composition, creator tools, ContextModel), internal/storage (SQLite), internal/assets (approved catalog resolver), internal/httpapi, web. See [D8 implementation plan](design/implementation-plan.md#2-recommended-engineering-directory) for the recommended full directory tree and ownership rules. Split only when concrete dependencies justify it. Go toolchain must satisfy the pinned Axiom module (currently Go 1.26+).
 
 The [renderer design](design/renderer.md) specifies static layout/component registries, server-side visibility and enabled projection, normalized scene geometry, immutable asset references and shared editor/player presentation. PageView is a derived response, not persisted state. The player sends element activation intents and does not receive executable effects or duplicate domain condition rules.
 

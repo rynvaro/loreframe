@@ -64,6 +64,7 @@ Axiom handles generic model and tool execution. Loreframe owns storytelling-spec
 - [Work editor design](docs/design/work-editor.md)
 - [AI integration design](docs/design/ai-integration.md)
 - [Persistence and API design](docs/design/persistence-api.md)
+- [Implementation plan and recommended engineering structure](docs/design/implementation-plan.md)
 - [Roadmap and acceptance gates](docs/roadmap.md)
 
 The design is proposed until reviewed.
@@ -71,5 +72,7 @@ The design is proposed until reviewed.
 ## Development
 
 English is the sole language for project documentation and source-code comments. See [AGENTS.md](AGENTS.md) for contributor guidance.
+
+For implementation, use the [recommended engineering directory and task dependencies](docs/design/implementation-plan.md#2-recommended-engineering-directory). Create packages as their responsibilities are implemented, not as empty scaffolding.
 
 The project is at an early stage. Setup instructions and runnable examples will be added as the initial implementation becomes available.

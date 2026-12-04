@@ -13,5 +13,7 @@ These rules apply to all human and AI contributions across the Loreframe reposit
 - Prefer designs that remove complexity. Keep Axiom-independent business policy in Loreframe; request Kernel changes only for demonstrated generic gaps.
 - Keep proposed design separate from implemented behavior. Update affected documents with contract changes.
 - Use small focused issues and pull requests. Do not merge a design or implementation without maintainer review.
+- Before implementing a task, read [the implementation plan](docs/design/implementation-plan.md), its recommended engineering directory and the relevant D1–D7 contracts. Respect package ownership and dependencies; create directories only when implementing their responsibilities. File names and internal decomposition remain flexible. Do not introduce empty packages or speculative abstractions.
+- Link the issue's actual prerequisites and applicable acceptance checks. Normal implementation does not require a new proposal; review material changes to accepted contracts.
 - Store manually laid-out SVG diagrams under docs/assets/diagrams/ and reference them with relative Markdown image links. Use English labels, explicit colors, readable text, and routed connectors. Avoid Mermaid rendering dependencies and external resources in SVGs.
 - Do not commit credentials, private assessment materials, or generated build artifacts.
