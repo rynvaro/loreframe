@@ -56,4 +56,6 @@ The design is proposed until reviewed.
 
 ## Development
 
+English is the sole language for project documentation and source-code comments. See [AGENTS.md](AGENTS.md) for contributor guidance.
+
 The project is at an early stage. Setup instructions and runnable examples will be added as the initial implementation becomes available.

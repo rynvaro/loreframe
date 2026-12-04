@@ -22,20 +22,7 @@ Status: **proposed**. This document defines semantic ownership and initial invar
 
 Stable, work-local IDs for characters/pages/actions/entries and page-local element IDs; never use array indices as identity. Version IDs are opaque. WorkDefinition is separate from runtime state and Axiom's Run/Session. No mutation of immutable snapshots.
 
-```mermaid
-erDiagram
-    WORK ||--|{ REVISION : contains
-    REVISION ||--|| DEFINITION : snapshots
-    DEFINITION ||--|{ PAGE : defines
-    PAGE ||--o{ ELEMENT : contains
-    ELEMENT }o--o| ACTION : references
-    DEFINITION ||--o{ ACTION : defines
-    DEFINITION ||--o{ WORLDBOOK_ENTRY : defines
-    REVISION ||--o{ PLAY_SESSION : pins
-    PLAY_SESSION ||--o{ ACTION_EVENT : records
-    PLAY_SESSION ||--|| DIALOGUE_SESSION : maps_to
-    WORK ||--o{ PROPOSAL : receives
-```
+![Loreframe domain relationships](assets/diagrams/domain-model.svg)
 
 ## 2. Initial work format
 

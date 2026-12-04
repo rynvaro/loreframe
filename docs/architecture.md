@@ -12,47 +12,7 @@ Axiom is an independent dependency. Baseline verified by source inspection: [de1
 
 ## 2. Boundaries and call paths
 
-```mermaid
-flowchart TB
-  subgraph UI["Browser"]
-    E["Work editor"]
-    C["AI assistant"]
-    P["Player / responsive renderer"]
-  end
-  subgraph LF["Loreframe application"]
-    API["HTTP API"]
-    CA["Creator agent service"]
-    CH["Character dialogue service"]
-    CM["Change manager / validator"]
-    GR["Game runtime"]
-    WR["Work repository / SQLite"]
-    CT["Context builder + trace"]
-    MW["ContextModel wrapper"]
-  end
-  subgraph AX["Axiom dependency"]
-    K["Kernel: Run / Session / tools / events"]
-    M["OpenAI-compatible adapter"]
-  end
-  LLM["Configured model provider"]
-  E --> API
-  C --> API
-  P --> API
-  API --> CA
-  API --> CM
-  API --> GR
-  API --> CH
-  CA --> K
-  CH --> K
-  K -->|creator tools| CM
-  CM --> WR
-  GR --> WR
-  CH --> GR
-  K -->|Model port| MW
-  MW --> CT
-  CT --> WR
-  MW --> M
-  M --> LLM
-```
+![Loreframe architecture](assets/diagrams/architecture.svg)
 
 Arrows show runtime calls, not Go import dependencies. The composition root injects the wrapper, registry and store into Axiom; Axiom never imports Loreframe.
 
@@ -72,32 +32,7 @@ Initial package boundaries (not an instruction to create empty packages): cmd/lo
 
 ## 3. Creator flow
 
-```mermaid
-sequenceDiagram
-  participant Author
-  participant Editor
-  participant Creator as Creator service
-  participant K as Axiom
-  participant T as Scoped tools
-  participant W as Work service / SQLite
-  Author->>Editor: Natural-language change
-  Editor->>Creator: work ID + base revision + instruction
-  Creator->>W: Load immutable base and authorize scope
-  Creator->>K: Start bounded Run
-  loop Read and propose
-    K->>T: list/read targets or propose_changes
-    T->>T: Build and validate candidate
-    T-->>K: Structured result or actionable error
-  end
-  K-->>Creator: Wait: authoritative terminal result
-  Creator->>W: Persist pending proposal only on successful Run
-  Creator-->>Editor: Proposal, diff, checks
-  Author->>Editor: Approve
-  Editor->>W: Apply proposal ID
-  W->>W: Compare base, revalidate, atomic new revision
-  W-->>Editor: New revision or explicit conflict
-  Editor->>W: Load selected revision for play
-```
+![Creator editing and approval flow](assets/diagrams/creator-flow.svg)
 
 A proposal is a durable object, not an assistant's free-text promise. Read-only tools are bound to the authorized work and exact immutable base, using host-supplied scope rather than trusting IDs from model arguments. For the initial implementation compose a per-Run registry/kernel with scoped executors and the shared in-process Axiom store. Reuse the provider adapter, not mutable global tool scope. Host admission serializes runs for a creator conversation. Only expose list/read and propose_changes; never expose apply/publish to a model. Candidate data is staged in the invocation, validated by the same work validator used by manual edits, and persisted only when Wait reports completed and a valid candidate exists. A successful text answer without a candidate is not a proposal. One final candidate per Run; a later valid proposal replaces the staged candidate, and an invalid attempt clears it.
 
@@ -105,29 +40,7 @@ Approval is a separate HTTP operation. The server rechecks authorization, propos
 
 ## 4. Player and conversation flow
 
-```mermaid
-sequenceDiagram
-  participant U as Player
-  participant R as Runtime
-  participant D as Dialogue service
-  participant K as Axiom
-  participant C as ContextModel
-  participant A as Provider adapter
-  U->>R: Start play at revision R
-  R-->>U: Initial page and state
-  U->>D: Message in chat
-  D->>K: Start Run with stable dialogue SessionID
-  K->>C: Model Request
-  C->>A: Derived request (state + matched lore)
-  A-->>U: Reply via Kernel events and service
-  U->>R: Activate navigation/action binding
-  R->>R: Validate availability, commit state/event
-  U->>D: Return to same chat, send message
-  D->>K: Start next Run, same SessionID
-  K->>C: Raw history + current user input
-  C->>A: Current state + lore + preserved history
-  A-->>U: Reply via Kernel events and service
-```
+![Player and conversation flow](assets/diagrams/player-flow.svg)
 
 Streaming arrows to the player are shorthand for the service forwarding Kernel events; provider output is never sent directly to the browser. Wait is authoritative. A play session pins one immutable revision and has a separate Axiom SessionID from author sessions. A newly selected revision creates a new play session. Navigation never creates another chat session. Validate the clicked element and bound action against the current page; resolve the action on the server, not from client-supplied effects. Serialize state-changing requests and dialogue per play session (one active turn; return busy for competing operations). Snapshot the state at turn admission, hold the logical gate until terminal outcome, and release it on every error path. Action state changes do not require a model call. One action event can be displayed as a system-like UI notification without fabricating a user/assistant history message.
 
