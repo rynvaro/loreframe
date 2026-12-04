@@ -27,8 +27,8 @@ lint: vet fmt web-check ## Run backend and frontend checks.
 run: build ## Run the backend server (Ctrl-C to stop).
 	./loreframe
 
-web-install: ## Install frontend dependencies.
-	cd web && $(NPM) install
+web-install: ## Install frontend dependencies from the lockfile.
+	cd web && $(NPM) ci
 
 web-build: web-install ## Build the frontend for production.
 	cd web && $(NPM) run build

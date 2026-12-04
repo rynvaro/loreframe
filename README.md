@@ -82,17 +82,27 @@ Development verification is local using reproducible Makefile targets and PR rev
 Prerequisites: Go 1.26 and Node 20.19+ (or 22.12+). No C toolchain is required.
 
 ```sh
-cp .env.example .env   # optional; defaults work without live credentials
 make build             # backend binary ./loreframe
 make test              # Go tests
 make vet               # go vet
-make run               # start the server on :8080; GET /healthz reports status
+make run               # start the server on 127.0.0.1:8080; GET /healthz reports status
 make web-build         # frontend production build (web/dist)
 make web-check         # TypeScript check
 ```
 
-Configuration is environment based; see `.env.example`. `OPENAI_API_KEY` may stay
-empty for local builds and tests that do not call a live provider.
+Configuration is environment based; the service never loads a `.env` file.
+`.env.example` lists the variables (loopback address, database path, LLM base
+URL, model and key) for reference. Either pass them inline:
+
+```sh
+LOREFRAME_ADDR=127.0.0.1:8080 LOREFRAME_DB_PATH=./data/loreframe.db ./loreframe
+```
+
+or export them first (`set -a; source .env; set +a`). Defaults work without
+live credentials; `LLM_API_KEY` may stay empty for local builds and tests that
+do not call a live provider. Frontend dependencies install from the lockfile
+(`npm ci`); intentional dependency updates use `npm install` outside the
+Makefile targets.
 
 ## Dependency pins
 

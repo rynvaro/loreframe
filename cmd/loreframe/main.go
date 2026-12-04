@@ -13,51 +13,55 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
-// Config holds the service configuration. Values come from the environment;
-// no value here is a secret, but OpenAIAPIKey must never be logged.
+// Config holds the service configuration. Values come from the environment
+// only; no .env file is loaded. Variable names follow the D7 config
+// contract (docs/design/persistence-api.md). LLMAPIKey is a provider
+// credential and must never be logged.
 type Config struct {
-	// Addr is the HTTP listen address, for example ":8080".
+	// Addr is the HTTP listen address. The service is loopback only.
 	Addr string
 	// DatabasePath is the SQLite file path. The file is created on first use.
 	DatabasePath string
-	// OpenAIBaseURL is the OpenAI-compatible API base URL.
-	OpenAIBaseURL string
-	// OpenAIModel is the configured model name. Empty means no live model.
-	OpenAIModel string
-	// OpenAIAPIKey is the provider credential. Empty is valid for local
+	// LLMBaseURL is the OpenAI-compatible API base URL.
+	LLMBaseURL string
+	// LLMModel is the configured model name. Empty means no live model.
+	LLMModel string
+	// LLMAPIKey is the provider credential. Empty is valid for local
 	// builds and tests that do not call a live provider.
-	OpenAIAPIKey string
+	LLMAPIKey string
 }
 
 // LoadConfig reads configuration from the environment using getenv.
 func LoadConfig(getenv func(string) string) Config {
 	cfg := Config{
-		Addr:          ":8080",
-		DatabasePath:  "loreframe.db",
-		OpenAIBaseURL: "https://api.openai.com/v1",
+		Addr:         "127.0.0.1:8080",
+		DatabasePath: "./data/loreframe.db",
+		LLMBaseURL:   "https://api.openai.com/v1",
 	}
 	if v := getenv("LOREFRAME_ADDR"); v != "" {
 		cfg.Addr = v
 	}
-	if v := getenv("LOREFRAME_DATABASE_PATH"); v != "" {
+	if v := getenv("LOREFRAME_DB_PATH"); v != "" {
 		cfg.DatabasePath = v
 	}
-	if v := getenv("OPENAI_BASE_URL"); v != "" {
-		cfg.OpenAIBaseURL = v
+	if v := getenv("LLM_BASE_URL"); v != "" {
+		cfg.LLMBaseURL = v
 	}
-	if v := getenv("OPENAI_MODEL"); v != "" {
-		cfg.OpenAIModel = v
+	if v := getenv("LLM_MODEL"); v != "" {
+		cfg.LLMModel = v
 	}
-	cfg.OpenAIAPIKey = getenv("OPENAI_API_KEY")
+	cfg.LLMAPIKey = getenv("LLM_API_KEY")
 	return cfg
 }
 
@@ -79,7 +83,40 @@ func newHandler(db *sql.DB) http.Handler {
 	return mux
 }
 
+// serve runs the server until the listener fails or ctx is done. On
+// cancellation it shuts down synchronously within shutdownTimeout and
+// waits for Serve to return, so the caller never closes the database
+// while requests are still draining. No goroutine outlives serve.
+func serve(ctx context.Context, server *http.Server, listener net.Listener) error {
+	const shutdownTimeout = 5 * time.Second
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- server.Serve(listener) }()
+	select {
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("serve http: %w", err)
+		}
+		return nil
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("shutdown server: %w", err)
+		}
+		if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("serve http: %w", err)
+		}
+		return nil
+	}
+}
+
 func run(ctx context.Context, cfg Config, logger *log.Logger) error {
+	if dir := filepath.Dir(cfg.DatabasePath); dir != "." && dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("create database directory: %w", err)
+		}
+	}
 	db, err := sql.Open("sqlite", cfg.DatabasePath)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
@@ -92,22 +129,16 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		return fmt.Errorf("ping database: %w", err)
 	}
 
+	listener, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
 	server := &http.Server{
-		Addr:              cfg.Addr,
 		Handler:           newHandler(db),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = server.Shutdown(shutdownCtx)
-	}()
 	logger.Printf("loreframe listening on %s (database %s)", cfg.Addr, cfg.DatabasePath)
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("serve http: %w", err)
-	}
-	return nil
+	return serve(ctx, server, listener)
 }
 
 func main() {
