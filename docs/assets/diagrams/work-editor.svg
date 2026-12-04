@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="750" viewBox="0 0 1200 750" role="img" aria-labelledby="title desc">
+<title id="title">Loreframe work editor</title><desc id="desc">Manual edits and AI proposals share candidate validation and revision commit, with explicit human approval for AI proposals.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#8293A6"/></marker></defs>
+<rect x=".5" y=".5" width="1199" height="749" rx="16" fill="#F7FAFC" stroke="#D3DDE5"/>
+<g font-family="Arial, Helvetica, sans-serif" fill="#24364A">
+<text x="30" y="39" font-size="24" font-weight="600">Loreframe work editor</text><text x="30" y="64" font-size="14" fill="#52677B">Shared domain changes, reviewable proposals and immutable revisions</text>
+<rect x="30" y="86" width="1140" height="128" rx="12" fill="#EFF6FC" stroke="#437BAA"/><text x="48" y="110" font-size="13" font-weight="600" fill="#437BAA">CREATOR UI</text>
+<rect x="65" y="132" width="290" height="53" rx="7" fill="#F6FAFF" stroke="#437BAA"/><text x="210" y="153" font-size="15" font-weight="600" text-anchor="middle">Resource editor</text><text x="210" y="170" font-size="12" text-anchor="middle" fill="#52677B">Local edit buffer</text>
+<rect x="455" y="132" width="290" height="53" rx="7" fill="#F6FAFF" stroke="#437BAA"/><text x="600" y="153" font-size="15" font-weight="600" text-anchor="middle">Page preview</text><text x="600" y="170" font-size="12" text-anchor="middle" fill="#52677B">Shared renderer</text>
+<rect x="845" y="132" width="290" height="53" rx="7" fill="#F6FAFF" stroke="#437BAA"/><text x="990" y="153" font-size="15" font-weight="600" text-anchor="middle">AI assistant</text><text x="990" y="170" font-size="12" text-anchor="middle" fill="#52677B">Instruction / review</text>
+<rect x="30" y="237" width="1140" height="358" rx="12" fill="#F5F1FC" stroke="#7954B3"/><text x="48" y="261" font-size="13" font-weight="600" fill="#7954B3">WORK AND AGENT SERVICES</text>
+<rect x="65" y="275" width="290" height="53" rx="7" fill="#FAF7FF" stroke="#7954B3"/><text x="210" y="296" font-size="15" font-weight="600" text-anchor="middle">Manual save</text><text x="210" y="313" font-size="12" text-anchor="middle" fill="#52677B">Explicit creator confirmation</text>
+<rect x="845" y="275" width="290" height="53" rx="7" fill="#FAF7FF" stroke="#7954B3"/><text x="990" y="296" font-size="15" font-weight="600" text-anchor="middle">Creator Agent</text><text x="990" y="313" font-size="12" text-anchor="middle" fill="#52677B">Scoped read / propose</text>
+<path d="M210 185 V275" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M990 185 V275" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="455" y="354" width="290" height="53" rx="7" fill="#E1F3EF" stroke="#168A80"/><text x="600" y="375" font-size="15" font-weight="600" text-anchor="middle">Candidate service</text><text x="600" y="392" font-size="12" text-anchor="middle" fill="#52677B">Apply operations / validate / diff</text>
+<path d="M210 328 V380 H455" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M990 328 V380 H745" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M600 354 V185" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/><text x="663" y="228" text-anchor="middle" font-size="12" fill="#52677B">derive preview</text>
+<rect x="845" y="440" width="290" height="53" rx="7" fill="#FFF8EA" stroke="#A56D24"/><text x="990" y="461" font-size="15" font-weight="600" text-anchor="middle">Pending proposal</text><text x="990" y="478" font-size="12" text-anchor="middle" fill="#52677B">Persist after successful Run</text>
+<path d="M745 380 H780 V466 H845" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="845" y="526" width="290" height="53" rx="7" fill="#FFF8EA" stroke="#A56D24"/><text x="990" y="547" font-size="15" font-weight="600" text-anchor="middle">Explicit approval</text><text x="990" y="564" font-size="12" text-anchor="middle" fill="#52677B">Reject or apply exact candidate</text>
+<path d="M990 493 V526" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="455" y="526" width="290" height="53" rx="7" fill="#E1F3EF" stroke="#168A80"/><text x="600" y="547" font-size="15" font-weight="600" text-anchor="middle">Atomic revision commit</text><text x="600" y="564" font-size="12" text-anchor="middle" fill="#52677B">Validate / compare expected head</text>
+<path d="M600 407 V526" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/><text x="655" y="467" text-anchor="middle" font-size="12" fill="#52677B">manual save</text>
+<path d="M845 552 H745" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="455" y="635" width="290" height="53" rx="7" fill="#F6FAFF" stroke="#437BAA"/><text x="600" y="656" font-size="15" font-weight="600" text-anchor="middle">Work repository</text><text x="600" y="673" font-size="12" text-anchor="middle" fill="#52677B">New revision / head / proposals</text>
+<path d="M600 579 V635" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="600" y="725" font-size="13" fill="#52677B" text-anchor="middle">Preview never commits. AI cannot apply its own proposals. Prior revisions remain playable.</text>
+</g></svg>

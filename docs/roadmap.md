@@ -8,6 +8,7 @@ Status: proposed. The implementation milestones below are provisional until the 
 - [x] Review D2 [domain model](domain-model.md): authored resources, version/state boundaries, shared conditions, action effects and change invariants. Cross-module contract review remains part of the overall design gate.
 - [x] Review D3 [renderer design](design/renderer.md): layout/component contracts, PageView, asset geometry, state binding and preview reuse.
 - [x] Review D4 [player runtime design](design/player-runtime.md): session lifecycle, action atomicity, sequence, idempotency, concurrent admission and dialogue boundary.
+- [x] Review D5 [work editor design](design/work-editor.md): editing state, shared operations, candidate validation, diff, approval, preview and revision lifecycle.
 - [ ] Complete and review domain, renderer, player runtime, editor, AI integration, persistence/API contracts and dependency-based implementation plan before coding.
 - [ ] Review architecture, domain model, change/approval protocol, context ownership and persistence limits.
 - [ ] Confirm Go + React/TypeScript + SQLite and pin a verified Axiom revision (currently baseline de15d07).
@@ -15,7 +16,7 @@ Status: proposed. The implementation milestones below are provisional until the 
 
 ## Milestone 1 — work definition and revision repository
 
-- [ ] Strict domain decoding/validation, seed fixture, create/reopen and manual edit.
+- [ ] Strict domain decoding/validation, seed fixture, create/reopen and manual edit using shared operations; verify relevant E-01 through E-05 checks.
 - [ ] SQLite snapshots and optimistic head checks; prior revision remains readable after commit/restart.
 - [ ] Test invalid references, missing targets, stale base, unknown types and atomic failure.
 
@@ -44,7 +45,7 @@ Gate: provider-driven dialogue and context inspection work; no changes to Axiom 
 - [ ] Creator tools locate draft resources and stage typed candidate changes.
 - [ ] Display affected resources, server-side diff, validation report and approval/rejection.
 - [ ] Apply with optimistic revision check and atomic transaction. Preserve prior playable revisions.
-- [ ] Validate candidate errors, rejected/stale proposal, no candidate on failed Run, duplicate apply, and corrected proposal.
+- [ ] Validate candidate errors, rejected/stale proposal, no candidate on failed Run, duplicate apply, and corrected proposal; verify remaining editor checks E-06 through E-15, including shared preview and historical play.
 
 Gate: author adds a scene and interaction, subsequently moves its binding without replacing the action, and adds/updates conditional worldbook data using natural-language instructions with actual model tool calls.
 

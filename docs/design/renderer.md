@@ -112,7 +112,7 @@ Dialogue sending is a separate player operation, not an authored action effect. 
 
 ## 8. Shared editor preview
 
-The editor uses the same PageView projection and PageRenderer/layout/component implementations. Default preview is based on the selected definition and initial variable values, without creating or mutating a live play session. In edit preview, activation selects an element for inspection rather than executing an action; chat input is disabled. Editor selection and property overlays belong to the editor, not authored data. Actual play uses a separate pinned play session. D5 specifies unsaved changes, candidate validation and preview lifecycle. No separate simulated action engine.
+The editor uses the same PageView projection and PageRenderer/layout/component implementations. Default preview is based on the selected definition and initial variable values, without creating or mutating a live play session. In edit preview, activation selects an element for inspection rather than executing an action; chat input is disabled. Editor selection and property overlays belong to the editor, not authored data. Actual play uses a separate pinned play session. [D5 work editor design](work-editor.md) specifies saved/manual/proposal preview sources, candidate validation and unsaved changes. Unsaved preview uses a transient candidate without revision creation or a live play session. No separate simulated action engine.
 
 ## 9. Implementation organization
 

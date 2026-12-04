@@ -40,6 +40,8 @@ The [renderer design](design/renderer.md) specifies static layout/component regi
 
 ## 3. Creator flow
 
+See [work editor design](design/work-editor.md) for resource editing, browser-local edit buffer, typed operations, shared candidate validation, structured diff, approval and preview. Saved head is the current editable revision; there is no independent durable draft or publication system. AI editing and proposal application require resolving unsaved manual edits first.
+
 ![Creator editing and approval flow](assets/diagrams/creator-flow.svg)
 
 A proposal is a durable object, not an assistant's free-text promise. Read-only tools are bound to the authorized work and exact immutable base, using host-supplied scope rather than trusting IDs from model arguments. For the initial implementation compose a per-Run registry/kernel with scoped executors and the shared in-process Axiom store. Reuse the provider adapter, not mutable global tool scope. Host admission serializes runs for a creator conversation. Only expose list/read and propose_changes; never expose apply/publish to a model. Candidate data is staged in the invocation, validated by the same work validator used by manual edits, and persisted only when Wait reports completed and a valid candidate exists. A successful text answer without a candidate is not a proposal. One final candidate per Run; a later valid proposal replaces the staged candidate, and an invalid attempt clears it.
@@ -96,6 +98,7 @@ These are proposed resource boundaries, not a frozen OpenAPI specification.
 | GET /api/works/{id} | Read current head and revision list |
 | GET /api/works/{id}/revisions/{rev} | Read exact work snapshot |
 | POST /api/works/{id}/revisions | Manual edit, with expected base revision |
+| POST /api/works/{id}/preview | Validate transient candidate and derive editor PageView without writes |
 | POST /api/works/{id}/proposals | Run creator agent against specified base |
 | GET /api/proposals/{id} | Review candidate, diff, status and checks |
 | POST /api/proposals/{id}/apply | Explicit human approval and atomic commit |
