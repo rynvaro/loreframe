@@ -1,0 +1,216 @@
+# Implementation plan
+
+Status: **D8 reviewed by the maintainer; proposed design baseline awaiting final PR review**. The D1–D7 scope is unchanged. This is the implementation reference, not evidence of completed features or created issues. See [requirements](../requirements.md), [architecture](../architecture.md), [domain model](../domain-model.md), [renderer](renderer.md), [player runtime](player-runtime.md), [work editor](work-editor.md), [AI integration](ai-integration.md), [persistence and API](persistence-api.md) and [roadmap](../roadmap.md).
+
+## 1. Implementation principles
+
+Build the limited accepted feature set with reliable, testable engineering. Do not expand product scope or introduce speculative infrastructure. Use dependency order and integration risk, not a preference for early visual feedback. Integration slices verify the design rather than replace it. Do not hardcode any story in platform code. The Quiet Bookshop is a development fixture; the reference acceptance work must be authored using the real editor and AI workflow. Do not commit private assessment materials.
+
+D1–D7 establish the business contracts. D8 organizes implementation and closes identified contract ambiguities; no additional design phase is required. Final review and merge of the design PR precede implementation. Ordinary code changes use focused issues and reviewed PRs; a new design review is needed only for a material change to an accepted contract.
+
+## 2. Recommended engineering directory
+
+```text
+loreframe/
+├── cmd/
+│   └── loreframe/
+│       └── main.go
+├── internal/
+│   ├── work/
+│   ├── player/
+│   ├── agent/
+│   ├── storage/
+│   │   └── migrations/
+│   ├── assets/
+│   └── httpapi/
+├── web/
+│   ├── src/
+│   │   ├── renderer/
+│   │   │   ├── layouts/
+│   │   │   └── components/
+│   │   ├── editor/
+│   │   ├── player/
+│   │   └── api/
+│   └── package.json
+├── assets/
+│   ├── catalog.json
+│   ├── backgrounds/
+│   ├── characters/
+│   └── objects/
+├── testdata/
+│   └── works/
+│       └── quiet-bookshop/
+├── tests/
+│   ├── integration/
+│   └── e2e/
+├── docs/
+│   ├── design/
+│   │   ├── renderer.md
+│   │   ├── player-runtime.md
+│   │   ├── work-editor.md
+│   │   ├── ai-integration.md
+│   │   ├── persistence-api.md
+│   │   └── implementation-plan.md
+│   ├── assets/
+│   ├── requirements.md
+│   ├── architecture.md
+│   ├── domain-model.md
+│   └── roadmap.md
+├── .env.example
+├── .gitignore
+├── AGENTS.md
+├── Makefile
+├── go.mod
+├── go.sum
+└── README.md
+```
+
+This is the recommended target structure, not a mandate to create empty directories, packages, interfaces or placeholder files. Create directories when their first concrete responsibility is implemented. The package boundaries and ownership below are architectural constraints; exact filenames and local decomposition remain implementation decisions. Keep build artifacts and runtime data out of Git. Use English for repository material under AGENTS.md.
+
+| Location | Responsibility and dependency boundary |
+| --- | --- |
+| cmd/loreframe | Composition root, config, startup/shutdown, HTTP server and concrete dependency wiring. |
+| internal/work | Authored model, shared condition evaluator, validation, typed operations, diff, revision/proposal use cases and required storage/catalog ports. No SQLite, HTTP or Axiom implementation dependency. |
+| internal/player | Play session state, admission, action execution, events, PageView projection and dialogue boundary. Uses work contracts; does not import concrete AI/provider or SQLite implementations. |
+| internal/agent | Axiom composition, scoped creator tools, character dialogue adapter, context/model wrapper, worldbook matching, tracing, session lifecycle mechanism integration. Implements narrow player/work-facing contracts; no HTTP handlers or database SQL. |
+| internal/storage | SQLite adapter, numbered migrations, atomic repository use cases, durable retry lookup. Implements work ports; no model calls. |
+| internal/assets | Approved catalog manifest, content identity, safe local resolution and metadata. Implements required domain-facing catalog contract without a work-to-infrastructure dependency. |
+| internal/httpapi | Typed HTTP requests/responses, validation of transport scope, error mapping and delegation to application use cases. No SQL or direct Kernel execution. |
+| web/src/renderer | Shared layouts/components, typed display props and callbacks. No business-state mutation or HTTP access. |
+| web/src/editor | Resource forms, edit buffer, preview, AI assistant/review, revision history. |
+| web/src/player | Session controller, feed, navigation, action/message requests, feedback and debug inspection. |
+| web/src/api | Typed client, DTOs and transport error handling. |
+| assets/ | Approved immutable story image files and catalog manifest; no Go package. |
+| testdata/works/quiet-bookshop/ | Independent authored fixture for domain, renderer, runtime and integration tests. |
+| tests/integration, tests/e2e | Cross-package and browser workflows; ordinary Go unit tests stay beside the implementation. |
+| docs/assets/ | Documentation diagrams and logo, separate from runtime story assets. |
+
+Avoid cyclic imports. The composition root wires concrete implementations into narrow consumer-owned interfaces where needed. Do not introduce a generic shared/contracts package simply to move types; keep authority with the owning domain. For preview, reuse the same projection without a real play session. Use the Go domain model and agreed wire fixtures as the canonical contract; establish shared JSON examples, strict decoding tests and matching TypeScript DTOs. Schema generation is optional, not a prerequisite.
+
+## 3. Dependency-based work breakdown
+
+![Implementation dependencies](../assets/diagrams/implementation-dependencies.svg)
+
+T01–T14 are planning IDs, not actual GitHub issue numbers. After design acceptance create one focused implementation issue per task, link its actual prerequisites and record applicable acceptance checks. A dependency may be satisfied by a reviewed stable contract where expressly noted; otherwise it means the implementation is merged and verified. Milestone groupings in the roadmap are verification gates, not mandatory serial phases.
+
+| ID | Issue title | Prerequisites | Main requirement/check references |
+| --- | --- | --- | --- |
+| T01 | Project initialization | None | NFR-09/10/11 |
+| T02 | Work domain model and asset catalog | T01 | FR-02, R-03/09/11, S-09/13 |
+| T03 | Domain change engine | T02 | E-04/05/06/11 |
+| T04 | SQLite repository and work services | T03 | E-01/02/07–10/13/14, S-01–08/13 |
+| T05 | Player runtime and PageView | T02 | P-01–12/14/17, R-06/07 |
+| T06 | Axiom integration foundation | T01 | AI-01/05/12/13/15/16 |
+| T07 | Character dialogue and worldbook | T05, T06 | FR-06/07, AI-07–13/15/16, P-13–16 |
+| T08 | Creator agent and proposal generation | T03, T04, T06 | FR-03, AI-02–07/13, E-15, S-14 (durable origin/retry) |
+| T09 | Work and preview API | T04, T05 | E-01–06/09–14, S-10/11 |
+| T10 | Creator and player session API | T07, T08, T09 | P-08–17, S-10–12/14 |
+| T11 | Shared frontend renderer | T02, reviewed T05 PageView contract | R-01–11 |
+| T12 | Work editor frontend | T09, T10, T11 | E-01–15 |
+| T13 | Player frontend | T10, T11 | FR-04–07, R-04–08, P-14–16 |
+| T14 | End-to-end acceptance and delivery | T12, T13 | AC-01–07, AI-14, full regression |
+
+All 73 module-level checks (R-01–11, P-01–17, E-01–15, AI-01–16, S-01–14) remain authoritative in their source documents. Mapping above assigns primary implementation/verification responsibilities; a check can require several layers and is not declared passed by implementing only one layer.
+
+### T01 — Project initialization
+
+Initialize Go module, compatible toolchain, React/TypeScript project, configuration loading, Makefile build/test/lint/run targets and reproducible local verification commands. Select SQLite driver based on Go compatibility, CGO and distribution; pin the reviewed Axiom source baseline and verify resolution. The actual combined regression/provider smoke gate belongs to T06. Provide safe config examples and ignore rules. Acceptance: reproducible backend/frontend build and basic local tests without live model secrets. Do not create .github/workflows or configure GitHub Actions. No speculative package scaffolding.
+
+### T02 — Work domain model and asset catalog
+
+Implement D2/D3/D7 authored types, strict decoding, typed conditions, action/effect/variable/worldbook definitions, layout/component capability descriptors, complete reference validation, approved catalog/digests/geometry and Quiet Bookshop fixtures. Freeze the canonical work JSON contract, typed fixture examples and validation rules before downstream work. Ensure map keys are resource IDs, elements are ordered with stable IDs, and assets use catalogId. Acceptance: valid fixtures pass; invalid types, duplicate keys, dangling references, invalid geometry, unsupported layouts/schema and unsafe/missing assets fail clearly. No model, SQL or story-specific runtime logic.
+
+### T03 — Domain change engine
+
+Implement typed operation batches, candidate copy, ordered application, final validation, deterministic resource/field/order diff and structured domain errors. Keep upsert_page non-destructive to elements and upsert_element replacement position stable. Acceptance: same manual/AI operations yield the same candidate; valid cross-reference creation succeeds; failed batch leaves immutable base unchanged; local component replacement preserves action ID. No database or model dependency.
+
+### T04 — SQLite repository and work services
+
+Implement D7 migrations, three business tables, work creation, version read/list/save/restore, proposal storage/apply/reject and durable request fingerprints/uniqueness. Implement atomic use-case repository ports; revalidate candidate before commit. Test real temporary SQLite databases, deferred/same-work FKs, CAS conflict, concurrent approval/rejection, rollback fault injection, immutable historical snapshots and restart. Acceptance: durable writes and replays satisfy D5/D7; prior playable revisions and pending proposals survive restart. No model call in a transaction.
+
+### T05 — Player runtime and PageView
+
+Implement D4 session lifecycle, pinned revisions, independent state, action executor, admission, state sequence, action idempotency, events, capacity and D3 PageView projection. Define reviewed PageView wire fixtures early for T11. Use a narrow revision reader/fake fixture and fake dialogue boundary for deterministic tests; T04 integration occurs later. Acceptance: atomic effects and event/result commit, stale/hidden/disabled rejection, replay, session isolation, navigation and cleanup tests including race detector. Actual Axiom terminal reconciliation is completed by T07/T10, not simulated as verified.
+
+### T06 — Axiom integration foundation
+
+Independently verify the pinned Axiom source baseline, combined-main regression evidence, real compilation, fake OpenAI-compatible endpoint, text/multi-turn/tool smoke tests and opt-in real-provider compatibility. Establish shared memory Store and SessionDeleter capability, provider config, run composition, PublicError, Wait/Cancel reconciliation, ContextModel wrapping and bounded HTTP trace transport. Check representative supported tool schemas now; actual Loreframe operation schema compatibility belongs to T08 after T02/T03. Verify enforceable input/output/history/trace limits and safe provider error handling. Acceptance: documented tests demonstrate required Axiom contracts and configured provider; no new kernel abstraction unless concrete failure warrants review. Keep the deterministic local verification suite independent of paid providers.
+
+### T07 — Character dialogue and worldbook
+
+Integrate D4 TurnSnapshot and gate with D6 character agent, deterministic raw-input keyword/state matcher, immutable request enrichment, committed history, event ordering, safe retries and actual outgoing context trace. No character tools or implicit state mutation. Acceptance: fake endpoint proves matched/missed entries, state and history in actual wire messages, unchanged canonical history and proper cancel/failure cleanup; configured real model confirms state-aware dialogue. Preserve old action commits on model failure.
+
+### T08 — Creator agent and proposal generation
+
+Implement scoped list_resources, read_resource and propose_changes with domain capability data, approved asset metadata, supported tool schemas and PublicError. Bind exact saved base per Run, stage a complete candidate, correlate the last tool attempt with successful result and host candidate ID, persist only after terminal success. Test schema rejection before executor entry, repeated tool call IDs, invalid-then-corrected proposals, failed Run, no proposal, provider failure and durable save error. Acceptance: creator cannot directly approve/commit; valid final candidate is reviewable and survives restart. Verify actual schema with fake and real provider.
+
+### T09 — Work and preview API
+
+Implement D7 work/version/restore/preview/proposal review/apply/reject, capabilities, asset routes and health. Establish strict typed HTTP DTOs, bounded decoding, common error envelope, same-origin/Host protection and safe serving. Preview exact saved/manual/proposal candidate through shared PageView without mutation or live session. Acceptance: HTTP tests cover all work operations, structured errors, safe assets, conflicts, replays and no hidden data leakage.
+
+### T10 — Creator and player session API
+
+Implement creator and play session creation/read/close, creator messages, element activation, dialogue and opt-in traces. Connect actual T04/T05/T07/T08 services, enforce admission and coherent outcomes. Verify retry before mutable preconditions, durable creator proposal lookup even after restart, closed-session fencing, cancellation and timeout/terminal reconciliation. Acceptance: actual API integration tests prove isolation, committed feed ordering, state-aware model inputs, capacity/error semantics and no duplicate application effects or model calls on retained request replays.
+
+### T11 — Shared frontend renderer
+
+Implement static layout/component registries, chat/scene layouts, button/hotspot/image/text renderers, normalized coordinates, responsive geometry, accessible hit targets, visibility/enabled presentation and activation callbacks. Use reviewed PageView fixtures without depending on live HTTP. Verify TypeScript compatibility and registry/capability agreement, responsive/touch/keyboard behavior, invalid view handling and missing assets. Acceptance: same renderer presents different work fixtures and supports both editor and player; no story-specific branches or duplicate game rules.
+
+### T12 — Work editor frontend
+
+Implement creation/reopen, resource navigation, typed property forms, edit buffer, preview, saved-version selection, assistant conversation, proposal diff/approval/rejection, historical restoration and play entry. Reuse T11. Manual edit UI may start on reviewed T09 contracts while T10 completes; full acceptance requires both. Test dirty state, invalid references, conflicts, stale proposals, retry and reopen/restart. No separate visual design engine, automatic merge or publication system.
+
+### T13 — Player frontend
+
+Implement play selected revision, session controller, shared renderer, feed, actions/navigation, character input, event feedback and local debug inspection. Reconcile stale/busy/replayed responses without duplicating events or messages. Test phone widths, same-session navigation, state visibility and actual context display. Acceptance: no story-specific UI code; real model failure is visible and prior gameplay remains intact.
+
+### T14 — End-to-end acceptance and delivery
+
+Use the platform to create the required reference work and perform all AC-01–07 flows. Supply approved story artwork and anchors as data, not source changes; retain initial, scene, local interaction and final worldbook revisions. Exercise both worldbook match and miss with actual outgoing model messages, failure recovery and historical playback/reopen. Run full regression, startup/restart verification and mobile browser checks. Provide runnable source, config/verification instructions, concise one-to-two-page architecture summary plus diagram, two design tradeoffs, new-scene extension example and truthful recording or screenshot evidence. Do not commit private assessment materials or model credentials. No mocked output presented as real provider success.
+
+## 4. Execution order and parallel work
+
+Suggested readiness waves (not effort or delivery estimates):
+
+| Wave | Tasks | Reason |
+| --- | --- | --- |
+| 1 | T01 | Establish toolchain and reproducible build. |
+| 2 | T02, T06 | Independent domain work and early dependency/provider verification. |
+| 3 | T03, T05 | Authoring changes and gameplay consume the same domain contract. |
+| 4 | T04, T07, T11 | Storage, dialogue and UI renderer have their respective prerequisites. |
+| 5 | T08, T09 | Creator integration and work HTTP use completed foundations. |
+| 6 | T10 | Integrate session APIs and authoritative outcomes. |
+| 7 | T12, T13 | Independent editor/player controllers reuse common API/renderer. |
+| 8 | T14 | Real end-to-end product acceptance. |
+
+Advance any task when its actual prerequisites are satisfied; do not wait for unrelated wave completion. Contract-only parallelism is allowed for T11 after T05's reviewed view contract and for the manual portion of T12 after T09. Coordinate shared files/DTO ownership; avoid concurrent incompatible changes to the same contract.
+
+## 5. Verification strategy
+
+Unit tests: work model, conditions, operations/diff, matcher and atomic action execution; deterministic and independent of provider/network. Integration tests: real temporary SQLite, actual pinned Axiom with fake HTTP endpoint, provider payload inspection, terminal/fault/race and API contract tests. Browser tests: responsive layout, editing, approval, version playback, navigation and state. Opt-in real-provider smoke/acceptance separately from the deterministic local verification suite.
+
+Use applicable go test ./..., go test -race ./..., go vet ./..., go build ./..., TypeScript checking, component tests and production frontend build. Provide reproducible commands in T01 and extend them as tests land. Record actual results and untested paths in each PR; do not claim a passing test from review alone. Do not require live keys for standard local verification. No GitHub Actions or hosted CI dependency; maintainers verify actual PR evidence, and may rerun the same local commands.
+
+## 6. Issue and PR workflow
+
+Each implementation issue includes Objective, Scope, Dependencies (actual issue links after creation), Design References, Acceptance Criteria, Verification and Non-goals. PRs link the issue, include relevant tests and necessary documentation, and require maintainer review before merge. Keep normal implementation decisions local to the task; only material changes to accepted data/API/ownership contracts require renewed design review. Do not initiate implementation before acceptance of this design baseline.
+
+## 7. Final acceptance and scope
+
+| Scenario | Required evidence |
+| --- | --- |
+| AC-01 | Initial work created in actual editor, saved and played with real model. |
+| AC-02 | AI adds room, entry and action; approved revision supports chat → scene → action → chat with correct state/history. |
+| AC-03 | AI replaces button with hotspot, same action ID and full mobile-width flow. |
+| AC-04 | Independent conditional lore change; matched/missed actual provider messages; final version combines edits. |
+| AC-05 | Invalid/stale change rejected, prior playable revision intact, corrected proposal applied. |
+| AC-06 | Reopen and edit final work; independently play historical versions. |
+| AC-07 | Independent Quiet Bookshop fixture runs through same platform without story-specific logic. |
+
+Defer all previously excluded functionality. Single-user loopback deployment with bounded transient sessions, not a public production multi-tenant service. No durable dialogue recovery, dynamic plugin framework, RAG, autonomous NPC, arbitrary code execution or distributed services.
+
+## 8. Final consistency and implementation gates
+
+The design documents were reviewed for the main ownership and data contracts, requirement/check coverage and dependency planning. Creator API session identity is the host-generated Axiom SessionID, so a persisted proposal can be found directly by source_session_id plus request_id after restart; player session identity remains distinct from its dialogue identity. Session creation idempotency is explicitly bounded by retained process-local creation records; closing never resurrects an old session. Exact Go/TypeScript DTOs, SQLite migration SQL, provider schema and enforceable cumulative budgets are implementation deliverables, not additional speculative design stages. The reviewed design remains a proposal until the final PR review. The cross-document contract pass aligns session closing, request identity, proposal outcomes, preview selection and work/asset references. Local verification replaces hosted CI. Implementation verification and final rendered-diagram inspection remain outstanding.
+
+After final review and merge, create the fourteen implementation issues, link dependencies, and start T01. No implementation issue has yet been created by this document.

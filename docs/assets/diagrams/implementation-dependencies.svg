@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1728" height="690" viewBox="0 0 1728 690" role="img" aria-labelledby="title desc">
+<title id="title">Loreframe implementation dependencies</title><desc id="desc">Fourteen tasks in dependency order. Each card gives the complete prerequisite list; arrows show primary precedence paths.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#8293A6"/></marker></defs>
+<rect x=".5" y=".5" width="1727" height="689" rx="15" fill="#F7FAFC" stroke="#D3DDE5"/>
+<g font-family="Arial, Helvetica, sans-serif" fill="#24364A">
+<text x="30" y="34" font-size="23" font-weight="600">Loreframe implementation dependencies</text>
+<path d="M218 352 H233 V202 H250" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M233 352 V492 H250" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M428 202 H443 V102 H460" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M443 202 V352 H460" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M638 102 H670" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M638 352 H650 V492 H670" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M428 492 H670" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M638 352 H656 V302 H670" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M848 102 H880" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M428 492 H438 V557 H860 V102 H880" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M848 102 H864 V302 H880" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M638 352 H647 V398 H866 V302 H880" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M848 492 H1074 V202 H1090" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M1058 102 H1074 V202" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M1058 302 H1074 V202" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M1268 202 H1284 V102 H1300" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M1284 202 V392 H1300" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M848 302 H857 V605 H1290 V392 H1300" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M1290 392 V120 H1300" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M1478 102 H1494 V247 H1510" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M1478 392 H1494 V247" fill="none" stroke="#8293A6" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="40" y="310" width="178" height="84" rx="9" fill="#FFFFFF" stroke="#64748B" stroke-width="1.4"/><text x="52" y="331" font-size="14" font-weight="700" fill="#64748B">T01</text><text x="52" y="352" font-size="13" font-weight="600">Project initialization</text><text x="52" y="374" font-size="11" fill="#52677B">Needs: —</text>
+<rect x="250" y="160" width="178" height="84" rx="9" fill="#FFFFFF" stroke="#64748B" stroke-width="1.4"/><text x="262" y="181" font-size="14" font-weight="700" fill="#64748B">T02</text><text x="262" y="202" font-size="13" font-weight="600">Work domain / assets</text><text x="262" y="224" font-size="11" fill="#52677B">Needs: T01</text>
+<rect x="250" y="450" width="178" height="84" rx="9" fill="#FFFFFF" stroke="#64748B" stroke-width="1.4"/><text x="262" y="471" font-size="14" font-weight="700" fill="#64748B">T06</text><text x="262" y="492" font-size="13" font-weight="600">Axiom foundation</text><text x="262" y="514" font-size="11" fill="#52677B">Needs: T01</text>
+<rect x="460" y="60" width="178" height="84" rx="9" fill="#FFFFFF" stroke="#64748B" stroke-width="1.4"/><text x="472" y="81" font-size="14" font-weight="700" fill="#64748B">T03</text><text x="472" y="102" font-size="13" font-weight="600">Change engine</text><text x="472" y="124" font-size="11" fill="#52677B">Needs: T02</text>
+<rect x="460" y="310" width="178" height="84" rx="9" fill="#FFFFFF" stroke="#64748B" stroke-width="1.4"/><text x="472" y="331" font-size="14" font-weight="700" fill="#64748B">T05</text><text x="472" y="352" font-size="13" font-weight="600">Runtime / PageView</text><text x="472" y="374" font-size="11" fill="#52677B">Needs: T02</text>
+<rect x="670" y="60" width="178" height="84" rx="9" fill="#FFFFFF" stroke="#168A80" stroke-width="1.4"/><text x="682" y="81" font-size="14" font-weight="700" fill="#168A80">T04</text><text x="682" y="102" font-size="13" font-weight="600">SQLite / work services</text><text x="682" y="124" font-size="11" fill="#52677B">Needs: T03</text>
+<rect x="670" y="450" width="178" height="84" rx="9" fill="#FFFFFF" stroke="#168A80" stroke-width="1.4"/><text x="682" y="471" font-size="14" font-weight="700" fill="#168A80">T07</text><text x="682" y="492" font-size="13" font-weight="600">Character dialogue</text><text x="682" y="514" font-size="11" fill="#52677B">Needs: T05, T06</text>
+<rect x="670" y="260" width="178" height="84" rx="9" fill="#FFFFFF" stroke="#168A80" stroke-width="1.4"/><text x="682" y="281" font-size="14" font-weight="700" fill="#168A80">T11</text><text x="682" y="302" font-size="13" font-weight="600">Shared renderer</text><text x="682" y="324" font-size="11" fill="#52677B">Needs: T02, T05 contract</text>
+<rect x="880" y="60" width="178" height="84" rx="9" fill="#FFFFFF" stroke="#7954B3" stroke-width="1.4"/><text x="892" y="81" font-size="14" font-weight="700" fill="#7954B3">T08</text><text x="892" y="102" font-size="13" font-weight="600">Creator agent</text><text x="892" y="124" font-size="11" fill="#52677B">Needs: T03, T04, T06</text>
+<rect x="880" y="260" width="178" height="84" rx="9" fill="#FFFFFF" stroke="#7954B3" stroke-width="1.4"/><text x="892" y="281" font-size="14" font-weight="700" fill="#7954B3">T09</text><text x="892" y="302" font-size="13" font-weight="600">Work / preview API</text><text x="892" y="324" font-size="11" fill="#52677B">Needs: T04, T05</text>
+<rect x="1090" y="160" width="178" height="84" rx="9" fill="#FFFFFF" stroke="#437BAA" stroke-width="1.4"/><text x="1102" y="181" font-size="14" font-weight="700" fill="#437BAA">T10</text><text x="1102" y="202" font-size="13" font-weight="600">Session API</text><text x="1102" y="224" font-size="11" fill="#52677B">Needs: T07, T08, T09</text>
+<rect x="1300" y="60" width="178" height="84" rx="9" fill="#FFFFFF" stroke="#437BAA" stroke-width="1.4"/><text x="1312" y="81" font-size="14" font-weight="700" fill="#437BAA">T12</text><text x="1312" y="102" font-size="13" font-weight="600">Editor frontend</text><text x="1312" y="124" font-size="11" fill="#52677B">Needs: T09, T10, T11</text>
+<rect x="1300" y="350" width="178" height="84" rx="9" fill="#FFFFFF" stroke="#437BAA" stroke-width="1.4"/><text x="1312" y="371" font-size="14" font-weight="700" fill="#437BAA">T13</text><text x="1312" y="392" font-size="13" font-weight="600">Player frontend</text><text x="1312" y="414" font-size="11" fill="#52677B">Needs: T10, T11</text>
+<rect x="1510" y="205" width="178" height="84" rx="9" fill="#FFFFFF" stroke="#168A80" stroke-width="1.4"/><text x="1522" y="226" font-size="14" font-weight="700" fill="#168A80">T14</text><text x="1522" y="247" font-size="13" font-weight="600">Acceptance / delivery</text><text x="1522" y="269" font-size="11" fill="#52677B">Needs: T12, T13</text>
+<text x="30" y="650" font-size="14" fill="#52677B">Card prerequisite lists are authoritative. Arrows show primary paths; contract-based work may start early. No mandatory wave barriers.</text>
+</g></svg>

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720" role="img" aria-labelledby="title desc">
+<title id="title">Loreframe renderer architecture</title><desc id="desc">Server derives page views from definitions and state; editor and player share the renderer and use distinct interaction callbacks.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#8293A6"/></marker></defs>
+<rect x=".5" y=".5" width="1199" height="719" rx="16" fill="#F7FAFC" stroke="#D3DDE5"/>
+<g font-family="Arial, Helvetica, sans-serif" fill="#24364A">
+<text x="30" y="39" font-size="24" font-weight="600">Loreframe renderer architecture</text><text x="30" y="64" font-size="14" fill="#52677B">Authoritative server projection and shared presentation</text>
+<rect x="30" y="87" width="1140" height="197" rx="12" fill="#F5F1FC" stroke="#7954B3"/><text x="48" y="111" font-size="13" font-weight="600" fill="#7954B3">BACKEND — AUTHORITATIVE DOMAIN AND RUNTIME</text>
+<rect x="65" y="124" width="260" height="52" rx="7" fill="#FAF7FF" stroke="#7954B3"/><text x="195" y="145" font-size="15" font-weight="600" text-anchor="middle">WorkDefinition</text><text x="195" y="162" font-size="12" text-anchor="middle" fill="#52677B">Pinned revision / assets</text>
+<rect x="470" y="124" width="260" height="52" rx="7" fill="#FAF7FF" stroke="#7954B3"/><text x="600" y="145" font-size="15" font-weight="600" text-anchor="middle">PageView builder</text><text x="600" y="162" font-size="12" text-anchor="middle" fill="#52677B">Shared condition evaluation</text>
+<rect x="875" y="124" width="260" height="52" rx="7" fill="#FAF7FF" stroke="#7954B3"/><text x="1005" y="145" font-size="15" font-weight="600" text-anchor="middle">GameState</text><text x="1005" y="162" font-size="12" text-anchor="middle" fill="#52677B">Page / values / sequence</text>
+<path d="M325 150 H470" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M875 150 H730" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="470" y="216" width="260" height="50" rx="7" fill="#E1F3EF" stroke="#168A80"/><text x="600" y="237" font-size="15" font-weight="600" text-anchor="middle">PageView</text><text x="600" y="254" font-size="12" text-anchor="middle" fill="#52677B">Display-safe projection</text>
+<path d="M600 176 V216" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/><text x="638" y="200" text-anchor="middle" font-size="12" fill="#52677B">derive</text>
+<rect x="30" y="311" width="1140" height="242" rx="12" fill="#EFF6FC" stroke="#437BAA"/><text x="48" y="335" font-size="13" font-weight="600" fill="#437BAA">FRONTEND — SHARED RENDERER</text>
+<rect x="470" y="343" width="260" height="50" rx="7" fill="#F6FAFF" stroke="#437BAA"/><text x="600" y="364" font-size="15" font-weight="600" text-anchor="middle">PageRenderer</text><text x="600" y="381" font-size="12" text-anchor="middle" fill="#52677B">Typed view / callback</text>
+<path d="M600 266 V343" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="135" y="429" width="260" height="50" rx="7" fill="#F6FAFF" stroke="#437BAA"/><text x="265" y="450" font-size="15" font-weight="600" text-anchor="middle">Chat layout</text><text x="265" y="467" font-size="12" text-anchor="middle" fill="#52677B">Feed / flow / composer</text>
+<rect x="805" y="429" width="260" height="50" rx="7" fill="#F6FAFF" stroke="#437BAA"/><text x="935" y="450" font-size="15" font-weight="600" text-anchor="middle">Scene layout</text><text x="935" y="467" font-size="12" text-anchor="middle" fill="#52677B">Canvas / flow area</text>
+<path d="M600 393 V409 H265 V429" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M600 409 H935 V429" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="470" y="429" width="260" height="50" rx="7" fill="#F6FAFF" stroke="#437BAA"/><text x="600" y="450" font-size="15" font-weight="600" text-anchor="middle">Component registry</text><text x="600" y="467" font-size="12" text-anchor="middle" fill="#52677B">Button / hotspot / image / text</text>
+<path d="M395 454 H470" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M805 454 H730" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="600" y="524" text-anchor="middle" font-size="13" fill="#52677B">No authored code execution or client-side gameplay condition evaluator.</text>
+<rect x="65" y="589" width="335" height="57" rx="7" fill="#FAF7FF" stroke="#7954B3"/><text x="232.5" y="610" font-size="15" font-weight="600" text-anchor="middle">Editor controller</text><text x="232.5" y="627" font-size="12" text-anchor="middle" fill="#52677B">Selection / initial-state preview</text>
+<rect x="800" y="589" width="335" height="57" rx="7" fill="#E1F3EF" stroke="#168A80"/><text x="967.5" y="610" font-size="15" font-weight="600" text-anchor="middle">Player controller</text><text x="967.5" y="627" font-size="12" text-anchor="middle" fill="#52677B">Activate element / send message</text>
+<path d="M232 589 V566 H455 V393 H470" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/><text x="332" y="560" text-anchor="middle" font-size="12" fill="#52677B">preview</text>
+<path d="M967 589 V566 H745 V393 H730" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/><text x="864" y="560" text-anchor="middle" font-size="12" fill="#52677B">play</text>
+<text x="600" y="687" text-anchor="middle" font-size="13" fill="#52677B">Player activation goes to the server; the updated authoritative view returns through the same projection.</text>
+</g></svg>
