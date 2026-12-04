@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -200,38 +201,88 @@ func TestServeShutdownInFlight(t *testing.T) {
 	}
 }
 
-// TestServeShutdownTimeoutForceCloses covers the error path: a handler
-// that never returns makes graceful shutdown time out, so serve must
-// force-close the server, join Serve and return the shutdown error
-// promptly instead of hanging. The handler goroutine itself is not
-// guaranteed to exit; only the Serve goroutine is joined.
+// TestServeShutdownTimeoutForceCloses verifies that a handler ignoring
+// request cancellation forces a graceful shutdown deadline and that the
+// active client connection is closed before the handler is released.
 func TestServeShutdownTimeoutForceCloses(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
+	defer listener.Close()
 	started := make(chan struct{})
-	never := make(chan struct{})
+	release := make(chan struct{})
+	finished := make(chan struct{})
 	mux := http.NewServeMux()
 	mux.HandleFunc("/blocked", func(w http.ResponseWriter, r *http.Request) {
 		close(started)
-		<-never // never released; ignores request cancellation
+		defer close(finished)
+		<-release // Ignore cancellation until test cleanup.
 	})
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	defer server.Close()
+	defer func() {
+		close(release)
+		select {
+		case <-started:
+			select {
+			case <-finished:
+			case <-time.After(2 * time.Second):
+				t.Error("handler did not exit during cleanup")
+			}
+		default:
+		}
+	}()
 	done := make(chan error, 1)
 	go func() { done <- serve(ctx, server, listener, 50*time.Millisecond) }()
 
-	go func() { _, _ = http.Get("http://" + listener.Addr().String() + "/blocked") }()
-	<-started
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	clientDone := make(chan error, 1)
+	go func() {
+		resp, err := client.Get("http://" + listener.Addr().String() + "/blocked")
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		clientDone <- err
+	}()
+	select {
+	case <-started:
+	case err := <-clientDone:
+		t.Fatalf("client returned before handler started: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler did not start")
+	}
+
 	cancel()
 	select {
 	case err := <-done:
-		if err == nil {
-			t.Fatal("serve returned nil, want a shutdown error")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("serve returned %v, want shutdown deadline exceeded", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatal("serve did not return after the shutdown timeout")
+	}
+
+	select {
+	case err := <-clientDone:
+		if err == nil {
+			t.Fatal("client succeeded while handler was blocked; want connection failure")
+		}
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			t.Fatalf("client timed out rather than observing a closed connection: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("client connection remained open after forced shutdown")
+	}
+	select {
+	case <-finished:
+		t.Fatal("handler exited before cleanup released it")
+	default:
 	}
 }
 
