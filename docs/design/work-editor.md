@@ -1,6 +1,6 @@
 # Work editor design
 
-Status: **D5 reviewed; proposed design baseline**. Refines FR-01/02/03/04/08 and AC-01 through AC-06 in [requirements](../requirements.md). Builds on the [domain model](../domain-model.md), [renderer](renderer.md), and [player runtime](player-runtime.md). Intended behavior, not an implementation claim.
+Status: **D5 accepted design baseline (PR #1)**. Refines FR-01/02/03/04/08 and AC-01 through AC-06 in [requirements](../requirements.md). Builds on the [domain model](../domain-model.md), [renderer](renderer.md), and [player runtime](player-runtime.md). Intended behavior, not an implementation claim.
 
 ## 1. Responsibilities and interface
 
@@ -73,7 +73,7 @@ A review panel identifies the base revision, changed resources, validation statu
 
 ## 8. Preview and play
 
-Reuse the D3 PageView projection and renderer. Preview saved revision, valid manual candidate or valid proposal candidate with initial/default variables. The backend constructs/validates transient manual candidates and returns a projection without writing a revision or creating a play session. Invalid candidate errors map to the resource editor; do not pretend invalid content is playable. Mark the preview source clearly (saved revision or candidate), never assign a nonexistent revision ID to unsaved data. [D7 persistence and API](persistence-api.md) specifies the source-tagged preview envelope.
+Reuse the D3 PageView projection and renderer. Preview saved revision, valid manual candidate or the exact validated durable proposal candidate with initial/default variables. Any proposal status (pending/applied/rejected/conflicted) can be inspected and previewed; include base revision and status in the source label. Report validation/asset failures explicitly. Preview does not grant approval authority; only pending proposals can be applied. The backend constructs/validates transient manual candidates and returns a projection without writing a revision or creating a play session. Invalid candidate errors map to the resource editor; do not pretend invalid content is playable. Mark the preview source clearly (saved revision or candidate), never assign a nonexistent revision ID to unsaved data. [D7 persistence and API](persistence-api.md) specifies the source-tagged preview envelope.
 
 In preview, selection is an editor-owned interaction even for a visible gameplay-disabled element (via selection overlay or resource explorer); no action executes and chat input is disabled. Show hidden authored resources through the explorer/selection overlay without changing normal page visibility. Real play starts a separate session pinned to an already saved revision, with actual actions and dialogue. Save/discard local edits before playing the new version; historical saved revisions remain playable. No second simulated gameplay engine.
 

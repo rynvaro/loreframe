@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: D1–D8 reviewed; final design PR acceptance pending. The implementation milestones below are verification gates, not mandatory serial stages. Priorities are dependency order, not delivery commitments. Keep design review separate from implementation and use small Issues/PRs. No Axiom Vision expansion is a prerequisite.
+Status: D1–D8 accepted and merged in PR #1; scoped design review follow-ups remain tracked separately. The implementation milestones below are verification gates, not mandatory serial stages. Priorities are dependency order, not delivery commitments. Keep design review separate from implementation and use small Issues/PRs. No Axiom Vision expansion is a prerequisite.
 
 ## Milestone 0 — design baseline
 
@@ -13,7 +13,8 @@ Status: D1–D8 reviewed; final design PR acceptance pending. The implementation
 - [x] Review D7 [persistence and API](design/persistence-api.md): schema, atomic repository operations, durable retries, session API, assets, bounds and deployment.
 - [x] Review D8 [implementation plan](design/implementation-plan.md): recommended engineering layout, fourteen scoped tasks, dependency order, acceptance mapping and verification strategy.
 - [x] Reconcile remaining cross-document contracts and align the roadmap/implementation tasks; use local verification, not GitHub Actions.
-- [ ] Complete final rendered-diagram inspection and maintainer review; accept the design PR before implementation.
+- [x] Accept and merge the D1–D8 design baseline (PR #1).
+- [ ] Complete scoped review follow-up issues #2–#7 and any remaining rendered-diagram inspection; resolve relevant contract questions before dependent implementation tasks.
 - [x] Confirm Go + React/TypeScript + SQLite and Axiom source-inspection baseline effbb06. Actual dependency pin/build (T01) and combined-main regression/provider verification (T06) are implementation tasks, not design-merge prerequisites.
 - [ ] Establish small implementation issues after the design PR is accepted.
 
@@ -27,7 +28,7 @@ The [implementation plan](design/implementation-plan.md) is the task-level refer
 ## Milestone 1 — work definition and revision repository (T02–T04)
 
 - [ ] Strict domain decoding/validation, seed fixture, create/reopen and manual edit using shared operations; verify relevant E-01 through E-05 checks.
-- [ ] SQLite snapshots, optimistic head checks, durable request identity and same-work constraints; verify S-01 through S-14 as applicable across implementation milestones.
+- [ ] SQLite snapshots, optimistic head checks, durable request identity and same-work constraints; T04 verifies the repository-level S-01–08 and S-13 contracts (T02 also checks work-schema compatibility and S-09 assets). Full S-14 creator retry/restart verification belongs to T08/T10; S-10–12 and remaining end-to-end checks are integration gates, not prerequisites of this independent milestone.
 - [ ] Test invalid references, missing targets, stale base, unknown types and atomic failure.
 
 Gate: independent work data can be created, reopened, inspected and edited without model or frontend code changes.

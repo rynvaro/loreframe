@@ -1,12 +1,12 @@
 # Implementation plan
 
-Status: **D8 reviewed by the maintainer; proposed design baseline awaiting final PR review**. The D1–D7 scope is unchanged. This is the implementation reference, not evidence of completed features or created issues. See [requirements](../requirements.md), [architecture](../architecture.md), [domain model](../domain-model.md), [renderer](renderer.md), [player runtime](player-runtime.md), [work editor](work-editor.md), [AI integration](ai-integration.md), [persistence and API](persistence-api.md) and [roadmap](../roadmap.md).
+Status: **D8 accepted by the maintainer and merged in PR #1**. Scoped follow-up refinements are tracked separately. The D1–D7 scope is unchanged. This is the implementation reference, not evidence of completed features or created issues. See [requirements](../requirements.md), [architecture](../architecture.md), [domain model](../domain-model.md), [renderer](renderer.md), [player runtime](player-runtime.md), [work editor](work-editor.md), [AI integration](ai-integration.md), [persistence and API](persistence-api.md) and [roadmap](../roadmap.md).
 
 ## 1. Implementation principles
 
 Build the limited accepted feature set with reliable, testable engineering. Do not expand product scope or introduce speculative infrastructure. Use dependency order and integration risk, not a preference for early visual feedback. Integration slices verify the design rather than replace it. Do not hardcode any story in platform code. The Quiet Bookshop is a development fixture; the reference acceptance work must be authored using the real editor and AI workflow. Do not commit private assessment materials.
 
-D1–D7 establish the business contracts. D8 organizes implementation and closes identified contract ambiguities; no additional design phase is required. Final review and merge of the design PR precede implementation. Ordinary code changes use focused issues and reviewed PRs; a new design review is needed only for a material change to an accepted contract.
+D1–D7 establish the business contracts. D8 organizes implementation and closes identified contract ambiguities; no additional design phase is required. The design baseline has been accepted and merged; resolve relevant scoped review follow-ups before their dependent tasks. Ordinary code changes use focused issues and reviewed PRs; a new design review is needed only for a material change to an accepted contract.
 
 ## 2. Recommended engineering directory
 
@@ -146,11 +146,11 @@ Implement scoped list_resources, read_resource and propose_changes with domain c
 
 ### T09 — Work and preview API
 
-Implement D7 work/version/restore/preview/proposal review/apply/reject, capabilities, asset routes and health. Establish strict typed HTTP DTOs, bounded decoding, common error envelope, same-origin/Host protection and safe serving. Preview exact saved/manual/proposal candidate through shared PageView without mutation or live session. Acceptance: HTTP tests cover all work operations, structured errors, safe assets, conflicts, replays and no hidden data leakage.
+Implement D7 work/version/restore/preview/proposal review/apply/reject, capabilities, asset routes and health. Freeze common error envelope and work/preview DTOs with contract tests, bounded decoding, same-origin/Host protection and safe serving. Preview exact saved/manual/proposal candidate through shared PageView without mutation or live session. Acceptance: HTTP tests cover all work operations, structured errors, safe assets, conflicts, replays and no hidden data leakage.
 
 ### T10 — Creator and player session API
 
-Implement creator and play session creation/read/close, creator messages, element activation, dialogue and opt-in traces. Connect actual T04/T05/T07/T08 services, enforce admission and coherent outcomes. Verify retry before mutable preconditions, durable creator proposal lookup even after restart, closed-session fencing, cancellation and timeout/terminal reconciliation. Acceptance: actual API integration tests prove isolation, committed feed ordering, state-aware model inputs, capacity/error semantics and no duplicate application effects or model calls on retained request replays.
+Implement creator and play session creation/read/close, creator messages, element activation, dialogue and opt-in traces. Connect actual T04/T05/T07/T08 services, freeze session-specific DTOs and tests using T07/T08 application contracts, enforce admission and coherent outcomes. Verify retry before mutable preconditions, durable creator proposal lookup even after restart, closed-session fencing, cancellation and timeout/terminal reconciliation. Acceptance: actual API integration tests prove isolation, committed feed ordering, state-aware model inputs, capacity/error semantics and no duplicate application effects or model calls on retained request replays.
 
 ### T11 — Shared frontend renderer
 
@@ -211,6 +211,6 @@ Defer all previously excluded functionality. Single-user loopback deployment wit
 
 ## 8. Final consistency and implementation gates
 
-The design documents were reviewed for the main ownership and data contracts, requirement/check coverage and dependency planning. Creator API session identity is the host-generated Axiom SessionID, so a persisted proposal can be found directly by source_session_id plus request_id after restart; player session identity remains distinct from its dialogue identity. Session creation idempotency is explicitly bounded by retained process-local creation records; closing never resurrects an old session. Exact Go/TypeScript DTOs, SQLite migration SQL, provider schema and enforceable cumulative budgets are implementation deliverables, not additional speculative design stages. The reviewed design remains a proposal until the final PR review. The cross-document contract pass aligns session closing, request identity, proposal outcomes, preview selection and work/asset references. Local verification replaces hosted CI. Implementation verification and final rendered-diagram inspection remain outstanding.
+The design documents were reviewed for the main ownership and data contracts, requirement/check coverage and dependency planning. Creator API session identity is the host-generated Axiom SessionID, so a persisted proposal can be found directly by source_session_id plus request_id after restart; player session identity remains distinct from its dialogue identity. Session creation idempotency is explicitly bounded by retained process-local creation records; closing never resurrects an old session. Exact Go/TypeScript DTOs, SQLite migration SQL, provider schema and enforceable cumulative budgets are implementation deliverables, not additional speculative design stages. PR #1 established the accepted baseline; scoped follow-up refinements are tracked separately, without a new design stage. The cross-document contract pass aligns session closing, request identity, proposal outcomes, preview selection and work/asset references. Local verification replaces hosted CI. Implementation verification and final rendered-diagram inspection remain outstanding.
 
-After final review and merge, create the fourteen implementation issues, link dependencies, and start T01. No implementation issue has yet been created by this document.
+Create the fourteen implementation issues, link dependencies and start T01 once relevant follow-up contracts are resolved. No implementation issue has yet been created by this document.

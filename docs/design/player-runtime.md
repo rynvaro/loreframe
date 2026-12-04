@@ -1,6 +1,6 @@
 # Player runtime design
 
-Status: **D4 reviewed; proposed design baseline**. Refines FR-05, FR-06, NFR-02/07 and AC-01/02/03/06 in [requirements](../requirements.md). Builds on the [domain model](../domain-model.md) and [renderer design](renderer.md). Intended behavior, not an implementation claim.
+Status: **D4 accepted design baseline (PR #1)**. Refines FR-05, FR-06, NFR-02/07 and AC-01/02/03/06 in [requirements](../requirements.md). Builds on the [domain model](../domain-model.md) and [renderer design](renderer.md). Intended behavior, not an implementation claim.
 
 ## 1. Responsibilities
 
@@ -20,7 +20,7 @@ GameState is the logical view of currentPageId, variable values and stateSequenc
 
 Lifecycle: initialization → active → closed or expired. Initialization is not a durable state. Support explicit end and configurable idle expiration; reject operations after closing/expiration and do not expire an active operation as idle. Admission and reclamation must be synchronized. Bound session count, action count, event/result bytes, turn count and trace/history resource use; return clear capacity errors rather than silently dropping required idempotency data. The runtime, history and traces remain process-local in this version; restart invalidates live sessions but not saved works.
 
-Explicit close while an operation is active returns busy without changing admission, so the caller can retry; idle expiration never closes an active operation. When idle, atomically fence admission and invoke the shared Axiom Store's optional SessionDeleter (supported by the pinned memory Store), after verifying terminal outcomes are reconciled. Use fresh non-reused session identities. On session_busy or other cleanup failure keep admission closed and retain a cleanup record; no force deletion or reopening. Release Loreframe state, event, idempotency and trace references after successful cleanup. See [D6 AI integration](ai-integration.md). A fenced cleanup failure remains unavailable to new operations; retry cleanup only.
+Explicit close while an operation is active returns busy without changing admission, so the caller can retry; idle expiration never closes an active operation. When idle, atomically fence admission and invoke the shared Axiom Store's optional SessionDeleter (supported by the pinned memory Store), after verifying terminal outcomes are reconciled. Use fresh non-reused session identities. On session_busy or other cleanup failure keep admission closed and retain a cleanup record; no force deletion or reopening. Release Loreframe state, event, idempotency and trace references after successful cleanup. See [D6 AI integration](ai-integration.md). A fenced cleanup failure remains unavailable to new operations; retry cleanup only. D7 distinguishes session_closed during cleanup from outcome_unavailable when an admitted operation has not been safely reconciled.
 
 ## 3. Action activation and execution
 
@@ -78,7 +78,7 @@ The character path does not expose gameplay mutation tools. The model can mentio
 
 ## 8. Errors and API boundary
 
-Use typed runtime errors: revision_not_found, session_not_found, session_expired (when distinguishable), invalid_element, invalid_action, action_not_allowed, stale_state, idempotency_conflict, busy, execution_failed, model_failed and capacity_exceeded. Closed/expired sessions must not be resurrected by retries; if no tombstone is retained, session_not_found is sufficient. No partial writes on rejected actions. Expose clear diagnostics, not internal stacks or secrets. [D7 persistence and API](persistence-api.md) defines HTTP status/envelopes and resource limits.
+Use typed runtime errors: revision_not_found, session_not_found, session_expired (when distinguishable), session_closed, cleanup_failed, outcome_unavailable, invalid_element, invalid_action, action_not_allowed, stale_state, idempotency_conflict, busy, execution_failed, model_failed and capacity_exceeded. Closed/expired sessions must not be resurrected by retries; if no tombstone is retained, session_not_found is sufficient. No partial writes on rejected actions. Expose clear diagnostics, not internal stacks or secrets. [D7 persistence and API](persistence-api.md) defines HTTP status/envelopes and resource limits.
 
 The player API creates/reads/closes sessions, activates elements, sends dialogue and inspects context in local debug mode. Renderer receives PageView and feedback; it does not execute gameplay rules.
 
