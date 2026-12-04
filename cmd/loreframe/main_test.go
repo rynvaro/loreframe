@@ -101,7 +101,7 @@ func TestServeShutdown(t *testing.T) {
 	server := &http.Server{Handler: newHandler(db), ReadHeaderTimeout: 5 * time.Second}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, server, listener) }()
+	go func() { done <- serve(ctx, server, listener, 5*time.Second) }()
 
 	// Wait until the server answers before cancelling, so the test
 	// exercises shutdown of a live server rather than of a startup race.
@@ -138,6 +138,103 @@ func TestServeShutdown(t *testing.T) {
 	}
 }
 
+// TestServeShutdownInFlight is the regression test for a shutdown that
+// starts while a request is still running: serve must not return until
+// the in-flight request finishes.
+func TestServeShutdownInFlight(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/blocked", func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-release:
+			w.WriteHeader(http.StatusOK)
+		case <-r.Context().Done():
+			return
+		}
+	})
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, server, listener, 5*time.Second) }()
+
+	respCh := make(chan *http.Response, 1)
+	go func() {
+		resp, err := http.Get("http://" + listener.Addr().String() + "/blocked")
+		if err != nil {
+			t.Errorf("blocked request failed: %v", err)
+			return
+		}
+		respCh <- resp
+	}()
+	<-started
+	cancel()
+	select {
+	case err := <-done:
+		t.Fatalf("serve returned while the request was still in flight: %v", err)
+	case <-time.After(500 * time.Millisecond):
+		// Serve is still waiting for the in-flight request: expected.
+	}
+	close(release)
+	select {
+	case resp := <-respCh:
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("blocked request status = %d, want %d", resp.StatusCode, http.StatusOK)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("blocked request did not complete after release")
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serve returned error: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve did not return after the request completed")
+	}
+}
+
+// TestServeShutdownTimeoutForceCloses covers the error path: a handler
+// that never returns makes graceful shutdown time out, so serve must
+// force-close the server, join Serve and return the shutdown error
+// promptly instead of hanging. The handler goroutine itself is not
+// guaranteed to exit; only the Serve goroutine is joined.
+func TestServeShutdownTimeoutForceCloses(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	started := make(chan struct{})
+	never := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/blocked", func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-never // never released; ignores request cancellation
+	})
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, server, listener, 50*time.Millisecond) }()
+
+	go func() { _, _ = http.Get("http://" + listener.Addr().String() + "/blocked") }()
+	<-started
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("serve returned nil, want a shutdown error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve did not return after the shutdown timeout")
+	}
+}
+
 func TestServeListenerError(t *testing.T) {
 	db := openTestDB(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -146,7 +243,7 @@ func TestServeListenerError(t *testing.T) {
 	}
 	_ = listener.Close()
 	server := &http.Server{Handler: newHandler(db), ReadHeaderTimeout: 5 * time.Second}
-	if err := serve(context.Background(), server, listener); err == nil {
+	if err := serve(context.Background(), server, listener, 5*time.Second); err == nil {
 		t.Error("serve with a closed listener returned nil, want an error")
 	}
 }

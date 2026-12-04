@@ -84,12 +84,14 @@ func newHandler(db *sql.DB) http.Handler {
 }
 
 // serve runs the server until the listener fails or ctx is done. On
-// cancellation it shuts down synchronously within shutdownTimeout and
-// waits for Serve to return, so the caller never closes the database
-// while requests are still draining. No goroutine outlives serve.
-func serve(ctx context.Context, server *http.Server, listener net.Listener) error {
-	const shutdownTimeout = 5 * time.Second
-
+// cancellation it shuts down within shutdownTimeout and always joins the
+// Serve goroutine before returning, so the caller never closes the
+// database while Serve is still running. If graceful shutdown fails (for
+// example its deadline expires), serve force-closes the server's
+// connections and still joins Serve, preserving the shutdown error.
+// Forced close does not guarantee in-flight handlers have exited; future
+// handlers must honor request cancellation.
+func serve(ctx context.Context, server *http.Server, listener net.Listener, shutdownTimeout time.Duration) error {
 	errCh := make(chan error, 1)
 	go func() { errCh <- server.Serve(listener) }()
 	select {
@@ -102,6 +104,12 @@ func serve(ctx context.Context, server *http.Server, listener net.Listener) erro
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
+			// Shutdown does not forcibly close active connections on
+			// timeout, so close them explicitly before joining Serve.
+			_ = server.Close()
+			if serveErr := <-errCh; serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+				return fmt.Errorf("shutdown server: %w; serve http: %v", err, serveErr)
+			}
 			return fmt.Errorf("shutdown server: %w", err)
 		}
 		if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -113,7 +121,7 @@ func serve(ctx context.Context, server *http.Server, listener net.Listener) erro
 
 func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 	if dir := filepath.Dir(cfg.DatabasePath); dir != "." && dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("create database directory: %w", err)
 		}
 	}
@@ -138,7 +146,7 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	logger.Printf("loreframe listening on %s (database %s)", cfg.Addr, cfg.DatabasePath)
-	return serve(ctx, server, listener)
+	return serve(ctx, server, listener, 5*time.Second)
 }
 
 func main() {
