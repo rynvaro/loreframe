@@ -12,7 +12,7 @@
 <rect x="890" y="136" width="240" height="54" rx="8" fill="#FFF8EA" stroke="#A56D24"/><text x="1010" y="158" font-size="15" font-weight="600" text-anchor="middle">ChangeProposal</text><text x="1010" y="175" font-size="12" fill="#52677B" text-anchor="middle">Operations / candidate</text>
 <path d="M310 163 H480" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/><text x="395" y="154" font-size="12" fill="#52677B" text-anchor="middle">1 to 1..*</text>
 <path d="M890 163 H720" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/><text x="805" y="154" font-size="12" fill="#52677B" text-anchor="middle">base revision</text>
-<path d="M190 190 V216 H1010 V190" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/><text x="600" y="209" font-size="12" fill="#52677B" text-anchor="middle">1 work receives 0..* proposals</text>
+<text x="1010" y="215" font-size="12" fill="#52677B" text-anchor="middle">0..* proposals per work</text>
 <rect x="30" y="260" width="1140" height="425" rx="12" fill="#F5F1FC" stroke="#7954B3"/><text x="48" y="286" font-size="13" font-weight="600" fill="#7954B3">AUTHORED WORK DEFINITION</text>
 <rect x="480" y="303" width="240" height="54" rx="8" fill="#FAF7FF" stroke="#7954B3"/><text x="600" y="325" font-size="15" font-weight="600" text-anchor="middle">WorkDefinition</text><text x="600" y="342" font-size="12" fill="#52677B" text-anchor="middle">Schema version / title</text>
 <path d="M600 190 V303" fill="none" stroke="#8293A6" stroke-width="1.5" marker-end="url(#arrow)"/><text x="636" y="251" font-size="12" fill="#52677B" text-anchor="middle">contains</text>
@@ -40,7 +40,7 @@
 <rect x="725" y="600" width="190" height="54" rx="8" fill="#FAF7FF" stroke="#7954B3"/><text x="820" y="622" font-size="15" font-weight="600" text-anchor="middle">Condition</text><text x="820" y="639" font-size="12" fill="#52677B" text-anchor="middle">Typed equality / AND</text>
 <path d="M380 544 V600" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" stroke-dasharray="5 4" marker-end="url(#arrow)"/><text x="420" y="576" font-size="12" fill="#52677B" text-anchor="middle">uses kind</text>
 <path d="M820 600 V544" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/><text x="876" y="576" font-size="12" fill="#52677B" text-anchor="middle">checks variable</text>
-<text x="65" y="575" font-size="12" fill="#52677B">Element.actionId references Action.</text><text x="65" y="591" font-size="12" fill="#52677B">Action, Element and Worldbook share Condition.</text><text x="65" y="607" font-size="12" fill="#52677B">Opening and variables belong to the work.</text>
+<text x="65" y="671" font-size="12" fill="#52677B">Element.actionId references Action. Action, Element and Worldbook share Condition. Opening and variables belong to the work.</text>
 <rect x="30" y="707" width="1140" height="240" rx="12" fill="#EFF9F6" stroke="#168A80"/><text x="48" y="733" font-size="13" font-weight="600" fill="#168A80">PLAYER AND DIALOGUE (PROCESS-LOCAL)</text>
 <rect x="65" y="777" width="190" height="54" rx="8" fill="#F6FAFF" stroke="#437BAA"/><text x="160" y="799" font-size="15" font-weight="600" text-anchor="middle">WorkRevision</text><text x="160" y="816" font-size="12" fill="#52677B" text-anchor="middle">Exact pinned version</text>
 <rect x="285" y="777" width="190" height="54" rx="8" fill="#E1F3EF" stroke="#168A80"/><text x="380" y="799" font-size="15" font-weight="600" text-anchor="middle">PlaySession</text><text x="380" y="816" font-size="12" fill="#52677B" text-anchor="middle">Independent session</text>
@@ -50,8 +50,8 @@
 <rect x="945" y="861" width="190" height="54" rx="8" fill="#FFF8EA" stroke="#A56D24"/><text x="1040" y="883" font-size="15" font-weight="600" text-anchor="middle">ContextTrace</text><text x="1040" y="900" font-size="12" fill="#52677B" text-anchor="middle">Invocation inspection</text>
 <path d="M255 804 H285" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
 <path d="M475 794 H491 V775 H505" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
-<path d="M475 814 H491 V888 H505" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
-<path d="M380 831 V844 H1040 V831" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/><text x="803" y="837" font-size="12" fill="#52677B" text-anchor="middle">dialogueSessionId</text>
+<path d="M330 831 V928 H600 V915" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M430 831 V844 H1040 V831" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/><text x="803" y="837" font-size="12" fill="#52677B" text-anchor="middle">dialogueSessionId</text>
 <path d="M1040 831 V861" fill="none" stroke="#8293A6" stroke-width="1.5" stroke-linejoin="round" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
 <text x="65" y="858" font-size="12" fill="#52677B">One revision supports many sessions.</text><text x="65" y="878" font-size="12" fill="#52677B">GameState is a view, not a second store.</text>
 <text x="30" y="975" font-size="13" fill="#52677B">Conceptual ownership and references, not a database schema. WorkRevision is repeated for readability.</text>
