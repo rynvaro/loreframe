@@ -52,6 +52,8 @@ Approval is a separate HTTP operation. The server rechecks authorization, propos
 
 Streaming arrows to the player are shorthand for the service forwarding Kernel events; provider output is never sent directly to the browser. Wait is authoritative. A play session pins one immutable revision and has a separate Axiom SessionID from author sessions. A newly selected revision creates a new play session. Navigation never creates another chat session. Validate the clicked element, its visibility condition and bound action against the current page and authoritative play state; resolve the action on the server, not from client-supplied effects. Serialize state-changing requests and dialogue per play session (one active turn; return busy for competing operations). Snapshot the state at turn admission, hold the logical gate until terminal outcome, and release it on every error path. Action state changes do not require a model call. One action event can be displayed as a system-like UI notification without fabricating a user/assistant history message.
 
+See [player runtime design](design/player-runtime.md) for lifecycle, atomic action execution, idempotency-before-state-check, per-session gate, bounded resources and terminal dialogue reconciliation. A short-lived mutex protects shared data; the logical gate, not the mutex, spans model I/O.
+
 First milestone: persist works/revisions/proposals in SQLite. Play state, Axiom history and traces are process-local and share a lifetime. Restart begins new play and creator conversations; reopening saved work and previous revisions remains supported. Do not claim crash-resumable dialogue. If durable play is later required, implement/test a compatible Axiom Store and an explicit consistency policy rather than copying transcripts into a second authority.
 
 ## 5. Loreframe ContextModel
@@ -102,6 +104,7 @@ These are proposed resource boundaries, not a frozen OpenAPI specification.
 | GET /api/play-sessions/{id} | Read current PageView, session state sequence and visible action events |
 | POST /api/play-sessions/{id}/actions | Activate element with expected state sequence and request ID |
 | POST /api/play-sessions/{id}/messages | Send dialogue turn |
+| DELETE /api/play-sessions/{id} | Close an idle play session and reclaim resources |
 | GET /api/play-sessions/{id}/traces | Inspect model-context trace in demo/debug mode |
 
 Use typed error codes (invalid_work, invalid_action, stale_revision, busy, model_failed), appropriate HTTP status, bounded inputs and server-side checks. Start with ordinary request/response and final results; add SSE if it serves the demo, keeping Axiom events transport-independent. Never persist secrets; model configuration is server-side environment configuration. Local single-user demo only; authentication, per-user authorization and isolation must be implemented before an Internet-facing deployment.

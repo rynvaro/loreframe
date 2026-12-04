@@ -60,6 +60,7 @@ Axiom handles generic model and tool execution. Loreframe owns storytelling-spec
 - [Architecture](docs/architecture.md)
 - [Domain model](docs/domain-model.md)
 - [Renderer design](docs/design/renderer.md)
+- [Player runtime design](docs/design/player-runtime.md)
 - [Roadmap and acceptance gates](docs/roadmap.md)
 
 The design is proposed until reviewed.

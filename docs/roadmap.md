@@ -7,6 +7,7 @@ Status: proposed. The implementation milestones below are provisional until the 
 - [x] Confirm [product requirements](requirements.md), initial scope and acceptance scenarios.
 - [x] Review D2 [domain model](domain-model.md): authored resources, version/state boundaries, shared conditions, action effects and change invariants. Cross-module contract review remains part of the overall design gate.
 - [x] Review D3 [renderer design](design/renderer.md): layout/component contracts, PageView, asset geometry, state binding and preview reuse.
+- [x] Review D4 [player runtime design](design/player-runtime.md): session lifecycle, action atomicity, sequence, idempotency, concurrent admission and dialogue boundary.
 - [ ] Complete and review domain, renderer, player runtime, editor, AI integration, persistence/API contracts and dependency-based implementation plan before coding.
 - [ ] Review architecture, domain model, change/approval protocol, context ownership and persistence limits.
 - [ ] Confirm Go + React/TypeScript + SQLite and pin a verified Axiom revision (currently baseline de15d07).
@@ -24,7 +25,7 @@ Gate: independent work data can be created, reopened, inspected and edited witho
 
 - [ ] Start play at any selected revision; implement chat and scene layouts and component registry.
 - [ ] Server-side action execution and PageView projection, normalized mobile hotspots, state/event feedback and navigation; verify renderer checks R-01 through R-11 as applicable.
-- [ ] Preserve dialogue identity across navigation; test same action bound to button and hotspot, duplicate request and stale state.
+- [ ] Preserve dialogue identity across navigation; test same action bound to button and hotspot, duplicate request and stale state; verify runtime checks P-01 through P-17 as applicable, including concurrency and bounded session lifecycle. Axiom-dependent checks complete in model integration.
 
 Gate: a fixture is playable, including a full chat-to-scene-to-chat sequence with shared state, using deterministic test dialogue until real provider integration.
 
