@@ -24,17 +24,19 @@ Arrows show runtime calls, not Go import dependencies. The composition root inje
 
 | Component | Owns | Does not own |
 | --- | --- | --- |
-| Work editor / renderer | Form editing, change review, page rendering, mobile layout | Authoritative state transitions or executable scripts |
+| Work editor / renderer | Form editing, change review, shared page rendering, mobile layout | Authoritative conditions, state transitions or executable scripts |
 | Creator agent | Read current draft and propose typed modifications using tools | Permission to apply or publish a revision |
 | Change manager | Candidate validation, proposal lifecycle, atomic compare-and-commit | Model loop or player state |
 | Work repository | Work identity, draft head, immutable snapshots, proposals | Conversation history |
-| Game runtime | Pinned work revision, current page, typed variables, action events | Work mutations or model orchestration |
+| Game runtime | Pinned work revision, current page, typed variables, action events, authoritative PageView projection | Work mutations or model orchestration |
 | Character dialogue service | One character run per turn; mapping to a play session | Independent duplicate conversation history |
 | Context builder / ContextModel | Per-invocation derived messages, matching and inspection | Kernel transcript mutation |
 | Axiom | Execution, canonical conversation history for active sessions, tools, events | Work-specific policy |
 | Provider adapter | Protocol mapping, streaming, usage | Loreframe rules |
 
 Initial package boundaries (not an instruction to create empty packages): cmd/loreframe, internal/work (model, validation, revision/proposal service), internal/player (state/actions/dialogue orchestration), internal/agent (composition, creator tools, ContextModel), internal/storage (SQLite), internal/httpapi, web. Split only when concrete dependencies justify it. Go toolchain must satisfy the pinned Axiom module (currently Go 1.26+).
+
+The [renderer design](design/renderer.md) specifies static layout/component registries, server-side visibility and enabled projection, normalized scene geometry, immutable asset references and shared editor/player presentation. PageView is a derived response, not persisted state. The player sends element activation intents and does not receive executable effects or duplicate domain condition rules.
 
 ## 3. Creator flow
 
@@ -97,7 +99,7 @@ These are proposed resource boundaries, not a frozen OpenAPI specification.
 | POST /api/proposals/{id}/apply | Explicit human approval and atomic commit |
 | POST /api/proposals/{id}/reject | Reject pending proposal |
 | POST /api/play-sessions | Start play at selected work revision |
-| GET /api/play-sessions/{id} | Read current page, state and visible action events |
+| GET /api/play-sessions/{id} | Read current PageView, session state sequence and visible action events |
 | POST /api/play-sessions/{id}/actions | Activate element with expected state sequence and request ID |
 | POST /api/play-sessions/{id}/messages | Send dialogue turn |
 | GET /api/play-sessions/{id}/traces | Inspect model-context trace in demo/debug mode |
