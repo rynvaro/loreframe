@@ -77,4 +77,35 @@ For implementation, use the [recommended engineering directory and task dependen
 
 Development verification is local using reproducible Makefile targets and PR review evidence. GitHub Actions and hosted CI are not part of the development workflow. Real-provider checks are explicit opt-in tests.
 
-The project is at an early stage. Setup instructions and runnable examples will be added as the initial implementation becomes available.
+## Setup
+
+Prerequisites: Go 1.26 and Node 20.19+ (or 22.12+). No C toolchain is required.
+
+```sh
+cp .env.example .env   # optional; defaults work without live credentials
+make build             # backend binary ./loreframe
+make test              # Go tests
+make vet               # go vet
+make run               # start the server on :8080; GET /healthz reports status
+make web-build         # frontend production build (web/dist)
+make web-check         # TypeScript check
+```
+
+Configuration is environment based; see `.env.example`. `OPENAI_API_KEY` may stay
+empty for local builds and tests that do not call a live provider.
+
+## Dependency pins
+
+- Axiom is pinned in `go.mod` to the reviewed source-inspection baseline
+  [`effbb06`](https://github.com/rynvaro/axiom/commit/effbb069c3230f452343f293394d84ca0722e28d).
+  No code imports Axiom yet, so the require is a documented pin: do not run
+  `go mod tidy` until T06 adds the first import, or the pin will be dropped.
+  T01 pins and resolves the revision; T06 verifies the combined regression and
+  provider compatibility and records the verified pin.
+- SQLite uses [`modernc.org/sqlite` v1.64.0](https://pkg.go.dev/modernc.org/sqlite@v1.64.0),
+  a pure-Go driver. It was chosen over `mattn/go-sqlite3` (CGO) because the
+  single deployable service should build as a static binary without a C
+  toolchain on every machine, and the single-user loopback workload does not
+  need CGO throughput. The driver sits behind `database/sql`, so swapping it
+  later is a one-line import change plus `go.mod`; revisit only if profiling
+  shows SQLite as a bottleneck.
