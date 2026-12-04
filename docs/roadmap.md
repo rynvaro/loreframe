@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: D1–D8 accepted and merged in PR #1; scoped design review follow-ups remain tracked separately. The implementation milestones below are verification gates, not mandatory serial stages. Priorities are dependency order, not delivery commitments. Keep design review separate from implementation and use small Issues/PRs. No Axiom Vision expansion is a prerequisite.
+Status: D1–D8 accepted and merged in PR #1; review follow-ups #2–#7 resolved in PR #8. Implementation issues are created; implementation has not started. The implementation milestones below are verification gates, not mandatory serial stages. Priorities are dependency order, not delivery commitments. Keep design review separate from implementation and use small Issues/PRs. No Axiom Vision expansion is a prerequisite.
 
 ## Milestone 0 — design baseline
 
@@ -14,18 +14,21 @@ Status: D1–D8 accepted and merged in PR #1; scoped design review follow-ups re
 - [x] Review D8 [implementation plan](design/implementation-plan.md): recommended engineering layout, fourteen scoped tasks, dependency order, acceptance mapping and verification strategy.
 - [x] Reconcile remaining cross-document contracts and align the roadmap/implementation tasks; use local verification, not GitHub Actions.
 - [x] Accept and merge the D1–D8 design baseline (PR #1).
-- [ ] Complete scoped review follow-up issues #2–#7 and any remaining rendered-diagram inspection; resolve relevant contract questions before dependent implementation tasks.
+- [x] Resolve scoped design review follow-ups #2–#7 in [PR #8](https://github.com/rynvaro/loreframe/pull/8).
+- [ ] Complete remaining rendered-diagram inspection (non-blocking documentation quality check).
 - [x] Confirm Go + React/TypeScript + SQLite and Axiom source-inspection baseline effbb06. Actual dependency pin/build (T01) and combined-main regression/provider verification (T06) are implementation tasks, not design-merge prerequisites.
-- [ ] Establish small implementation issues after the design PR is accepted.
+- [x] Establish all fourteen [implementation issues](design/implementation-plan.md#3-dependency-based-work-breakdown) with prerequisite links.
 
-The [implementation plan](design/implementation-plan.md) is the task-level reference (T01–T14); the milestones below are integration/acceptance gates, not serial implementation barriers. Create actual linked issues after design acceptance.
+The [implementation plan](design/implementation-plan.md#3-dependency-based-work-breakdown) is the authoritative task-to-Issue mapping and dependency reference. The milestones below are integration/acceptance gates, not serial implementation barriers. The [issue backlog](https://github.com/rynvaro/loreframe/issues) tracks execution. T01 is ready but intentionally not started until maintainer authorization.
 
 ## Implementation foundation — T01 and T06
 
-- [ ] T01: initialize reproducible Go/React project, dependency pin, configuration, Makefile and local build/test/lint commands. No GitHub Actions or hosted CI.
-- [ ] T06: independently verify pinned Axiom build, regression, fake-provider contracts, resource limits and opt-in real-provider smoke. May progress alongside T02.
+- [ ] [T01 / #9](https://github.com/rynvaro/loreframe/issues/9): initialize reproducible Go/React project, dependency pin, configuration, Makefile and local build/test/lint commands. No GitHub Actions or hosted CI.
+- [ ] [T06 / #15](https://github.com/rynvaro/loreframe/issues/15): independently verify pinned Axiom build, regression, fake-provider contracts, resource limits and opt-in real-provider smoke. May progress alongside T02.
 
 ## Milestone 1 — work definition and revision repository (T02–T04)
+
+Related implementation issues: [T02 / #11](https://github.com/rynvaro/loreframe/issues/11), [T03 / #12](https://github.com/rynvaro/loreframe/issues/12), [T04 / #13](https://github.com/rynvaro/loreframe/issues/13).
 
 - [ ] Strict domain decoding/validation, seed fixture, create/reopen and manual edit using shared operations; verify relevant E-01 through E-05 checks.
 - [ ] SQLite snapshots, optimistic head checks, durable request identity and same-work constraints; T04 verifies the repository-level S-01–08 and S-13 contracts (T02 also checks work-schema compatibility and S-09 assets). Full S-14 creator retry/restart verification belongs to T08/T10; S-10–12 and remaining end-to-end checks are integration gates, not prerequisites of this independent milestone.
@@ -35,6 +38,8 @@ Gate: independent work data can be created, reopened, inspected and edited witho
 
 ## Milestone 2 — playable runtime (T05, T11; API/UI integration in T09/T10/T13)
 
+Related implementation issues: [T05 / #14](https://github.com/rynvaro/loreframe/issues/14), [T11 / #20](https://github.com/rynvaro/loreframe/issues/20), [T09 / #18](https://github.com/rynvaro/loreframe/issues/18), [T10 / #19](https://github.com/rynvaro/loreframe/issues/19), [T13 / #22](https://github.com/rynvaro/loreframe/issues/22).
+
 - [ ] Start play at any selected revision; implement chat and scene layouts and component registry.
 - [ ] Server-side action execution and PageView projection, normalized mobile hotspots, state/event feedback and navigation; verify renderer checks R-01 through R-11 as applicable.
 - [ ] Preserve dialogue identity across navigation; test same action bound to button and hotspot, duplicate request and stale state; verify runtime checks P-01 through P-17 as applicable, including concurrency and bounded session lifecycle. Axiom-dependent checks complete in model integration.
@@ -42,6 +47,8 @@ Gate: independent work data can be created, reopened, inspected and edited witho
 Gate: a fixture is playable, including a full chat-to-scene-to-chat sequence with shared state, using deterministic test dialogue until real provider integration.
 
 ## Milestone 3 — Axiom integration and context (T06, T07, T10)
+
+Related implementation issues: [T06 / #15](https://github.com/rynvaro/loreframe/issues/15), [T07 / #16](https://github.com/rynvaro/loreframe/issues/16), [T10 / #19](https://github.com/rynvaro/loreframe/issues/19).
 
 - [ ] Real adapter smoke test: text, tool invocation, multiple turns, failure and usage if reported.
 - [ ] Compose creator and character services with distinct session IDs, shared Store with SessionDeleter, scoped tools and PublicError; verify AI-01 through AI-16 as applicable, including last-attempt correlation and safe terminal reconciliation.
@@ -53,6 +60,8 @@ Gate: provider-driven dialogue and context inspection work; no changes to Axiom 
 
 ## Milestone 4 — AI editing and approval (T08–T10, T12)
 
+Related implementation issues: [T08 / #17](https://github.com/rynvaro/loreframe/issues/17), [T09 / #18](https://github.com/rynvaro/loreframe/issues/18), [T10 / #19](https://github.com/rynvaro/loreframe/issues/19), [T12 / #21](https://github.com/rynvaro/loreframe/issues/21).
+
 - [ ] Creator tools locate draft resources and stage typed candidate changes.
 - [ ] Display affected resources, server-side diff, validation report and approval/rejection.
 - [ ] Apply with optimistic revision check and atomic transaction. Preserve prior playable revisions.
@@ -61,6 +70,8 @@ Gate: provider-driven dialogue and context inspection work; no changes to Axiom 
 Gate: author adds a scene and interaction, subsequently moves its binding without replacing the action, and adds/updates conditional worldbook data using natural-language instructions with actual model tool calls.
 
 ## Milestone 5 — end-to-end demo (T14 after T12 and T13)
+
+Related implementation issues: [T14 / #23](https://github.com/rynvaro/loreframe/issues/23), [T12 / #21](https://github.com/rynvaro/loreframe/issues/21), [T13 / #22](https://github.com/rynvaro/loreframe/issues/22).
 
 - [ ] Initial work: create and play chat-only revision.
 - [ ] Scene revision: add distinct scene, entry and action through AI; approve and play.

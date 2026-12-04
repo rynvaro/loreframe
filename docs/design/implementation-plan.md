@@ -1,6 +1,6 @@
 # Implementation plan
 
-Status: **D8 accepted by the maintainer and merged in PR #1**. Scoped follow-up refinements are tracked separately. The D1–D7 scope is unchanged. This is the implementation reference, not evidence of completed features or created issues. See [requirements](../requirements.md), [architecture](../architecture.md), [domain model](../domain-model.md), [renderer](renderer.md), [player runtime](player-runtime.md), [work editor](work-editor.md), [AI integration](ai-integration.md), [persistence and API](persistence-api.md) and [roadmap](../roadmap.md).
+Status: **D8 accepted by the maintainer and merged in PR #1**. Scoped review follow-ups #2–#7 were resolved in PR #8. The D1–D7 scope is unchanged. The fourteen implementation issues are created; implementation has not started. This document defines the plan, not evidence of completed features. See [requirements](../requirements.md), [architecture](../architecture.md), [domain model](../domain-model.md), [renderer](renderer.md), [player runtime](player-runtime.md), [work editor](work-editor.md), [AI integration](ai-integration.md), [persistence and API](persistence-api.md) and [roadmap](../roadmap.md).
 
 ## 1. Implementation principles
 
@@ -91,24 +91,24 @@ Avoid cyclic imports. The composition root wires concrete implementations into n
 
 ![Implementation dependencies](../assets/diagrams/implementation-dependencies.svg)
 
-T01–T14 are planning IDs, not actual GitHub issue numbers. After design acceptance create one focused implementation issue per task, link its actual prerequisites and record applicable acceptance checks. A dependency may be satisfied by a reviewed stable contract where expressly noted; otherwise it means the implementation is merged and verified. Milestone groupings in the roadmap are verification gates, not mandatory serial phases.
+T01–T14 are stable planning IDs. The linked GitHub Issues in the table are the implementation backlog; each issue records its actual prerequisites and applicable acceptance checks. A dependency may be satisfied by a reviewed stable contract where expressly noted; otherwise it means the implementation is merged and verified. Milestone groupings in the roadmap are verification gates, not mandatory serial phases.
 
 | ID | Issue title | Prerequisites | Main requirement/check references |
 | --- | --- | --- | --- |
-| T01 | Project initialization | None | NFR-09/10/11 |
-| T02 | Work domain model and asset catalog | T01 | FR-02, R-03/09/11, S-09/13 |
-| T03 | Domain change engine | T02 | E-04/05/06/11 |
-| T04 | SQLite repository and work services | T03 | E-01/02/07–10/13/14, S-01–08/13 |
-| T05 | Player runtime and PageView | T02 | P-01–12/14/17, R-06/07 |
-| T06 | Axiom integration foundation | T01 | AI-01/05/12/13/15/16 |
-| T07 | Character dialogue and worldbook | T05, T06 | FR-06/07, AI-07–13/15/16, P-13–16 |
-| T08 | Creator agent and proposal generation | T03, T04, T06 | FR-03, AI-02–07/13, E-15, S-14 (durable origin/retry) |
-| T09 | Work and preview API | T04, T05 | E-01–06/09–14, S-10/11 |
-| T10 | Creator and player session API | T07, T08, T09 | P-08–17, S-10–12/14 |
-| T11 | Shared frontend renderer | T02, reviewed T05 PageView contract | R-01–11 |
-| T12 | Work editor frontend | T09, T10, T11 | E-01–15 |
-| T13 | Player frontend | T10, T11 | FR-04–07, R-04–08, P-14–16 |
-| T14 | End-to-end acceptance and delivery | T12, T13 | AC-01–07, AI-14, full regression |
+| [T01 / #9](https://github.com/rynvaro/loreframe/issues/9) | Project initialization | None | NFR-09/10/11 |
+| [T02 / #11](https://github.com/rynvaro/loreframe/issues/11) | Work domain model and asset catalog | T01 | FR-02, R-03/09/11, S-09/13 |
+| [T03 / #12](https://github.com/rynvaro/loreframe/issues/12) | Domain change engine | T02 | E-04/05/06/11 |
+| [T04 / #13](https://github.com/rynvaro/loreframe/issues/13) | SQLite repository and work services | T03 | E-01/02/07–10/13/14, S-01–08/13 |
+| [T05 / #14](https://github.com/rynvaro/loreframe/issues/14) | Player runtime and PageView | T02 | P-01–12/14/17, R-06/07 |
+| [T06 / #15](https://github.com/rynvaro/loreframe/issues/15) | Axiom integration foundation | T01 | AI-01/05/12/13/15/16 |
+| [T07 / #16](https://github.com/rynvaro/loreframe/issues/16) | Character dialogue and worldbook | T05, T06 | FR-06/07, AI-07–13/15/16, P-13–16 |
+| [T08 / #17](https://github.com/rynvaro/loreframe/issues/17) | Creator agent and proposal generation | T03, T04, T06 | FR-03, AI-02–07/13, E-15, S-14 (durable origin/retry) |
+| [T09 / #18](https://github.com/rynvaro/loreframe/issues/18) | Work and preview API | T04, T05 | E-01–06/09–14, S-10/11 |
+| [T10 / #19](https://github.com/rynvaro/loreframe/issues/19) | Creator and player session API | T07, T08, T09 | P-08–17, S-10–12/14 |
+| [T11 / #20](https://github.com/rynvaro/loreframe/issues/20) | Shared frontend renderer | T02, reviewed T05 PageView contract | R-01–11 |
+| [T12 / #21](https://github.com/rynvaro/loreframe/issues/21) | Work editor frontend | T09, T10, T11 | E-01–15 |
+| [T13 / #22](https://github.com/rynvaro/loreframe/issues/22) | Player frontend | T10, T11 | FR-04–07, R-04–08, P-14–16 |
+| [T14 / #23](https://github.com/rynvaro/loreframe/issues/23) | End-to-end acceptance and delivery | T12, T13 | AC-01–07, AI-14, full regression |
 
 All 73 module-level checks (R-01–11, P-01–17, E-01–15, AI-01–16, S-01–14) remain authoritative in their source documents. Mapping above assigns primary implementation/verification responsibilities; a check can require several layers and is not declared passed by implementing only one layer.
 
@@ -213,4 +213,4 @@ Defer all previously excluded functionality. Single-user loopback deployment wit
 
 The design documents were reviewed for the main ownership and data contracts, requirement/check coverage and dependency planning. Creator API session identity is the host-generated Axiom SessionID, so a persisted proposal can be found directly by source_session_id plus request_id after restart; player session identity remains distinct from its dialogue identity. Session creation idempotency is explicitly bounded by retained process-local creation records; closing never resurrects an old session. Exact Go/TypeScript DTOs, SQLite migration SQL, provider schema and enforceable cumulative budgets are implementation deliverables, not additional speculative design stages. PR #1 established the accepted baseline; scoped follow-up refinements are tracked separately, without a new design stage. The cross-document contract pass aligns session closing, request identity, proposal outcomes, preview selection and work/asset references. Local verification replaces hosted CI. Implementation verification and final rendered-diagram inspection remain outstanding.
 
-Create the fourteen implementation issues, link dependencies and start T01 once relevant follow-up contracts are resolved. No implementation issue has yet been created by this document.
+All fourteen implementation issues have been created with their prerequisite links. T01 is ready but must not start until the maintainer explicitly authorizes implementation. Track actual execution and verification in the linked issues and reviewed PRs.
