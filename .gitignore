@@ -10,6 +10,8 @@
 /loreframe
 coverage.out
 web/dist/
+web/test-results/
+web/playwright-report/
 
 # Frontend dependencies.
 web/node_modules/

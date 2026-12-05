@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "revisionId": "rev_1",
+  "stateSequence": 2,
+  "page": {
+    "id": "shop",
+    "title": "Bookshop",
+    "layout": {
+      "kind": "scene",
+      "backgroundAssetId": "shop_art",
+      "aspectRatio": 1.5
+    },
+    "elements": [
+      {
+        "id": "counter",
+        "kind": "hotspot",
+        "label": "Leave parcel",
+        "rect": {
+          "x": 0.3,
+          "y": 0.55,
+          "width": 0.4,
+          "height": 0.2
+        },
+        "visible": true,
+        "enabled": false
+      },
+      {
+        "id": "parcel_image",
+        "kind": "image",
+        "rect": {
+          "x": 0.43,
+          "y": 0.58,
+          "width": 0.12,
+          "height": 0.1
+        },
+        "assetId": "parcel_art",
+        "visible": true
+      },
+      {
+        "id": "return",
+        "kind": "button",
+        "label": "Return to messages",
+        "visible": true,
+        "enabled": true
+      }
+    ]
+  },
+  "assets": {
+    "parcel_art": {
+      "catalogId": "parcel_v1",
+      "kind": "image",
+      "width": 300,
+      "height": 250,
+      "aspectRatio": 1.2
+    },
+    "shop_art": {
+      "catalogId": "bookshop_v1",
+      "kind": "image",
+      "width": 1500,
+      "height": 1000,
+      "aspectRatio": 1.5
+    }
+  }
+}

@@ -1,3 +1,6 @@
+@import "./renderer/tokens.css";
+@import "./renderer/renderer.css";
+
 :root {
   font-family: system-ui, sans-serif;
   line-height: 1.5;
@@ -5,6 +8,8 @@
 
 body {
   margin: 0;
+  background: var(--lf-bg);
+  color: var(--lf-text);
 }
 
 main {

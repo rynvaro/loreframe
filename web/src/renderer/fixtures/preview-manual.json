@@ -1,0 +1,25 @@
+{
+  "character": {
+    "id": "character_1",
+    "name": "Mira"
+  },
+  "page": {
+    "elements": [
+      {
+        "enabled": true,
+        "id": "btn",
+        "kind": "button",
+        "label": "Say hi",
+        "visible": true
+      }
+    ],
+    "id": "chat",
+    "layout": {
+      "characterId": "character_1",
+      "kind": "chat"
+    },
+    "title": "Manual Page Title"
+  },
+  "schemaVersion": 1,
+  "stateSequence": 0
+}
