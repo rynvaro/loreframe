@@ -131,7 +131,7 @@ export function createPlayEntry({ client, workId, revisionId, onClose, onCreatio
     };
   };
 
-  const close = async (confirm: (message: string) => boolean) => {
+  const close = async (confirm: (message: string) => boolean, afterClose = onClose) => {
     if (!mounted || departed || closeRequested) return;
     if (creationRisk && !confirm(
       "Play session creation may have succeeded. Without its ID, the session may remain allocated until idle expiry. Abandon this play entry?",
@@ -142,7 +142,7 @@ export function createPlayEntry({ client, workId, revisionId, onClose, onCreatio
       if (sessionId) await closeKnown(sessionId);
       if (departed) return;
       depart();
-      if (mounted) onClose();
+      if (mounted) afterClose();
     } catch (error) {
       if (mounted && !departed) change({
         error: `Could not close the play session: ${describeApiError(error)} Try closing again.`,

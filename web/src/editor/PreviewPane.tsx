@@ -1,3 +1,4 @@
+import { usePlayText } from "../application/play-copy";
 import { englishStudioText, studioStatus, useStudioText, type StudioText } from "./studio-copy";
 // Shared preview controller (D5 section 8, D7 section 7). Preview
 // reuses the T11 PageRenderer in editor mode and never creates a
@@ -189,6 +190,7 @@ export function PreviewPane({
   manualBlocked,
 }: PreviewPaneProps) {
   const t = useStudioText();
+  const rendererText = usePlayText();
   const [pageId, setPageId] = useState<string>(definition.entryPageId);
   const [sourceDefinition, setSourceDefinition] =
     useState<WorkDefinition | null>(null);
@@ -360,6 +362,7 @@ export function PreviewPane({
         <PageRenderer
           view={preview.pageView}
           mode="editor"
+          text={rendererText}
           assetResolver={assetResolver}
           selectedId={selectedElementId ?? undefined}
           onSelect={

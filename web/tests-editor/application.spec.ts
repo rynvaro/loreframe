@@ -96,7 +96,7 @@ test("creates only on explicit Start, retries the same creation, and preserves t
   await page.evaluate(() => window.history.back());
   await declined;
   await expect(page).toHaveURL(new RegExp(`/play/${workId}$`));
-  await expect(player).toBeVisible();
+  await expect(page.getByRole("region", { name: "互动玩家" })).toBeVisible();
   expect(deletes).toHaveLength(0);
   expect((await request.get(`/api/play-sessions/${id}`)).ok()).toBeTruthy();
 

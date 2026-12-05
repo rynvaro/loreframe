@@ -7,6 +7,7 @@
 // character's initial as a safe fallback when the avatar is absent
 // or its bytes fail to load.
 
+import { useRendererText } from "../copy";
 import { useState } from "react";
 import { ElementRenderer } from "../ElementRenderer";
 import type { AssetResolver } from "../assets";
@@ -63,6 +64,7 @@ export function ChatLayout({
   conversation,
   composer,
 }: LayoutProps) {
+  const t = useRendererText();
   const character = view.character;
   return (
     <div className="lf-chat">
@@ -78,10 +80,10 @@ export function ChatLayout({
           </span>
         )}
       </header>
-      <div className="lf-chat-feed" aria-label="Conversation">
+      <div className="lf-chat-feed" aria-label={t("Conversation")}>
         {conversation ?? (
           <p className="lf-chat-feed-empty">
-            No conversation yet. The controller supplies the feed.
+            {t("No conversation yet. The controller supplies the feed.")}
           </p>
         )}
       </div>

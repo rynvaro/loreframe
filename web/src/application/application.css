@@ -46,3 +46,71 @@
   color: var(--lf-text-muted);
   border-radius: var(--lf-radius-small);
 }
+
+.lf-gallery-hero, .lf-play-intro {
+  border: 1px solid var(--lf-border);
+  border-radius: calc(var(--lf-radius) * 1.5);
+  padding: clamp(1.1rem, 4vw, 2.6rem);
+  margin-bottom: var(--lf-space-4);
+  background: var(--lf-surface-muted);
+}
+.lf-gallery-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(6rem, 1fr);
+  align-items: center;
+  gap: var(--lf-space-4);
+}
+.lf-gallery-hero h2, .lf-play-intro h2 {
+  font-size: clamp(1.85rem, 4vw, 3.15rem);
+  line-height: 1.1;
+  margin: .4rem 0 .8rem;
+  letter-spacing: -.03em;
+  overflow-wrap: anywhere;
+}
+.lf-gallery-eyebrow {
+  color: var(--lf-accent);
+  font-size: .78rem;
+  font-weight: 750;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+}
+.lf-gallery-hero > svg { width: 100%; color: var(--lf-accent); }
+.lf-gallery-body { display: grid; grid-template-columns: minmax(0, 3fr) minmax(13rem, 1fr); gap: var(--lf-space-4); align-items: start; }
+.lf-gallery-body > * { min-width: 0; }
+.lf-gallery-guide { margin-top: .75rem; }
+.lf-gallery-guide ol { margin-bottom: 0; padding-inline-start: 1.3rem; }
+.lf-gallery-guide li + li { margin-top: .5rem; }
+.lf-work-card > p, .lf-work-card h3 { margin: 0; }
+.lf-work-card a {
+  width: fit-content;
+  padding: .42rem .66rem;
+  border: 1px solid var(--lf-border);
+  border-radius: var(--lf-radius);
+}
+.lf-player-entry-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--lf-space-2);
+  margin-bottom: var(--lf-space-2);
+}
+.lf-player-entry-heading h2 { font-size: clamp(1.2rem, 3vw, 1.8rem); overflow-wrap: anywhere; }
+.lf-player-entry-heading .lf-session-controls { margin: 0; flex-wrap: wrap; }
+.lf-public-play .lf-player-entry { padding: 0; border: 0; background: transparent; }
+.lf-public-play .lf-entry-link { margin-top: 0; }
+.lf-public-play .lf-entry-link a { font-weight: 650; }
+@media (max-width: 48rem) {
+  .lf-gallery-body { grid-template-columns: minmax(0, 1fr); gap: var(--lf-space-3); }
+  .lf-gallery-hero { gap: var(--lf-space-2); }
+}
+@media (max-width: 29rem) {
+  .lf-gallery-hero { grid-template-columns: minmax(0, 1fr); }
+  .lf-gallery-hero > svg { display: none; }
+}
+.lf-public-play .lf-entry-link a, .lf-gallery-guide > a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.5rem;
+  color: var(--lf-accent);
+}
