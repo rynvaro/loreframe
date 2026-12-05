@@ -127,9 +127,15 @@ export function ImageElement({
   const resolved = element.assetId
     ? assetResolver(element.assetId)
     : undefined;
-  // Failure is keyed by source, so a changed source recovers from
-  // a previous failure instead of pinning the placeholder.
+  // Failure belongs to the mounted source: a changed source
+  // clears a previous failure during render, so the new source
+  // mounts and retries instead of pinning the placeholder. The
+  // image is keyed by source so a superseded load can never
+  // deliver its error to the new mount.
   const [failedSrc, setFailedSrc] = useState<string | undefined>(undefined);
+  if (failedSrc !== undefined && failedSrc !== resolved?.src) {
+    setFailedSrc(undefined);
+  }
   const loadFailed = resolved !== undefined && failedSrc === resolved.src;
   if (!resolved || loadFailed) {
     return (
@@ -144,6 +150,7 @@ export function ImageElement({
   }
   return (
     <img
+      key={resolved.src}
       className="lf-image-element"
       src={resolved.src}
       width={resolved.width}

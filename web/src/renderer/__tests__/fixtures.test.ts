@@ -85,8 +85,8 @@ describe("fixture contract", () => {
     // manual and proposal previews omit it entirely (D7 section 7:
     // no revisionId for unsaved candidates, and no fake one). The
     // three pageViews match the canonical Go-side copies in
-    // internal/httpapi/testdata (verified deep-equal at review-fix
-    // time; a file-level pin becomes possible once #38 merges).
+    // internal/httpapi/testdata (pinned to the real files by the
+    // test below, now that #38 has merged).
     expect(previewRevisionFixture).toHaveProperty(
       "revisionId",
       "rev_11111111111111111111111111111111",
@@ -125,5 +125,55 @@ describe("fixture contract", () => {
     ).toBeUndefined();
     expect(() => parsePageView(previewManualFixture)).toThrow();
     expect(() => parsePageView(previewProposalFixture)).toThrow();
+  });
+
+  it("pins the preview copies to the real T09 preview envelopes", () => {
+    // The web copies are verified snapshots, not the authority:
+    // each must stay deep-equal to the pageView inside the real
+    // internal/httpapi/testdata envelope, so the renderer is
+    // verified against the canonical preview contract. The
+    // envelope source kind also determines the editor/API
+    // boundary: a revision source carries the revisionId the
+    // pageView carries, while manual/proposal sources omit it
+    // and name their base revision instead (no fake identity).
+    const readPreview = (name: string) =>
+      JSON.parse(
+        readFileSync(
+          path.resolve(
+            path.dirname(fileURLToPath(import.meta.url)),
+            "..",
+            "..",
+            "..",
+            "..",
+            "internal",
+            "httpapi",
+            "testdata",
+            `preview-${name}.json`,
+          ),
+          "utf-8",
+        ),
+      );
+    const revision = readPreview("revision");
+    expect(revision.source.kind).toBe("revision");
+    expect(revision.source.revisionId).toBe(
+      previewRevisionFixture.revisionId,
+    );
+    expect(previewRevisionFixture).toEqual(revision.pageView);
+    const manual = readPreview("manual");
+    expect(manual.source.kind).toBe("manual");
+    expect(manual.source.baseRevisionId).toBe(
+      "rev_11111111111111111111111111111111",
+    );
+    expect(previewManualFixture).toEqual(manual.pageView);
+    const proposal = readPreview("proposal");
+    expect(proposal.source.kind).toBe("proposal");
+    expect(proposal.source.baseRevisionId).toBe(
+      "rev_00000000000000000000000000000000",
+    );
+    expect(proposal.source.proposalId).toBe(
+      "prop_00000000000000000000000000000000",
+    );
+    expect(proposal.source.proposalStatus).toBe("pending");
+    expect(previewProposalFixture).toEqual(proposal.pageView);
   });
 });

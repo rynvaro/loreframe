@@ -23,9 +23,15 @@ function CharacterAvatar({
   const resolved = character.avatarAssetId
     ? assetResolver(character.avatarAssetId)
     : undefined;
-  // Failure is keyed by source, so a changed source recovers from
-  // a previous failure instead of pinning the fallback.
+  // Failure belongs to the mounted source: a changed source
+  // clears a previous failure during render, so the new source
+  // mounts and retries instead of pinning the fallback. The
+  // image is keyed by source so a superseded load can never
+  // deliver its error to the new mount.
   const [failedSrc, setFailedSrc] = useState<string | undefined>(undefined);
+  if (failedSrc !== undefined && failedSrc !== resolved?.src) {
+    setFailedSrc(undefined);
+  }
   const initial = character.name.trim().charAt(0) || "?";
   if (!resolved || failedSrc === resolved.src) {
     return (
@@ -36,6 +42,7 @@ function CharacterAvatar({
   }
   return (
     <img
+      key={resolved.src}
       className="lf-avatar"
       src={resolved.src}
       width={resolved.width}

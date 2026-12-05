@@ -249,4 +249,29 @@ describe("parsePageView", () => {
       "keeper_avatar",
     );
   });
+
+  it("rejects asset metadata whose aspect ratio disagrees with its dimensions", () => {
+    // The catalog tolerance is 0.1% (relative): 1.6 against a
+    // 1500x1000 intrinsic ratio of 1.5 is far outside it.
+    const badMeta = structuredClone(shopFixture);
+    (badMeta.assets as Record<string, Record<string, unknown>>).shop_art.aspectRatio = 1.6;
+    expectInvalid(badMeta, "assets.shop_art.aspectRatio");
+    // Near tolerance parses: 1.501 against 1.5 is within 0.1%.
+    const nearMeta = structuredClone(shopFixture);
+    (nearMeta.assets as Record<string, Record<string, unknown>>).shop_art.aspectRatio = 1.501;
+    expect(parsePageView(nearMeta).assets?.shop_art.aspectRatio).toBe(1.501);
+  });
+
+  it("rejects a scene layout whose aspect ratio disagrees with the background", () => {
+    // The layout tolerance is 1% (relative): a layout ratio of 3
+    // against the background ratio of 1.5 would stretch the art
+    // while mapping normalized targets to a different rectangle.
+    const badLayout = structuredClone(shopFixture);
+    (badLayout.page.layout as Record<string, unknown>).aspectRatio = 3;
+    expectInvalid(badLayout, "layout.aspectRatio");
+    // Near tolerance parses: 1.51 against 1.5 is within 1%.
+    const nearLayout = structuredClone(shopFixture);
+    (nearLayout.page.layout as Record<string, unknown>).aspectRatio = 1.51;
+    expect(parsePageView(nearLayout).page.layout.aspectRatio).toBe(1.51);
+  });
 });

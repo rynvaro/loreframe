@@ -321,8 +321,40 @@ export interface ParsePageViewOptions {
  * This distinguishes a structurally invalid view (rejected here)
  * from valid metadata whose bytes fail to load (a runtime load
  * error in the layout, not a parse error).
+ *
+ * Aspect-ratio tolerances, mirroring the Go contracts exactly:
+ * internal/assets/catalog.go requires an asset's aspectRatio to
+ * match its own dimensions within 0.1% (relative), and
+ * internal/work/work.go AspectRatioTolerance (0.01) allows a scene
+ * layout aspectRatio to differ from the approved background's
+ * intrinsic ratio by at most 1% (relative). The renderer
+ * re-checks both so a distorted view fails closed here instead of
+ * stretching the art while mapping normalized targets to a
+ * different rectangle.
  */
+const CATALOG_ASPECT_RATIO_TOLERANCE = 0.001;
+const LAYOUT_ASPECT_RATIO_TOLERANCE = 0.01;
+
+function relativeRatioDiff(a: number, b: number): number {
+  return Math.abs(a - b) / b;
+}
+
 function validateReferences(view: PageView): void {
+  // Every approved asset's aspectRatio must match its own
+  // dimensions within the catalog tolerance; an inconsistent
+  // entry is structurally invalid metadata, not a load problem.
+  for (const [assetId, asset] of Object.entries(view.assets ?? {})) {
+    const intrinsic = asset.width / asset.height;
+    if (
+      relativeRatioDiff(asset.aspectRatio, intrinsic) >
+      CATALOG_ASPECT_RATIO_TOLERANCE
+    ) {
+      fail(
+        `$.assets.${assetId}.aspectRatio`,
+        `does not match dimensions ${asset.width}x${asset.height} within 0.1%`,
+      );
+    }
+  }
   const layout = view.page.layout;
   if (layout.kind === "chat") {
     if (view.character === undefined) {
@@ -340,6 +372,21 @@ function validateReferences(view: PageView): void {
     }
     if (background.kind !== "image") {
       fail(`$.assets.${backgroundId}.kind`, "scene background must be an image asset");
+    }
+    // The layout ratio must match the approved background's
+    // intrinsic ratio within the layout tolerance; a view that
+    // would stretch the art is rejected instead of rendered.
+    // parseLayout guarantees a finite positive aspectRatio for
+    // scene layouts.
+    const layoutRatio = layout.aspectRatio as number;
+    if (
+      relativeRatioDiff(layoutRatio, background.aspectRatio) >
+      LAYOUT_ASPECT_RATIO_TOLERANCE
+    ) {
+      fail(
+        "$.page.layout.aspectRatio",
+        `does not match the background asset ratio ${background.aspectRatio} within 1%`,
+      );
     }
   }
   view.page.elements.forEach((element, index) => {

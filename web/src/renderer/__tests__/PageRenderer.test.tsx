@@ -577,4 +577,195 @@ describe("PageRenderer", () => {
     const text = screen.getByText(/quiet corner/);
     expect(text.className).toContain("lf-text-element-canvas");
   });
+
+  it("does not activate positioned targets when navigating back to a still-loading source", () => {
+    const resolverB = createMapResolver({
+      shop_art: { src: "data:image/svg+xml,shop-b", width: 1500, height: 1000 },
+      parcel_art: { src: "data:image/svg+xml,parcel", width: 300, height: 250 },
+    });
+    const { rerender } = render(
+      <PageRenderer view={shopFixture} assetResolver={demoResolver} />,
+    );
+    fireBackgroundLoad();
+    expect(screen.getByRole("button", { name: "Leave parcel" })).toBeInTheDocument();
+    // Navigate to B: still loading, no positioned activation.
+    rerender(<PageRenderer view={shopFixture} assetResolver={resolverB} />);
+    expect(screen.queryByRole("button", { name: "Leave parcel" })).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(/Loading scene/);
+    // Navigate back to A without loading it: the previous
+    // generation's success must not activate the new mount.
+    rerender(<PageRenderer view={shopFixture} assetResolver={demoResolver} />);
+    expect(screen.queryByRole("button", { name: "Leave parcel" })).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(/Loading scene/);
+    fireBackgroundLoad();
+    expect(screen.getByRole("button", { name: "Leave parcel" })).toBeInTheDocument();
+  });
+
+  it("recovers when navigating back to a previously failed source", () => {
+    const resolverB = createMapResolver({
+      shop_art: { src: "data:image/svg+xml,shop-b", width: 1500, height: 1000 },
+      parcel_art: { src: "data:image/svg+xml,parcel", width: 300, height: 250 },
+    });
+    const { rerender } = render(
+      <PageRenderer view={shopFixture} assetResolver={demoResolver} />,
+    );
+    fireEvent.error(
+      document.querySelector(".lf-scene-background") as HTMLImageElement,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(/failed to load/);
+    rerender(<PageRenderer view={shopFixture} assetResolver={resolverB} />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireBackgroundLoad();
+    expect(screen.getByRole("button", { name: "Leave parcel" })).toBeInTheDocument();
+    // Back to A: the stale failure must not pin the error; A mounts
+    // and retries instead.
+    rerender(<PageRenderer view={shopFixture} assetResolver={demoResolver} />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(/Loading scene/);
+    fireBackgroundLoad();
+    expect(screen.getByRole("button", { name: "Leave parcel" })).toBeInTheDocument();
+  });
+
+  it("hides the small-target fallback when a loaded background later errors", () => {
+    mockWidth = 360;
+    const tinyView = {
+      schemaVersion: 1,
+      revisionId: "rev_9",
+      stateSequence: 0,
+      page: {
+        id: "tiny",
+        title: "Tiny targets",
+        layout: { kind: "scene", backgroundAssetId: "shop_art", aspectRatio: 1.5 },
+        elements: [
+          {
+            id: "tiny",
+            kind: "hotspot",
+            label: "Tiny spot",
+            rect: { x: 0.05, y: 0.05, width: 0.1, height: 0.1 },
+            visible: true,
+            enabled: true,
+          },
+        ],
+      },
+      assets: {
+        shop_art: {
+          catalogId: "bookshop_v1",
+          kind: "image",
+          width: 1500,
+          height: 1000,
+          aspectRatio: 1.5,
+        },
+      },
+    };
+    render(
+      <PageRenderer view={tinyView} assetResolver={demoResolver} />,
+    );
+    fireBackgroundLoad();
+    expect(screen.getByRole("button", { name: "Tiny spot" })).toBeInTheDocument();
+    fireEvent.error(
+      document.querySelector(".lf-scene-background") as HTMLImageElement,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(/failed to load/);
+    // The fallback is an activation path over the scene: it must
+    // not stay actionable over the error screen.
+    expect(screen.queryByRole("button", { name: "Tiny spot" })).toBeNull();
+  });
+
+  it("reloads when the same source gains new approved metadata", () => {
+    // Same bytes, new approved geometry: 800x600 with matching
+    // metadata and layout ratios, so the view itself is valid.
+    const smallView = structuredClone(shopFixture);
+    (smallView.assets as Record<string, Record<string, unknown>>).shop_art = {
+      catalogId: "bookshop_v1",
+      kind: "image",
+      width: 800,
+      height: 600,
+      aspectRatio: 800 / 600,
+    };
+    (smallView.page.layout as Record<string, unknown>).aspectRatio = 800 / 600;
+    const smallResolver = createMapResolver({
+      shop_art: { src: "data:image/svg+xml,shop", width: 800, height: 600 },
+      parcel_art: { src: "data:image/svg+xml,parcel", width: 300, height: 250 },
+    });
+    const { rerender } = render(
+      <PageRenderer view={shopFixture} assetResolver={demoResolver} />,
+    );
+    fireBackgroundLoad();
+    expect(screen.getByRole("button", { name: "Leave parcel" })).toBeInTheDocument();
+    // Same src, new metadata: the new generation must load and
+    // verify against the new geometry before activating anything.
+    rerender(<PageRenderer view={smallView} assetResolver={smallResolver} />);
+    expect(screen.queryByRole("button", { name: "Leave parcel" })).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(/Loading scene/);
+    fireBackgroundLoad();
+    expect(screen.getByRole("button", { name: "Leave parcel" })).toBeInTheDocument();
+  });
+
+  it("fails closed when the resolver dimensions disagree with approved metadata", () => {
+    const wrongDimsResolver = createMapResolver({
+      shop_art: { src: "data:image/svg+xml,shop", width: 800, height: 600 },
+      parcel_art: { src: "data:image/svg+xml,parcel", width: 300, height: 250 },
+    });
+    render(
+      <PageRenderer view={shopFixture} assetResolver={wrongDimsResolver} />,
+    );
+    // The approved metadata says 1500x1000; the resolver claims
+    // 800x600, so the bytes cannot be the approved art.
+    expect(screen.getByRole("alert")).toHaveTextContent(/failed to load/);
+    expect(screen.queryByRole("button", { name: "Leave parcel" })).toBeNull();
+  });
+
+  it("retries an element image when navigating back to a previously failed source", () => {
+    const parcelBResolver = createMapResolver({
+      shop_art: { src: "data:image/svg+xml,shop", width: 1500, height: 1000 },
+      parcel_art: { src: "data:image/svg+xml,parcel-b", width: 300, height: 250 },
+    });
+    const { rerender } = render(
+      <PageRenderer view={shopFixture} assetResolver={demoResolver} />,
+    );
+    fireBackgroundLoad();
+    fireEvent.error(
+      document.querySelector(".lf-image-element") as HTMLImageElement,
+    );
+    expect(screen.getByText("Image unavailable")).toBeInTheDocument();
+    rerender(<PageRenderer view={shopFixture} assetResolver={parcelBResolver} />);
+    expect(document.querySelector(".lf-image-element")).not.toBeNull();
+    // Back to the failed source: it mounts and retries instead of
+    // pinning the placeholder.
+    rerender(<PageRenderer view={shopFixture} assetResolver={demoResolver} />);
+    expect(document.querySelector(".lf-image-element")).not.toBeNull();
+    expect(screen.queryByText("Image unavailable")).toBeNull();
+  });
+
+  it("retries the avatar when navigating back to a previously failed source", () => {
+    const avatarView = structuredClone(chatFixture);
+    (avatarView.character as Record<string, unknown>).avatarAssetId = "keeper_avatar";
+    (avatarView as Record<string, unknown>).assets = {
+      keeper_avatar: {
+        catalogId: "keeper_v1",
+        kind: "image",
+        width: 200,
+        height: 200,
+        aspectRatio: 1,
+      },
+    };
+    const avatarAResolver = createMapResolver({
+      keeper_avatar: { src: "data:image/svg+xml,keeper-a", width: 200, height: 200 },
+    });
+    const avatarBResolver = createMapResolver({
+      keeper_avatar: { src: "data:image/svg+xml,keeper-b", width: 200, height: 200 },
+    });
+    const { rerender } = render(
+      <PageRenderer view={avatarView} assetResolver={avatarAResolver} />,
+    );
+    fireEvent.error(document.querySelector(".lf-avatar") as HTMLImageElement);
+    expect(document.querySelector(".lf-avatar-fallback")).toHaveTextContent("A");
+    rerender(<PageRenderer view={avatarView} assetResolver={avatarBResolver} />);
+    expect(document.querySelector(".lf-avatar")).not.toBeNull();
+    // Back to the failed source: it mounts and retries instead of
+    // pinning the fallback.
+    rerender(<PageRenderer view={avatarView} assetResolver={avatarAResolver} />);
+    expect(document.querySelector(".lf-avatar")).not.toBeNull();
+    expect(document.querySelector(".lf-avatar-fallback")).toBeNull();
+  });
 });
