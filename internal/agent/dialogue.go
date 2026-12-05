@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/rynvaro/axiom/domain"
@@ -62,9 +63,10 @@ func NewDialogueAdapter(rt *Runtime, reader player.RevisionReader) (*DialogueAda
 	return &DialogueAdapter{rt: rt, reader: reader}, nil
 }
 
-// Compile-time assertion that the adapter implements the player
-// dialogue port.
+// Compile-time assertions that the adapter implements the player
+// dialogue port and the T10 reconciliation port.
 var _ player.DialogueService = (*DialogueAdapter)(nil)
+var _ player.DialogueReconciler = (*DialogueAdapter)(nil)
 
 // reconcileTimeout returns the bounded drain after an interrupted
 // wait. Zero selects the default.
@@ -364,6 +366,141 @@ func outcomeUnavailableForeignError(ref domain.RunRef) *player.RuntimeError {
 // reconciliation, never force-abort the Run.
 func (a *DialogueAdapter) CloseSession(ctx context.Context, dialogueSessionID string) error {
 	return a.rt.DeleteIdleSession(ctx, dialogueSessionID)
+}
+
+// History returns the committed dialogue history of one dialogue
+// session, in publication order, as player dialogue messages. It
+// is read-only inspection for the T10 feed: it reads the stored
+// Axiom session snapshot and never starts a Run. Only user and
+// assistant messages are returned; failure notices are not
+// dialogue and are never exposed here. A user message carries the
+// enriched input the model saw, so the appended host context block
+// is stripped and only the raw player input is returned. A missing
+// dialogue session has committed nothing and returns an empty
+// history, not an error: the Axiom session is created lazily by
+// the first Run.
+func (a *DialogueAdapter) History(ctx context.Context, dialogueSessionID string) ([]player.DialogueHistoryMessage, error) {
+	session, err := a.rt.LoadSession(ctx, dialogueSessionID)
+	if err != nil {
+		if isNotFound(err) {
+			return []player.DialogueHistoryMessage{}, nil
+		}
+		return nil, err
+	}
+	out := make([]player.DialogueHistoryMessage, 0, len(session.History))
+	for i := range session.History {
+		msg := &session.History[i]
+		switch msg.Role {
+		case domain.MessageRoleUser:
+			out = append(out, player.DialogueHistoryMessage{MessageID: msg.ID, RunID: msg.RunID, Role: "user", Text: stripDialogueContextBlock(msg.Text)})
+		case domain.MessageRoleAssistant:
+			out = append(out, player.DialogueHistoryMessage{MessageID: msg.ID, RunID: msg.RunID, Role: "assistant", Text: msg.Text})
+		}
+	}
+	return out, nil
+}
+
+// stripDialogueContextBlock recovers the raw player input from a
+// stored enriched user message. The enricher appends "\n\n" +
+// contextBlockLabel + "\n" + the context block JSON to the raw
+// input; the block is removed only when the tail after the last
+// marker parses as a dialogue context block with a character and
+// a page, so a user input that merely mentions the label is
+// returned unchanged.
+func stripDialogueContextBlock(text string) string {
+	marker := "\n\n" + contextBlockLabel + "\n"
+	i := strings.LastIndex(text, marker)
+	if i < 0 {
+		return text
+	}
+	var block dialogueContextBlock
+	if err := json.Unmarshal([]byte(text[i+len(marker):]), &block); err != nil {
+		return text
+	}
+	if block.Character.ID == "" || block.State.Page == "" {
+		return text
+	}
+	return text[:i]
+}
+
+// ReconcileTurn resolves a fenced uncertain dialogue turn against
+// stored Axiom state, for the player Reconciler port. It never
+// starts a Run and never waits for one: it reads the stored Run
+// and Session snapshots and decides from them, reusing the same
+// shared terminal publication check and the same failure
+// classification as the adapter's own reconciliation, so the two
+// paths cannot disagree.
+//
+// When runID is empty the Run identity is unknown and the outcome
+// is conservatively foreign: the fence clears only when the
+// session has no active Run. When the session itself is gone,
+// nothing can commit: the outcome is terminal, and an own Run
+// reports a confirmed model failure because its reply is
+// unrecoverable with the session. A missing Run record with no
+// active reservation for it is terminal the same way: the Run
+// never started or its record is gone, and it cannot commit later.
+// Any stored evidence that disagrees with the terminal record, a
+// still-active Run, or a store error that is not a missing record
+// keeps the outcome unverifiable and the fence raised.
+func (a *DialogueAdapter) ReconcileTurn(ctx context.Context, sessionID, runID string, own bool) (*player.ReconciledTurn, error) {
+	session, err := a.rt.LoadSession(ctx, sessionID)
+	if err != nil {
+		if isNotFound(err) {
+			if own {
+				return &player.ReconciledTurn{Terminal: true, Err: &player.RuntimeError{Code: player.CodeModelFailed, Phase: work.PhaseOperation, Message: "dialogue turn failed"}}, nil
+			}
+			return &player.ReconciledTurn{Terminal: true}, nil
+		}
+		return nil, err
+	}
+	if runID == "" {
+		return &player.ReconciledTurn{Terminal: session.ActiveRunID == ""}, nil
+	}
+	ref := domain.RunRef{SessionID: sessionID, RunID: runID}
+	runSnap, err := a.rt.GetRun(ctx, ref)
+	if err != nil {
+		if isNotFound(err) {
+			// No Run record: terminal only when no
+			// reservation for this Run is active. A
+			// reservation for this Run with no record is
+			// inconsistent stored state, not a terminal
+			// outcome.
+			if session.ActiveRunID == runID {
+				return &player.ReconciledTurn{Terminal: false}, nil
+			}
+			if own {
+				return &player.ReconciledTurn{Terminal: true, Err: &player.RuntimeError{Code: player.CodeModelFailed, Phase: work.PhaseOperation, Message: "dialogue turn failed", RunID: runID}}, nil
+			}
+			return &player.ReconciledTurn{Terminal: true}, nil
+		}
+		return nil, err
+	}
+	if !own {
+		// Foreign: reconcile only to clear the fence. The
+		// Run's reply is never attached to the turn.
+		if err := checkTerminalPublication(ref, runSnap, session); err != nil {
+			return &player.ReconciledTurn{Terminal: false}, nil
+		}
+		return &player.ReconciledTurn{Terminal: runSnap.Status.IsTerminal()}, nil
+	}
+	reply, err := classifyStoredTurn(ref, runSnap, session, nil)
+	if err != nil {
+		if re, ok := err.(*player.RuntimeError); ok && re.Code == player.CodeOutcomeUnavailable {
+			return &player.ReconciledTurn{Terminal: false}, nil
+		}
+		if re, ok := err.(*player.RuntimeError); ok {
+			return &player.ReconciledTurn{Terminal: true, Err: re}, nil
+		}
+		return &player.ReconciledTurn{Terminal: false}, nil
+	}
+	return &player.ReconciledTurn{Terminal: true, Reply: reply}, nil
+}
+
+// isNotFound reports whether err is a missing Run or Session from
+// the Axiom store.
+func isNotFound(err error) bool {
+	var runErr *domain.RunError
+	return errors.As(err, &runErr) && runErr.Code == domain.ErrorNotFound
 }
 
 // dialogueContextBlock is the explicitly labeled JSON block the

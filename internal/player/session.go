@@ -377,7 +377,11 @@ type Session struct {
 	// be attached to it. False covers both the foreign and the
 	// unknown cases.
 	uncertainOwn bool
-	lastActivity time.Time
+	// uncertainRequestID is the request ID of the fenced
+	// uncertain turn, so T10 reconciliation resolves exactly that
+	// record. Empty when the session is not uncertain.
+	uncertainRequestID string
+	lastActivity       time.Time
 }
 
 // lifecycleState reports the session lifecycle flags. It may be

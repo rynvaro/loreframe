@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/rynvaro/axiom"
@@ -189,6 +190,55 @@ func (r *Runtime) StartCharacterRun(ctx context.Context, sessionID, input, instr
 		return nil, nil, err
 	}
 	return handle, wrapper, nil
+}
+
+// MeasureRetained measures the retained representation of one Run:
+// the stored Run snapshot plus the published history copy (the
+// session-history messages and failure notices from this Run). Both
+// are measured as their JSON encoding, matching the measurement in
+// TestCreatorRunRetainedRepresentation. A missing Run reports a
+// not_found error; a missing session means the history copy is gone
+// with it, so only the Run snapshot is measured. The measure is an
+// admission-accounting figure, not a store invariant: the Run
+// snapshot and the history copy are the two places a Run's content
+// is retained.
+func (r *Runtime) MeasureRetained(ctx context.Context, ref domain.RunRef) (int64, error) {
+	snap, err := r.store.LoadRun(ctx, ref)
+	if err != nil {
+		return 0, err
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return 0, err
+	}
+	total := int64(len(raw))
+	session, err := r.store.LoadSession(ctx, ref.SessionID)
+	if err != nil {
+		if isNotFound(err) {
+			return total, nil
+		}
+		return 0, err
+	}
+	for i := range session.History {
+		if session.History[i].RunID == ref.RunID {
+			raw, err := json.Marshal(session.History[i])
+			if err != nil {
+				return 0, err
+			}
+			total += int64(len(raw))
+		}
+	}
+	for i := range session.FailureNotices {
+		notice := &session.FailureNotices[i]
+		if notice.Failure != nil && notice.Failure.Ref.RunID == ref.RunID {
+			raw, err := json.Marshal(notice)
+			if err != nil {
+				return 0, err
+			}
+			total += int64(len(raw))
+		}
+	}
+	return total, nil
 }
 
 // GetRun returns the stored snapshot of a Run. It is a straight

@@ -328,15 +328,41 @@ func (t *traceTransport) serializedLimit() int {
 	return MaxSerializedRequestBytes
 }
 
-// redact returns a sanitized copy of body with every configured
-// secret removed from decoded JSON string values, and whether the
-// sanitized copy is safe to retain. It parses the captured body as
-// JSON, replaces each secret occurrence inside string values with
-// "[redacted]", and re-encodes with bounded output. When there are
-// no configured secrets it returns a plain copy. If parsing fails,
-// or the sanitized result exceeds the trace cap, it reports false
-// and the caller must retain no body. The provider bytes are never
-// redacted: only the inspection-only copy passes through here.
+// secretKeyNames are the JSON key names whose values are credentials
+// by construction, redacted at any depth whether or not the value
+// matches a configured secret. Matching is exact on the lowercased
+// key: a key that merely contains one of these words (for example
+// "tokenizer") is not a credential.
+var secretKeyNames = map[string]bool{
+	"api_key": true, "apikey": true, "api-key": true, "x-api-key": true,
+	"authorization": true, "auth": true,
+	"token": true, "access_token": true, "accesstoken": true,
+	"access-token": true, "refresh_token": true, "refreshtoken": true,
+	"secret": true, "client_secret": true, "clientsecret": true,
+	"password": true, "passwd": true, "pwd": true,
+	"private_key": true, "privatekey": true, "private-key": true,
+	"bearer": true, "session_key": true, "sessionkey": true,
+	"session_token": true, "sessiontoken": true,
+	"cookie": true, "credentials": true, "credential": true,
+}
+
+// isSecretKey reports whether a JSON object key names a credential.
+func isSecretKey(key string) bool {
+	return secretKeyNames[strings.ToLower(key)]
+}
+
+// redact returns a sanitized copy of body with every credential
+// removed from decoded JSON string values and secret-bearing keys,
+// and whether the sanitized copy is safe to retain. It parses the
+// captured body as JSON, redacts with redactJSONValue, and
+// re-encodes with bounded output — but only when redaction changed
+// something: an unredacted body is returned byte-identical to the
+// outgoing request. A body that is not a single JSON value cannot
+// be proven secret-free when secrets are configured, so it reports
+// false and the caller must retain no body; with no configured
+// secrets there is nothing to prove, so it passes through
+// unchanged. The provider bytes are never redacted: only the
+// inspection-only copy passes through here.
 //
 // Raw byte replacement cannot do this: Go's JSON encoder escapes
 // <, > and & inside strings, so a secret containing one of them
@@ -345,20 +371,27 @@ func (t *traceTransport) serializedLimit() int {
 // a key matches syntax. This stays a small known-JSON-payload path,
 // not a general sanitization service.
 func (t *traceTransport) redact(body []byte) ([]byte, bool) {
-	if len(t.secrets) == 0 {
-		return bytes.Clone(body), true
-	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	var value any
 	if err := dec.Decode(&value); err != nil {
+		if len(t.secrets) == 0 {
+			return bytes.Clone(body), true
+		}
 		return nil, false
 	}
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
+		if len(t.secrets) == 0 {
+			return bytes.Clone(body), true
+		}
 		return nil, false
 	}
-	out, err := json.Marshal(redactJSONValue(value, t.secrets))
+	redacted, changed := redactJSONValue(value, t.secrets)
+	if !changed {
+		return bytes.Clone(body), true
+	}
+	out, err := json.Marshal(redacted)
 	if err != nil {
 		return nil, false
 	}
@@ -368,32 +401,71 @@ func (t *traceTransport) redact(body []byte) ([]byte, bool) {
 	return out, true
 }
 
-// redactJSONValue replaces every configured secret inside the string
-// values of a decoded JSON value with "[redacted]". Object keys are
-// left alone: they are fixed SDK field names in this payload, never
-// credentials.
-func redactJSONValue(value any, secrets []string) any {
+// redactJSONValue returns a copy of a decoded JSON value with
+// credentials removed, and whether anything was redacted. It
+// redacts in three ways, all on the inspection-only copy: (1) the
+// value of any key naming a credential is replaced wholesale with
+// "[redacted]", at any depth, whether or not the value matches a
+// configured secret; (2) every configured secret is replaced
+// inside string values; (3) a string value that itself parses as a
+// JSON object or array — a nested serialized field, such as a tool
+// argument carried as a string — is redacted the same way and
+// re-encoded. Object keys are otherwise left alone. Numbers,
+// booleans and null pass through unchanged.
+func redactJSONValue(value any, secrets []string) (any, bool) {
 	switch v := value.(type) {
 	case string:
+		changed := false
 		for _, secret := range secrets {
 			if secret == "" {
 				continue
 			}
-			v = strings.ReplaceAll(v, secret, "[redacted]")
+			if strings.Contains(v, secret) {
+				v = strings.ReplaceAll(v, secret, "[redacted]")
+				changed = true
+			}
 		}
-		return v
+		// A nested serialized field: recurse into a string that
+		// parses as a JSON object or array, and re-encode the
+		// redacted result. Other JSON values (a string, number,
+		// boolean or null) are not serialized fields:
+		// re-encoding them would unwrap or reformat the value,
+		// so they are left alone.
+		var nested any
+		if err := json.Unmarshal([]byte(v), &nested); err == nil {
+			switch nested.(type) {
+			case map[string]any, []any:
+				if redacted, nestedChanged := redactJSONValue(nested, secrets); nestedChanged {
+					if raw, err := json.Marshal(redacted); err == nil {
+						return string(raw), true
+					}
+				}
+			}
+		}
+		return v, changed
 	case map[string]any:
+		changed := false
 		for key, val := range v {
-			v[key] = redactJSONValue(val, secrets)
+			if isSecretKey(key) {
+				v[key] = "[redacted]"
+				changed = true
+				continue
+			}
+			redacted, childChanged := redactJSONValue(val, secrets)
+			v[key] = redacted
+			changed = changed || childChanged
 		}
-		return v
+		return v, changed
 	case []any:
+		changed := false
 		for i, val := range v {
-			v[i] = redactJSONValue(val, secrets)
+			redacted, childChanged := redactJSONValue(val, secrets)
+			v[i] = redacted
+			changed = changed || childChanged
 		}
-		return v
+		return v, changed
 	default:
-		return value
+		return value, false
 	}
 }
 

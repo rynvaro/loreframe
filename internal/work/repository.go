@@ -200,6 +200,13 @@ type Repository interface {
 	ListWorks(ctx context.Context, limit int, cursor string) ([]Work, string, error)
 	// Revision reads one exact immutable snapshot.
 	Revision(ctx context.Context, workID, revisionID string) (*Revision, error)
+	// RevisionByID reads one exact immutable snapshot by its global
+	// revision ID, without scoping to a work. Revision IDs are
+	// globally unique, so the result is unambiguous. It exists for
+	// callers that hold only a revision ID (a creator message
+	// naming a base revision for a session that no longer exists)
+	// and need the owning work to verify a durable replay.
+	RevisionByID(ctx context.Context, revisionID string) (*Revision, error)
 	// ListRevisions lists a work's revisions in creation order.
 	ListRevisions(ctx context.Context, workID string, limit int, cursor string) ([]Revision, string, error)
 	// CommitRevision inserts a revision and compare-and-sets the work

@@ -83,6 +83,11 @@ func (s *Service) Activate(ctx context.Context, sessionID string, req ActivateRe
 		return nil, err
 	}
 	defer sess.gate.Unlock()
+	// An uncertain session fences new operations. Attempt to
+	// resolve the fenced outcome first (T10), like SendMessage.
+	if err := s.reconcileIfUncertain(sess); err != nil {
+		return nil, err
+	}
 	now := s.cfg.Clock()
 	payload := actionPayload(req)
 
@@ -213,6 +218,7 @@ func (s *Service) finalizeFailure(sess *Session, requestID string, re *RuntimeEr
 			sess.uncertain = true
 			sess.uncertainRunID = rec.dialogueRunID
 			sess.uncertainOwn = rec.uncertainOwn
+			sess.uncertainRequestID = requestID
 		}
 		sess.touch(s.cfg.Clock())
 		bounded := *rec.err

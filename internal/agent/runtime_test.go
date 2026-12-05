@@ -522,11 +522,6 @@ func TestDeleteIdleSession(t *testing.T) {
 	waitResult(t, startRun(t, rt, registry, "s-delete", "hello"))
 }
 
-func isNotFound(err error) bool {
-	var runErr *domain.RunError
-	return errors.As(err, &runErr) && runErr.Code == domain.ErrorNotFound
-}
-
 // TestFailureNoticesPreserved verifies AI-12 compatibility: under a
 // Retain agent a failed Run publishes a typed notice, and the next
 // Run's outgoing request carries the labeled annotation on the

@@ -140,6 +140,17 @@ const (
 	// reach its terminal snapshot before reconciliation decides
 	// from stored state.
 	DefaultCreatorReconcileTimeout = 60 * time.Second
+	// MaxCreatorAttemptsPerSession bounds the model turn attempts
+	// of one creator conversation (D7 §9: 32 attempts per logical
+	// conversation). An attempt is an admitted Run: durable
+	// replays and pre-Run rejections count nothing. Past the cap
+	// the manager rejects with capacity_exceeded before any model
+	// call.
+	MaxCreatorAttemptsPerSession = 32
+	// DefaultCreatorIdleTimeout bounds creator session idleness
+	// (D7 §9: 30 min idle). An idle session is reclaimed by the
+	// sweeper; its retained-byte reservations release with it.
+	DefaultCreatorIdleTimeout = 30 * time.Minute
 )
 
 // DefaultMaxDerivedRequestBytes is the ContextModel request bound

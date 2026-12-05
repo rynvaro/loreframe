@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/rynvaro/loreframe/internal/agent"
 	"github.com/rynvaro/loreframe/internal/assets"
 	"github.com/rynvaro/loreframe/internal/player"
 	"github.com/rynvaro/loreframe/internal/work"
@@ -50,7 +51,10 @@ var errResponseTooLarge = errors.New("httpapi: response exceeds the size limit")
 // Server is the HTTP transport. It holds the application services and
 // the approved catalog; handlers delegate to them and never run SQL
 // or call the model directly. The database handle is used only by the
-// health endpoint.
+// health endpoint. The session services (playerSvc, creators,
+// traces) are optional: when nil, the session routes fail fast with
+// 500 execution_failed. webDir names the built frontend directory;
+// empty means the UI is disabled while the API keeps working.
 type Server struct {
 	svc              *work.WorkService
 	catalog          *assets.Catalog
@@ -58,6 +62,11 @@ type Server struct {
 	allowedHosts     map[string]bool
 	maxResponseBytes int
 	mux              *http.ServeMux
+	playerSvc        *player.Service
+	creators         *agent.CreatorSessions
+	traces           *agent.TraceStore
+	debugTrace       bool
+	webDir           string
 }
 
 // NewServer builds a Server. svc and catalog must be non-nil; db may
@@ -67,22 +76,10 @@ type Server struct {
 // fails startup on an unsupported bind instead of yielding no list.
 // An empty list disables the Host check and is test-only (the Origin
 // check still applies). maxResponseBytes defaults to
-// MaxHTTPResponseBytes.
+// MaxHTTPResponseBytes. Session services and the UI directory are
+// not wired: use NewServerWithOptions for the composed service.
 func NewServer(svc *work.WorkService, catalog *assets.Catalog, db *sql.DB, allowedHosts []string) *Server {
-	hosts := make(map[string]bool, len(allowedHosts))
-	for _, h := range allowedHosts {
-		hosts[h] = true
-	}
-	s := &Server{
-		svc:              svc,
-		catalog:          catalog,
-		db:               db,
-		allowedHosts:     hosts,
-		maxResponseBytes: MaxHTTPResponseBytes,
-		mux:              http.NewServeMux(),
-	}
-	s.routes()
-	return s
+	return NewServerWithOptions(svc, catalog, db, allowedHosts, ServerOptions{})
 }
 
 // Handler returns the HTTP handler for the server. The Host allowlist
@@ -150,6 +147,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/capabilities", s.handleCapabilities)
 	s.mux.HandleFunc("/api/assets", s.handleAssets)
 	s.mux.HandleFunc("/api/assets/{id}", s.handleAsset)
+	s.registerSessionRoutes()
 	s.mux.HandleFunc("/", s.handleUnknown)
 }
 
@@ -159,9 +157,17 @@ func (s *Server) methodNotAllowed(w http.ResponseWriter, r *http.Request, allowe
 	s.writeError(w, newAPIError(http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method is not allowed for this route"))
 }
 
-// handleUnknown is the catch-all for paths no route matches.
+// handleUnknown is the catch-all for paths no route matches. API
+// paths are always typed 404s: a static file is never served for
+// one, so no API fallback leakage is possible. Any other path is a
+// built-UI file when the web directory is configured, and a typed
+// 404 when it is not (backend-only verification).
 func (s *Server) handleUnknown(w http.ResponseWriter, r *http.Request) {
-	s.writeError(w, newAPIError(http.StatusNotFound, CodeNotFound, "route does not exist"))
+	if strings.HasPrefix(r.URL.Path, "/api/") || s.webDir == "" {
+		s.writeError(w, newAPIError(http.StatusNotFound, CodeNotFound, "route does not exist"))
+		return
+	}
+	s.serveStatic(w, r)
 }
 
 // guardWrite enforces same-origin protection on browser writes

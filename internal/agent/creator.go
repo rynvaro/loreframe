@@ -161,6 +161,9 @@ func isCreatorError(err error, code string) bool {
 // A caller context that already ended returns its error
 // (context.Canceled or context.DeadlineExceeded) before any
 // admission: no Run is started and no store write happens.
+// An uncertain outcome discards its staging here: the caller that
+// needs to finalize it once must use SendMessageRetained, which
+// retains the pending outcome. See that method.
 //
 // Admission order is deliberate: durable replay first (an identical
 // retry replays the saved proposal even after the head advances),
@@ -169,15 +172,42 @@ func isCreatorError(err error, code string) bool {
 // naming a base that is not the current saved head is rejected with
 // stale_revision.
 func (s *CreatorService) SendMessage(ctx context.Context, req CreatorMessageRequest) (*CreatorOutcome, error) {
+	outcome, _, err := s.SendMessageRetained(ctx, req)
+	return outcome, err
+}
+
+// pendingCreatorOutcome is the minimum retained state to finalize
+// one uncertain creator Run once: the admitted request, the Run ref,
+// and the staging and model the Run populated. It is process-local
+// and never durable: a restart drops it with the session, and the
+// durable replay covers saved proposals only. The caller must retain
+// it (fenced by request identity) and finalize it exactly once via
+// ReconcilePending; it must never start a fresh Run for the same
+// request while the pending outcome is retained.
+type pendingCreatorOutcome struct {
+	req     CreatorMessageRequest
+	ref     domain.RunRef
+	staging *creatorStaging
+	model   *ContextModel
+}
+
+// SendMessageRetained runs one creator message like SendMessage,
+// but on an uncertain outcome it also returns the pending outcome:
+// the request, the admitted Run ref, and the retained staging and
+// model needed to finalize it once, when the Run is terminally
+// reconciled. The pending outcome is non-nil only when err is an
+// outcome_unavailable CreatorError. The caller must retain it
+// (fenced by request identity) and finalize it exactly once via
+// ReconcilePending; it must never start a fresh Run for the same
+// request while the pending outcome is retained. All other outcomes
+// return a nil pending: the Run is terminal and its outcome is
+// decided, or no Run was admitted.
+func (s *CreatorService) SendMessageRetained(ctx context.Context, req CreatorMessageRequest) (*CreatorOutcome, *pendingCreatorOutcome, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := validateCreatorMessageRequest(req); err != nil {
-		return nil, err
-	}
-	hash, err := work.CreatorProposalFingerprint(req.WorkID, req.BaseRevisionID, req.Input, req.Selection)
-	if err != nil {
-		return nil, creatorError("execution_failed", "creator request cannot be fingerprinted", domain.RunRef{}, "")
+		return nil, nil, err
 	}
 
 	// Durable replay check BEFORE admitting a Run, including when
@@ -187,20 +217,15 @@ func (s *CreatorService) SendMessage(ctx context.Context, req CreatorMessageRequ
 	// makes no model call. The check stays first even when the
 	// head has advanced: the fingerprint pins the original base,
 	// so the replay is exact, not a rebase.
-	if prop, err := s.repo.ProposalByRequest(ctx, req.SessionID, req.RequestID, hash); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if !isProposalNotFound(err) {
-			return nil, mapRepositoryError(err, domain.RunRef{}, "")
-		}
-	} else {
+	if prop, err := s.ReplayProposal(ctx, req); err != nil {
+		return nil, nil, err
+	} else if prop != nil {
 		return &CreatorOutcome{
 			Ref:       domain.RunRef{SessionID: prop.SourceSessionID, RunID: prop.SourceRunID},
 			RunStatus: domain.RunStatusCompleted,
 			Kind:      CreatorOutcomeProposalSaved,
 			Proposal:  prop,
-		}, nil
+		}, nil, nil
 	}
 
 	// The named base must be the current saved head (D7 §7). A
@@ -210,26 +235,26 @@ func (s *CreatorService) SendMessage(ctx context.Context, req CreatorMessageRequ
 	head, err := s.works.Work(ctx, req.WorkID)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		}
-		return nil, mapRepositoryError(err, domain.RunRef{}, "")
+		return nil, nil, mapRepositoryError(err, domain.RunRef{}, "")
 	}
 	if head.HeadRevisionID != req.BaseRevisionID {
-		return nil, creatorError("stale_revision", "base revision is not the current head", domain.RunRef{}, "")
+		return nil, nil, creatorError("stale_revision", "base revision is not the current head", domain.RunRef{}, "")
 	}
 	rev, err := s.works.Revision(ctx, req.WorkID, req.BaseRevisionID)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		}
-		return nil, mapRepositoryError(err, domain.RunRef{}, "")
+		return nil, nil, mapRepositoryError(err, domain.RunRef{}, "")
 	}
 
 	// The selection must name a real resource of the pinned base
 	// before a paid Run is admitted: shape was checked above,
 	// scope is checked here, against the exact base.
 	if err := validateSelectionScope(rev.Definition, s.catalog, req.Selection); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Admission-time context check: never start a managed Run on a
@@ -238,13 +263,13 @@ func (s *CreatorService) SendMessage(ctx context.Context, req CreatorMessageRequ
 	// not kill it; that only holds when admission itself was
 	// wanted.
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	staging := newCreatorStaging(rev.Definition, s.catalog)
 	registry, err := creatorRegistry(staging)
 	if err != nil {
-		return nil, creatorError("execution_failed", "creator tools cannot be registered", domain.RunRef{}, "")
+		return nil, nil, creatorError("execution_failed", "creator tools cannot be registered", domain.RunRef{}, "")
 	}
 	model := s.runtime.CreatorModel(creatorEnricher(req.Input, creatorContextBlock(req.WorkID, req.BaseRevisionID, req.Selection)))
 	// The Run starts on a managed context separate from the
@@ -258,7 +283,7 @@ func (s *CreatorService) SendMessage(ctx context.Context, req CreatorMessageRequ
 		Input:     req.Input,
 	})
 	if err != nil {
-		return nil, mapStartError(err)
+		return nil, nil, mapStartError(err)
 	}
 	ref := handle.Ref()
 
@@ -278,7 +303,48 @@ func (s *CreatorService) SendMessage(ctx context.Context, req CreatorMessageRequ
 	}
 	reconcileCtx, cancel := context.WithTimeout(context.Background(), DefaultCreatorReconcileTimeout)
 	defer cancel()
-	return s.reconcile(reconcileCtx, req, ref, staging, model)
+	outcome, err := s.reconcile(reconcileCtx, req, ref, staging, model)
+	if err != nil && isCreatorError(err, "outcome_unavailable") {
+		return nil, &pendingCreatorOutcome{req: req, ref: ref, staging: staging, model: model}, err
+	}
+	return outcome, nil, err
+}
+
+// ReconcilePending finalizes one retained pending outcome against
+// the stored Run snapshot. It runs the same single bounded
+// reconciliation path as SendMessage (verifyTerminalPublication,
+// then finalize) and returns the outcome or a CreatorError. An
+// outcome_unavailable error means the Run is still not terminally
+// reconcilable: the pending outcome stays retained and the caller
+// must not start a fresh Run for the request.
+func (s *CreatorService) ReconcilePending(ctx context.Context, pending *pendingCreatorOutcome) (*CreatorOutcome, error) {
+	if pending == nil {
+		return nil, creatorError("execution_failed", "no pending creator outcome", domain.RunRef{}, "")
+	}
+	return s.reconcile(ctx, pending.req, pending.ref, pending.staging, pending.model)
+}
+
+// ReplayProposal returns the durably saved proposal for an
+// identical creator request, or nil when none was saved. It makes
+// no model call and starts no Run: it is the restart-safe replay
+// for a missing session. A storage error is returned; a missing
+// proposal is not an error.
+func (s *CreatorService) ReplayProposal(ctx context.Context, req CreatorMessageRequest) (*work.Proposal, error) {
+	hash, err := work.CreatorProposalFingerprint(req.WorkID, req.BaseRevisionID, req.Input, req.Selection)
+	if err != nil {
+		return nil, creatorError("execution_failed", "creator request cannot be fingerprinted", domain.RunRef{}, "")
+	}
+	prop, err := s.repo.ProposalByRequest(ctx, req.SessionID, req.RequestID, hash)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if !isProposalNotFound(err) {
+			return nil, mapRepositoryError(err, domain.RunRef{}, "")
+		}
+		return nil, nil
+	}
+	return prop, nil
 }
 
 // reconcile is the single bounded reconciliation path from a

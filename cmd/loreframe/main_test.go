@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -67,11 +68,13 @@ func TestLoadConfigDefaults(t *testing.T) {
 
 func TestLoadConfigFromEnv(t *testing.T) {
 	env := map[string]string{
-		"LOREFRAME_ADDR":    "127.0.0.1:9000",
-		"LOREFRAME_DB_PATH": "/tmp/test.db",
-		"LLM_BASE_URL":      "http://localhost:8081/v1",
-		"LLM_MODEL":         "test-model",
-		"LLM_API_KEY":       "test-key",
+		"LOREFRAME_ADDR":        "127.0.0.1:9000",
+		"LOREFRAME_DB_PATH":     "/tmp/test.db",
+		"LOREFRAME_WEB_DIR":     "/tmp/web",
+		"LOREFRAME_DEBUG_TRACE": "true",
+		"LLM_BASE_URL":          "http://localhost:8081/v1",
+		"LLM_MODEL":             "test-model",
+		"LLM_API_KEY":           "test-key",
 	}
 	cfg := LoadConfig(func(key string) string { return env[key] })
 	if cfg.Addr != "127.0.0.1:9000" {
@@ -79,6 +82,12 @@ func TestLoadConfigFromEnv(t *testing.T) {
 	}
 	if cfg.DatabasePath != "/tmp/test.db" {
 		t.Errorf("DatabasePath = %q, want %q", cfg.DatabasePath, "/tmp/test.db")
+	}
+	if cfg.WebDir != "/tmp/web" {
+		t.Errorf("WebDir = %q, want %q", cfg.WebDir, "/tmp/web")
+	}
+	if !cfg.DebugTrace {
+		t.Error("DebugTrace = false, want true")
 	}
 	if cfg.LLMBaseURL != "http://localhost:8081/v1" {
 		t.Errorf("LLMBaseURL = %q, want %q", cfg.LLMBaseURL, "http://localhost:8081/v1")
@@ -547,6 +556,163 @@ func TestRunRealSocketHostEnforcement(t *testing.T) {
 	}
 	if code, _ := doReq(http.MethodGet, "/api/works", allowed, ""); code != http.StatusOK {
 		t.Errorf("allowed read: status = %d, want 200", code)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("run returned error: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("run did not return after cancel")
+	}
+}
+
+// TestRunServesSessionsOffline is the T10 composition smoke test:
+// run() boots offline (no LLM_MODEL) with a built UI directory and
+// serves the full session API on the loopback socket. Play sessions
+// work (create, read); dialogue messages and creator session
+// creation fail fast with execution_failed; the built UI is served
+// from the same service; shutdown is clean.
+func TestRunServesSessionsOffline(t *testing.T) {
+	dir := t.TempDir()
+	webDir := filepath.Join(dir, "web", "dist")
+	if err := os.MkdirAll(webDir, 0o755); err != nil {
+		t.Fatalf("mkdir web dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<html>UI</html>"), 0o644); err != nil {
+		t.Fatalf("write index: %v", err)
+	}
+	cfg := Config{
+		Addr:             "127.0.0.1:0",
+		DatabasePath:     filepath.Join(dir, "loreframe.db"),
+		AssetCatalogPath: filepath.Join("..", "..", "assets", "catalog.json"),
+		LLMBaseURL:       "https://api.openai.com/v1",
+		WebDir:           webDir,
+	}
+	logBuf := &lockedBuffer{}
+	logger := log.New(logBuf, "", log.LstdFlags)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, cfg, logger) }()
+
+	stopRun := func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+		}
+	}
+
+	var port int
+	deadline := time.Now().Add(10 * time.Second)
+	for port == 0 {
+		if time.Now().After(deadline) {
+			stopRun()
+			t.Fatalf("run did not log a bound address; log = %q", logBuf.String())
+		}
+		if s := logBuf.String(); s != "" {
+			if idx := strings.Index(s, "loreframe listening on 127.0.0.1:"); idx >= 0 {
+				rest := s[idx+len("loreframe listening on 127.0.0.1:"):]
+				if _, err := fmt.Sscanf(rest, "%d", &port); err != nil {
+					stopRun()
+					t.Fatalf("parse bound port from %q: %v", rest, err)
+				}
+			}
+		}
+		if port == 0 {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if !strings.Contains(logBuf.String(), "serving the built UI from") {
+		t.Errorf("startup log = %q, want the UI-serving line", logBuf.String())
+	}
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	doReq := func(method, path, body string) (int, []byte) {
+		var lastErr error
+		for end := time.Now().Add(5 * time.Second); ; {
+			var reader io.Reader
+			if body != "" {
+				reader = strings.NewReader(body)
+			}
+			req, err := http.NewRequestWithContext(ctx, method, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), reader)
+			if err != nil {
+				t.Fatalf("new request: %v", err)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				lastErr = err
+				if time.Now().After(end) {
+					t.Fatalf("request %s %s: %v", method, path, lastErr)
+				}
+				time.Sleep(50 * time.Millisecond)
+				continue
+			}
+			data, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil {
+				t.Fatalf("read response: %v", err)
+			}
+			return resp.StatusCode, data
+		}
+	}
+
+	// The built UI is served from the same service.
+	if code, data := doReq(http.MethodGet, "/", ""); code != http.StatusOK || string(data) != "<html>UI</html>" {
+		t.Fatalf("GET /: status = %d, body = %s", code, data)
+	}
+	// Create a work, then a play session for it.
+	workBody := `{"requestId":"run-1","title":"T","character":{"name":"Mira","persona":"P"},"opening":"Hi."}`
+	code, data := doReq(http.MethodPost, "/api/works", workBody)
+	if code != http.StatusCreated {
+		t.Fatalf("create work: status = %d, body = %s", code, data)
+	}
+	var created struct {
+		WorkID     string `json:"workId"`
+		RevisionID string `json:"revisionId"`
+	}
+	if err := json.Unmarshal(data, &created); err != nil {
+		t.Fatalf("decode created work: %v", err)
+	}
+	code, data = doReq(http.MethodPost, "/api/play-sessions",
+		`{"requestId":"run-1-play","workId":"`+created.WorkID+`","revisionId":"`+created.RevisionID+`"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create play session: status = %d, body = %s", code, data)
+	}
+	var started struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(data, &started); err != nil {
+		t.Fatalf("decode play session: %v", err)
+	}
+	code, data = doReq(http.MethodGet, "/api/play-sessions/"+started.SessionID, "")
+	if code != http.StatusOK {
+		t.Fatalf("read play session: status = %d, body = %s", code, data)
+	}
+	// A dialogue message fails fast offline.
+	code, data = doReq(http.MethodPost, "/api/play-sessions/"+started.SessionID+"/messages",
+		`{"requestId":"run-1-msg","expectedStateSequence":0,"input":"hello"}`)
+	if code != http.StatusInternalServerError {
+		t.Fatalf("offline message: status = %d, body = %s", code, data)
+	}
+	var envErr struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(data, &envErr); err != nil || envErr.Error.Code != "execution_failed" {
+		t.Fatalf("offline message envelope = %s, want execution_failed", data)
+	}
+	// Creator session creation fails fast offline.
+	code, data = doReq(http.MethodPost, "/api/works/"+created.WorkID+"/creator-sessions", "")
+	if code != http.StatusInternalServerError {
+		t.Fatalf("offline creator create: status = %d, body = %s", code, data)
+	}
+	if err := json.Unmarshal(data, &envErr); err != nil || envErr.Error.Code != "execution_failed" {
+		t.Fatalf("offline creator envelope = %s, want execution_failed", data)
 	}
 
 	cancel()

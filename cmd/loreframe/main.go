@@ -15,11 +15,15 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/rynvaro/loreframe/internal/admission"
+	"github.com/rynvaro/loreframe/internal/agent"
 	"github.com/rynvaro/loreframe/internal/assets"
 	"github.com/rynvaro/loreframe/internal/httpapi"
+	"github.com/rynvaro/loreframe/internal/player"
 	"github.com/rynvaro/loreframe/internal/storage"
 	"github.com/rynvaro/loreframe/internal/work"
 )
@@ -43,6 +47,15 @@ type Config struct {
 	// LLMAPIKey is the provider credential. Empty is valid for local
 	// builds and tests that do not call a live provider.
 	LLMAPIKey string
+	// WebDir is the built frontend directory served by the same
+	// loopback service (D7 section 10). Empty or absent disables
+	// the UI while the API keeps working; no generated artifacts
+	// are committed.
+	WebDir string
+	// DebugTrace enables the bounded provider-request trace capture
+	// (redacted at capture) and its exposure on the traces route.
+	// It is off by default.
+	DebugTrace bool
 }
 
 // LoadConfig reads configuration from the environment using getenv.
@@ -52,6 +65,7 @@ func LoadConfig(getenv func(string) string) Config {
 		DatabasePath:     "./data/loreframe.db",
 		AssetCatalogPath: "./assets/catalog.json",
 		LLMBaseURL:       "https://api.openai.com/v1",
+		WebDir:           "./web/dist",
 	}
 	if v := getenv("LOREFRAME_ADDR"); v != "" {
 		cfg.Addr = v
@@ -61,6 +75,12 @@ func LoadConfig(getenv func(string) string) Config {
 	}
 	if v := getenv("LOREFRAME_ASSET_CATALOG_PATH"); v != "" {
 		cfg.AssetCatalogPath = v
+	}
+	if v := getenv("LOREFRAME_WEB_DIR"); v != "" {
+		cfg.WebDir = v
+	}
+	if v := getenv("LOREFRAME_DEBUG_TRACE"); v == "1" || v == "true" {
+		cfg.DebugTrace = true
 	}
 	if v := getenv("LLM_BASE_URL"); v != "" {
 		cfg.LLMBaseURL = v
@@ -129,6 +149,62 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		return fmt.Errorf("create work service: %w", err)
 	}
 
+	// Compose the T10 session services over the shared admission
+	// gate (D7 section 9: 32 retained sessions, 4 concurrent Runs,
+	// 32 attempts per conversation, idle expiry, retained-byte
+	// accounting). The gate is keyed by the model session identity:
+	// the dialogue session ID for player conversations and the
+	// creator session ID for creator conversations, so the dialogue
+	// wrapper can settle reservations it only knows by dialogue ID.
+	gate := admission.NewGate(admission.Config{})
+	reader := workRevisionReader{svc: svc}
+	var creators *agent.CreatorSessions
+	var traces *agent.TraceStore
+	var gated *agent.GatedDialogue
+	if cfg.LLMModel != "" {
+		rt, err := agent.NewRuntime(agent.ProviderConfig{
+			BaseURL:    cfg.LLMBaseURL,
+			ModelRef:   cfg.LLMModel,
+			APIKey:     cfg.LLMAPIKey,
+			DebugTrace: cfg.DebugTrace,
+		})
+		if err != nil {
+			return fmt.Errorf("create agent runtime: %w", err)
+		}
+		creatorSvc, err := agent.NewCreatorService(rt, svc, store, catalog)
+		if err != nil {
+			return fmt.Errorf("create creator service: %w", err)
+		}
+		creators, err = agent.NewCreatorSessions(creatorSvc, rt, gate, nil, 0, nil)
+		if err != nil {
+			return fmt.Errorf("create creator sessions: %w", err)
+		}
+		adapter, err := agent.NewDialogueAdapter(rt, reader)
+		if err != nil {
+			return fmt.Errorf("create dialogue adapter: %w", err)
+		}
+		gated, err = agent.NewGatedDialogue(adapter, rt, gate)
+		if err != nil {
+			return fmt.Errorf("create gated dialogue: %w", err)
+		}
+		traces = rt.Traces()
+	} else {
+		// Offline mode: no live model is configured. Play sessions
+		// still work (actions and reads); dialogue and creator
+		// messages fail fast with execution_failed, and creator
+		// session creation fails fast the same way.
+		logger.Printf("no LLM model configured (LLM_MODEL is empty); running offline: play sessions work, dialogue and creator messages are unavailable")
+	}
+	playerCfg := player.Config{Admission: gate}
+	if gated != nil {
+		playerCfg.Dialogue = gated
+		playerCfg.Reconciler = gated
+	}
+	playerSvc, err := player.NewService(reader, playerCfg)
+	if err != nil {
+		return fmt.Errorf("create player service: %w", err)
+	}
+
 	listener, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
@@ -145,12 +221,81 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		_ = listener.Close()
 		return err
 	}
+	apiServer := httpapi.NewServerWithOptions(svc, catalog, store.DB(), hosts, httpapi.ServerOptions{
+		Player:     playerSvc,
+		Creators:   creators,
+		Traces:     traces,
+		DebugTrace: cfg.DebugTrace,
+		WebDir:     cfg.WebDir,
+	})
+	// The idle sweeper reclaims idle sessions from both services
+	// once a minute. It stops with the shutdown context and is
+	// joined before the database closes, so it never touches the
+	// store after Close.
+	var sweepWG sync.WaitGroup
+	sweepWG.Add(1)
+	go func() {
+		defer sweepWG.Done()
+		sweepIdle(ctx, logger, playerSvc, creators)
+	}()
 	server := &http.Server{
-		Handler:           httpapi.NewServer(svc, catalog, store.DB(), hosts).Handler(),
+		Handler:           apiServer.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+	if apiServer.WebEnabled() {
+		logger.Printf("serving the built UI from %s on %s", cfg.WebDir, listener.Addr())
+	} else {
+		logger.Printf("no built UI at %s; serving the API only on %s", cfg.WebDir, listener.Addr())
+	}
 	logger.Printf("loreframe listening on %s (database %s)", listener.Addr(), cfg.DatabasePath)
-	return serve(ctx, server, listener, 5*time.Second)
+	serveErr := serve(ctx, server, listener, 5*time.Second)
+	sweepWG.Wait()
+	return serveErr
+}
+
+// workRevisionReader adapts the work service to the player
+// RevisionReader port. This is the application wiring boundary
+// between the T04 repository and the T05 reader: only a
+// revision_not_found maps to the player's ErrRevisionNotFound; any
+// other read failure stays a plain error so the player reports
+// execution_failed instead of a false not-found.
+type workRevisionReader struct {
+	svc *work.WorkService
+}
+
+func (r workRevisionReader) ReadRevision(ctx context.Context, workID, revisionID string) (*player.Revision, error) {
+	rev, err := r.svc.Revision(ctx, workID, revisionID)
+	if err != nil {
+		var re *work.RepositoryError
+		if errors.As(err, &re) && re.Code == work.CodeRevisionNotFound {
+			return nil, fmt.Errorf("%w: %w", player.ErrRevisionNotFound, err)
+		}
+		return nil, err
+	}
+	return &player.Revision{WorkID: rev.WorkID, RevisionID: rev.ID, Definition: rev.Definition}, nil
+}
+
+// sweepIdle reclaims idle sessions from both services once a minute
+// until ctx ends. A failed expiry is logged and retried on the next
+// tick; the session stays fenced until cleanup succeeds.
+func sweepIdle(ctx context.Context, logger *log.Logger, playerSvc *player.Service, creators *agent.CreatorSessions) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if failed := playerSvc.ExpireIdle(ctx); len(failed) > 0 {
+				logger.Printf("idle expiry failed for play sessions: %v", failed)
+			}
+			if creators != nil {
+				if failed := creators.ExpireIdle(ctx); len(failed) > 0 {
+					logger.Printf("idle expiry failed for creator sessions: %v", failed)
+				}
+			}
+		}
+	}
 }
 
 func main() {

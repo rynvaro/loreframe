@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/rynvaro/loreframe/internal/agent"
 	"github.com/rynvaro/loreframe/internal/player"
 	"github.com/rynvaro/loreframe/internal/work"
 )
@@ -344,6 +345,56 @@ func fromPlayerError(re *player.RuntimeError) *apiError {
 	}
 }
 
+// isCreatorCode reports whether err is an agent.CreatorError with
+// the given code.
+func isCreatorCode(err error, code string) bool {
+	var ce *agent.CreatorError
+	return errors.As(err, &ce) && ce.Code == code
+}
+
+// fromCreatorError maps an agent.CreatorError to its D7 envelope.
+// The creator codes are the D7 creator codes: session_not_found is
+// 404; session_closed, session_busy, stale_revision and
+// idempotency_conflict are 409; capacity_exceeded is 429;
+// model_timeout is 504; model_failed is 502; outcome_unavailable,
+// storage_failed and execution_failed are 500; invalid_input is
+// 400. A Run identity, when known, is carried in the error context
+// as runRef/runStatus (D7 section 8). An unknown code fails closed
+// as execution_failed without echoing it.
+func fromCreatorError(ce *agent.CreatorError) *apiError {
+	msg := ce.Message
+	if msg == "" {
+		msg = "creator operation failed"
+	}
+	var status int
+	switch ce.Code {
+	case "session_not_found":
+		status = http.StatusNotFound
+	case "session_closed", "session_busy", "stale_revision", "idempotency_conflict":
+		status = http.StatusConflict
+	case "capacity_exceeded":
+		status = http.StatusTooManyRequests
+	case "model_timeout":
+		status = http.StatusGatewayTimeout
+	case "model_failed":
+		status = http.StatusBadGateway
+	case "outcome_unavailable", "storage_failed", "execution_failed":
+		status = http.StatusInternalServerError
+	case "invalid_input":
+		status = http.StatusBadRequest
+	default:
+		return &apiError{status: http.StatusInternalServerError, code: player.CodeExecutionFailed, message: "creator operation failed"}
+	}
+	e := &apiError{status: status, code: ce.Code, message: msg}
+	if ce.RunRef.RunID != "" {
+		e.withContext("runRef", map[string]any{"sessionId": ce.RunRef.SessionID, "runId": ce.RunRef.RunID})
+		if ce.RunStatus != "" {
+			e.withContext("runStatus", string(ce.RunStatus))
+		}
+	}
+	return e
+}
+
 // mapError maps any service error to its D7 envelope. Typed domain
 // errors keep their code and context; anything unrecognized fails
 // closed as execution_failed without echoing the raw error, so no
@@ -363,6 +414,10 @@ func mapError(err error) *apiError {
 	var pe *player.RuntimeError
 	if errors.As(err, &pe) {
 		return fromPlayerError(pe)
+	}
+	var ce *agent.CreatorError
+	if errors.As(err, &ce) {
+		return fromCreatorError(ce)
 	}
 	return &apiError{status: http.StatusInternalServerError, code: player.CodeExecutionFailed, message: "operation failed"}
 }

@@ -58,13 +58,51 @@ type DialogueReply struct {
 	RunID string `json:"runId,omitempty"`
 }
 
+// DialogueHistoryMessage is one committed dialogue message in
+// publication order: a user input or a published assistant reply.
+// It is the feed's view of committed dialogue; it carries no
+// uncommitted or uncertain state. Role is "user" or "assistant".
+type DialogueHistoryMessage struct {
+	MessageID string `json:"messageId"`
+	RunID     string `json:"runId,omitempty"`
+	Role      string `json:"role"`
+	Text      string `json:"text"`
+}
+
+// ReconciledTurn is the terminal outcome of reconciling one fenced
+// uncertain dialogue turn. Exactly one of Reply and Err is set for
+// an own-admitted Run that reached a terminal outcome; both are
+// nil when the Run is foreign or unknown and the turn stays
+// unanswered. Terminal is true only when the Run is verifiably
+// terminal and the outcome is final; a still-active Run, or any
+// outcome that cannot be verified, reports Terminal=false and the
+// fence stays raised.
+type ReconciledTurn struct {
+	Terminal bool
+	Reply    *DialogueReply
+	Err      *RuntimeError
+}
+
+// DialogueReconciler resolves a fenced uncertain dialogue outcome
+// against stored Axiom state. The implementation reads the stored
+// Run and its session history; it never starts a Run. sessionID is
+// the dialogue session identity (the player's dialogue ID); runID
+// is the uncertain Run's identity; own is true only when the Run
+// was admitted by this host's SendTurn.
+type DialogueReconciler interface {
+	ReconcileTurn(ctx context.Context, sessionID, runID string, own bool) (*ReconciledTurn, error)
+}
+
 // DialogueService is the narrow character dialogue port. T07 wires
 // the real Axiom integration behind it; tests use a fake. SendTurn
 // runs one admitted turn from an immutable snapshot and returns the
 // provider reply. CloseSession releases the dialogue session
 // identity after terminal outcomes are reconciled; it is the
 // cleanup hook the player service invokes on close and idle
-// expiration.
+// expiration. History returns the committed dialogue history of
+// one dialogue session, in publication order; it is read-only
+// inspection for the T10 feed and never exposes uncommitted or
+// uncertain state.
 //
 // Error classification is the service's contract: a confirmed
 // terminal failure is a *RuntimeError with a terminal code (for
@@ -92,6 +130,9 @@ type DialogueService interface {
 	// failure keeps admission fenced and the cleanup record
 	// retained for retry.
 	CloseSession(ctx context.Context, dialogueSessionID string) error
+	// History returns the committed dialogue history of one
+	// dialogue session, in publication order.
+	History(ctx context.Context, dialogueSessionID string) ([]DialogueHistoryMessage, error)
 }
 
 // DialogueResult is the outcome of one admitted dialogue turn: the
@@ -213,6 +254,13 @@ func (s *Service) SendMessage(ctx context.Context, sessionID string, req SendMes
 		return nil, err
 	}
 	defer sess.gate.Unlock()
+	// An uncertain session fences new operations. Attempt to
+	// resolve the fenced outcome first (T10): a reconciled outcome
+	// lets a same-ID retry replay the final result instead of the
+	// fence, and a cleared fence admits new operations.
+	if err := s.reconcileIfUncertain(sess); err != nil {
+		return nil, err
+	}
 	if s.cfg.Dialogue == nil {
 		return nil, errCandidate(CodeExecutionFailed, "dialogue service is not configured")
 	}
