@@ -344,6 +344,9 @@ export function Workbench() {
   // of the refresh acquiring a second operation; the token is held
   // until that authoritative read finishes. The state mirror only
   // drives disabled rendering.
+  // Selection reads issued before a head operation must not replace
+  // its owning proposal, even if they return after the token is released.
+  const proposalSeqRef = useRef(0);
   const mutationTokenRef = useRef<object | null>(null);
   const [mutationHeld, setMutationHeld] = useState(false);
   const busy = mutationHeld;
@@ -380,6 +383,7 @@ export function Workbench() {
   const acquireMutation = useCallback(
     (retryOf?: HeadOperation): object | null => {
       if (admissionRefusal(retryOf) !== null) return null;
+      proposalSeqRef.current += 1;
       const token = {};
       mutationTokenRef.current = token;
       setMutationHeld(true);
@@ -389,6 +393,7 @@ export function Workbench() {
   );
   const acquireReload = useCallback((): object | null => {
     if (admissionRefusal(undefined, true) !== null) return null;
+    proposalSeqRef.current += 1;
     const token = {};
     mutationTokenRef.current = token;
     setMutationHeld(true);
@@ -414,10 +419,6 @@ export function Workbench() {
   useEffect(() => {
     selectedProposalRef.current = selectedProposal;
   }, [selectedProposal]);
-  // Sequence for proposal detail loads: two openProposal requests
-  // in the same work can resolve backwards, so only the latest
-  // may write.
-  const proposalSeqRef = useRef(0);
   const isCurrent = useCallback(
     (gen: number, workId: string) =>
       workGenRef.current === gen && openWorkIdRef.current === workId,
@@ -1093,32 +1094,44 @@ export function Workbench() {
     }
   }, []);
 
+  const proposalSelectionBlocked = useCallback(
+    () =>
+      mutationTokenRef.current !== null ||
+      recoveryRef.current.kind === "unknown",
+    [],
+  );
+
   const openProposal = useCallback(
     async (proposalId: string, gen?: number, workId?: string) => {
       const g = gen ?? workGenRef.current;
       const wid = workId ?? openWorkIdRef.current;
-      if (!wid) return;
-      // A selection change is blocked while an operation is
-      // unresolved: the owning panel must stay mounted until the
-      // operation is retried or abandoned. (The Review buttons are
-      // disabled too; this is the backstop.)
-      if (recoveryRef.current.kind === "unknown") return;
-      // Two detail loads in the same work can resolve backwards:
-      // only the latest may write, so a stale detail never
-      // overwrites a newer selection.
+      if (!wid || !isCurrent(g, wid) || proposalSelectionBlocked()) return;
+      // Only the latest selection read may update the panel. Admission
+      // and Back also invalidate this sequence, so an earlier read cannot
+      // replace the operation's owner even after the operation completes.
       const seq = (proposalSeqRef.current += 1);
+      const canSelect = () =>
+        isCurrent(g, wid) &&
+        proposalSeqRef.current === seq &&
+        !proposalSelectionBlocked();
       try {
         const detail = await client.getProposal(proposalId);
-        if (!isCurrent(g, wid) || proposalSeqRef.current !== seq) return;
+        if (!canSelect()) return;
         setSelectedProposal(detail);
         setPreviewChoice({ kind: "proposal", proposalId });
       } catch (err) {
-        if (!isCurrent(g, wid) || proposalSeqRef.current !== seq) return;
+        if (!canSelect()) return;
         setError(describeApiError(err));
       }
     },
-    [client, isCurrent],
+    [client, isCurrent, proposalSelectionBlocked],
   );
+
+  const backToProposals = useCallback(() => {
+    if (proposalSelectionBlocked()) return;
+    proposalSeqRef.current += 1;
+    setSelectedProposal(null);
+  }, [proposalSelectionBlocked]);
 
   const handleProposalSaved = useCallback(
     async (gen: number, workId: string, proposalId: string) => {
@@ -1129,6 +1142,7 @@ export function Workbench() {
       // the new session.
       if (!isCurrent(gen, workId)) return;
       await loadProposals(workId, gen);
+      if (!isCurrent(gen, workId)) return;
       // A decision is active (a mutation in flight or an
       // unresolved operation): do not yank the author out of the
       // review panel with an automatic selection, including a
@@ -1445,7 +1459,7 @@ export function Workbench() {
                   type="button"
                   className="ed-button"
                   disabled={busy || recovery.kind === "unknown"}
-                  onClick={() => setSelectedProposal(null)}
+                  onClick={backToProposals}
                 >
                   Back to proposals
                 </button>
