@@ -7,7 +7,7 @@
   <p>Imagine worlds. Shape stories. Play possibilities.</p>
 </div>
 
-> **Status:** Foundation implemented (T01–T06, 6 of 14 tasks merged). The work model, change engine, SQLite repository, player runtime/PageView and Axiom foundation are available at the Go package level. Character/creator integration, HTTP APIs and the editor/player UI are still in development. Full real-provider and browser acceptance remains outstanding; see the [roadmap](docs/roadmap.md).
+> **Status:** Core implementation merged (T01–T09 and T11, 10 of 14 tasks). Work/revision services, player runtime, character dialogue/worldbook, creator proposals, work/preview HTTP APIs and shared renderer are implemented at their respective layers. The startup composition/session API and real editor/player controllers are still pending. Combined-main local regression was reported successful by the maintainer; real-provider and complete product acceptance remain outstanding. See the [roadmap](docs/roadmap.md).
 
 ## What is Loreframe?
 
@@ -48,12 +48,14 @@ Axiom handles generic model and tool execution. Loreframe owns storytelling-spec
 ## Implementation status
 
 - [x] T01–T06: project initialization, authored work/catalog, change engine, SQLite work services, player runtime/PageView, Axiom foundation.
-- [ ] T07–T09 and T11: character dialogue/worldbook, creator proposals, work/preview API and shared renderer (independently ready).
+- [x] T07–T09 and T11: character dialogue/worldbook ([#36](https://github.com/rynvaro/loreframe/pull/36)), creator proposals ([#37](https://github.com/rynvaro/loreframe/pull/37)), work/preview API ([#38](https://github.com/rynvaro/loreframe/pull/38)) and shared renderer ([#39](https://github.com/rynvaro/loreframe/pull/39)).
 - [ ] T10: creator and player session API.
 - [ ] T12–T13: editor and player UI, with shared System/Light/Dark appearance.
 - [ ] T14: end-to-end playable example and real-provider acceptance.
 
-Task completion means the scoped implementation PR is merged; it does not establish that later integration checks have passed.
+Task completion means the scoped implementation PR is merged; it does not establish that later integration checks have passed. The remaining execution order is T10 → T12 → T13 → T14. See the linked issues in the implementation plan for the calibrated integration requirements.
+
+On 2026-12-05 the maintainer reported that the combined-main local regression at the `ce067e5` baseline completed without errors: Go build/vet, repeated Go tests, full race tests, lint/web build, Vitest and Playwright. This is maintainer-reported evidence, not independently captured logs. Configured live-provider smoke, session HTTP integration and full product/browser acceptance remain outstanding.
 
 ## Design documents
 
@@ -126,7 +128,7 @@ Checks verified at this layer: R-03 (invalid kinds, fields, references and
 layout/placement combinations are rejected), R-09 and S-09 (missing, corrupt
 or traversing assets fail clearly; digests pin approved bytes), S-13 for work
 schema versions, and the backend half of R-11 (descriptors and validator
-agree by construction; the frontend half belongs to T11). Historical
+agree by construction; the frontend half is implemented by T11). Historical
 revision retention and DB schema versions are now implemented by T04.
 
 ## Implemented backend foundations
