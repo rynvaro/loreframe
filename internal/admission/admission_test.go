@@ -260,11 +260,11 @@ func TestGateHostRetainedCountsTowardQuota(t *testing.T) {
 	}
 }
 
-// A measurement failure stops further admissions on that session
-// only: the totals no longer reflect reality, so no new Run is
-// admitted until the session is released. Other sessions are
-// unaffected, and a fresh admission of the same id starts
-// unflagged.
+// A measurement failure stops aggregate new Run admission: the
+// global total is unknown while an unmeasured retained session
+// exists, so even healthy sessions admit nothing until every
+// flagged session is released. A fresh admission of the same id
+// starts unflagged.
 func TestGateMeasurementFailureStopsAdmissions(t *testing.T) {
 	g := NewGate(Config{})
 	for _, id := range []string{"s1", "s2"} {
@@ -276,8 +276,11 @@ func TestGateMeasurementFailureStopsAdmissions(t *testing.T) {
 	if err := g.ReserveRun("s1"); !errors.Is(err, ErrCapacity) {
 		t.Fatalf("ReserveRun on flagged session = %v, want capacity", err)
 	}
-	if err := g.ReserveRun("s2"); err != nil {
-		t.Fatalf("ReserveRun on unflagged session: %v", err)
+	if err := g.ReserveRun("s2"); !errors.Is(err, ErrCapacity) {
+		t.Fatalf("ReserveRun on a healthy session with a flagged session = %v, want capacity (aggregate stop)", err)
+	}
+	if _, ok := g.TryAcquireRun(); ok {
+		t.Fatal("TryAcquireRun with a flagged session = true, want false")
 	}
 	g.ReleaseSession("s1")
 	if err := g.AdmitSession("s1"); err != nil {
@@ -285,6 +288,9 @@ func TestGateMeasurementFailureStopsAdmissions(t *testing.T) {
 	}
 	if err := g.ReserveRun("s1"); err != nil {
 		t.Fatalf("ReserveRun after re-admission: %v", err)
+	}
+	if err := g.ReserveRun("s2"); err != nil {
+		t.Fatalf("ReserveRun on s2 after the flagged session is gone: %v", err)
 	}
 }
 
@@ -307,5 +313,49 @@ func TestGateOverageStopsAdmissions(t *testing.T) {
 	}
 	if err := g.ReserveRun("s1"); !errors.Is(err, ErrCapacity) {
 		t.Fatalf("ReserveRun after overage = %v, want capacity", err)
+	}
+}
+
+// A measurement failure stops aggregate new Run admission: the
+// global total is unknown while an unmeasured retained session
+// exists, so even healthy sessions admit nothing until every
+// flagged session is released.
+func TestGateMeasurementFailureStopsAggregateAdmission(t *testing.T) {
+	g := NewGate(Config{})
+	for _, id := range []string{"s1", "s2"} {
+		if err := g.AdmitSession(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.FlagMeasurementFailed("s1")
+	if release, ok := g.TryAcquireRun(); ok {
+		release()
+		t.Fatal("TryAcquireRun with a flagged session = true, want false")
+	}
+	if err := g.ReserveRun("s2"); !errors.Is(err, ErrCapacity) {
+		t.Fatalf("ReserveRun on a healthy session with a flagged session = %v, want capacity", err)
+	}
+	// Flagging the same session twice still counts once:
+	// releasing it clears the stop.
+	g.FlagMeasurementFailed("s1")
+	g.ReleaseSession("s1")
+	release, ok := g.TryAcquireRun()
+	if !ok {
+		t.Fatal("TryAcquireRun after releasing the flagged session = false, want true")
+	}
+	release()
+	// Two flagged sessions keep the stop until both are gone.
+	if err := g.AdmitSession("s1"); err != nil {
+		t.Fatal(err)
+	}
+	g.FlagMeasurementFailed("s1")
+	g.FlagMeasurementFailed("s2")
+	g.ReleaseSession("s1")
+	if _, ok := g.TryAcquireRun(); ok {
+		t.Fatal("TryAcquireRun with one flagged session left = true, want false")
+	}
+	g.ReleaseSession("s2")
+	if _, ok := g.TryAcquireRun(); !ok {
+		t.Fatal("TryAcquireRun after releasing all flagged sessions = false, want true")
 	}
 }

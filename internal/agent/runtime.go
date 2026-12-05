@@ -255,7 +255,11 @@ func (r *Runtime) MeasureRetained(ctx context.Context, ref domain.RunRef) (int64
 // staging, by contrast, is transient and bounded by the existing
 // candidate and tool-result caps (at most ~1.5 MiB measured in
 // practice), so it fits within the 4 MiB reservation headroom and
-// needs no separate level.
+// needs no separate level. The retained creator request outcome
+// record is likewise not in this level: it is part of its Run's
+// retained footprint, and the manager folds its measured bytes
+// into the Run's settle measurement (see CreatorSessions.settle),
+// so the reservation must cover the Run plus its record.
 func (r *Runtime) MeasureHostRetained(sessionID string) int64 {
 	if r.traces == nil {
 		return 0

@@ -2125,3 +2125,195 @@ func TestDialogueHistoryPreservesRawInput(t *testing.T) {
 	}
 	t.Fatal("History has no user message")
 }
+
+// A missing own Run with a different active reservation does not
+// declare the turn unrecoverable: the session is not verified idle,
+// so the fence and the own slot stay held until the active Run
+// resolves, just as the foreign missing path requires.
+func TestDialogueReconcileTurnMissingOwnRunWithActiveReservationStaysFenced(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	blockCtx, blockCancel := context.WithCancel(context.Background())
+	defer blockCancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- s.sendErrCtx(t, blockCtx, started.SessionID, "req-block", 0, "block please")
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for s.fx.count() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if s.fx.count() == 0 {
+		t.Fatal("provider request did not arrive")
+	}
+	adapter, err := NewDialogueAdapter(s.rt, s.reader)
+	if err != nil {
+		t.Fatalf("NewDialogueAdapter: %v", err)
+	}
+	rec, err := adapter.ReconcileTurn(context.Background(), started.DialogueSessionID, "bogus-run", true)
+	if err != nil {
+		t.Fatalf("ReconcileTurn: %v", err)
+	}
+	if rec.Terminal {
+		t.Fatal("ReconcileTurn(missing own Run, active reservation): Terminal = true, want false")
+	}
+	blockCancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("blocked turn did not complete after cancel")
+	}
+}
+
+// A diagnostic the invocation sets after the turn trace copy was
+// taken but before terminal publication must still reach a delayed
+// reconciliation: the adapter keeps bounded access to the actual
+// owned pending diagnostic (the live wrapper) until terminal,
+// and the trace copy is only the fallback. Here the trace copy is
+// missing — the Run failed without a build diagnostic at copy
+// time — and the live pending diagnostic selects the typed error.
+// After the terminal reconciliation the pending entry is released
+// and the trace copy is refreshed, so a later reconciliation still
+// classifies with the same typed error.
+func TestDialogueReconcileTurnLateDiagnosticUsesPending(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	if err := s.sendErr(t, started.SessionID, "req-1", 0, "fail please"); err == nil {
+		t.Fatal("SendMessage(fail please) = nil, want a failure")
+	}
+	turns := s.rt.Traces().ListTurns(started.DialogueSessionID)
+	if len(turns) != 1 {
+		t.Fatalf("turn traces = %d, want 1", len(turns))
+	}
+	runID := turns[0].RunID
+	// The trace copy is missing: the Run failed without a build
+	// diagnostic, so nothing was retained at copy time.
+	if got := s.rt.Traces().TurnDiagnostic(started.DialogueSessionID, runID); got != nil {
+		t.Fatalf("trace diagnostic = %+v, want nil (the stale/missing copy)", got)
+	}
+	adapter, err := NewDialogueAdapter(s.rt, s.reader)
+	if err != nil {
+		t.Fatalf("NewDialogueAdapter: %v", err)
+	}
+	// The invocation sets its diagnostic after the trace copy:
+	// the live wrapper carries it.
+	wrapper := &ContextModel{}
+	wrapper.setDiagnostic(BuildDiagnostic{Code: "context_too_large", Message: "dialogue context is too large"})
+	ref := domain.RunRef{SessionID: started.DialogueSessionID, RunID: runID}
+	adapter.retainPendingDiagnostic(ref, wrapper)
+	rec, err := adapter.ReconcileTurn(context.Background(), started.DialogueSessionID, runID, true)
+	if err != nil {
+		t.Fatalf("ReconcileTurn: %v", err)
+	}
+	if !rec.Terminal {
+		t.Fatal("ReconcileTurn: Terminal = false, want true")
+	}
+	if rec.Err == nil || player.ErrorCode(rec.Err) != player.CodeContextTooLarge {
+		t.Fatalf("ReconcileTurn err = %v, want context_too_large (the live pending diagnostic, not the missing trace copy)", rec.Err)
+	}
+	// Terminal: the pending entry is released and the trace copy
+	// is refreshed from the live diagnostic.
+	if got := adapter.pendingDiagnostic(ref); got != nil {
+		t.Fatalf("pending diagnostic after terminal = %+v, want nil (released)", got)
+	}
+	if got := s.rt.Traces().TurnDiagnostic(started.DialogueSessionID, runID); got == nil || got.Code != "context_too_large" {
+		t.Fatalf("trace diagnostic after terminal = %+v, want context_too_large (refreshed)", got)
+	}
+	// A later reconciliation reads the refreshed trace copy.
+	rec2, err := adapter.ReconcileTurn(context.Background(), started.DialogueSessionID, runID, true)
+	if err != nil {
+		t.Fatalf("ReconcileTurn again: %v", err)
+	}
+	if !rec2.Terminal || rec2.Err == nil || player.ErrorCode(rec2.Err) != player.CodeContextTooLarge {
+		t.Fatalf("ReconcileTurn again = %+v, want terminal context_too_large", rec2)
+	}
+}
+
+// An interrupted SendTurn retains the owned pending diagnostic
+// while the outcome is uncertain, and releases it once the Run's
+// outcome is terminal. The blocked Run's wrapper is retained even
+// though no diagnostic was set at copy time.
+func TestDialogueSendTurnRetainsPendingDiagnosticUntilTerminal(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	adapter, err := NewDialogueAdapter(s.rt, s.reader)
+	if err != nil {
+		t.Fatalf("NewDialogueAdapter: %v", err)
+	}
+	adapter.ReconcileTimeout = time.Millisecond
+	svc, err := player.NewService(s.reader, player.Config{
+		Dialogue: adapter,
+		Catalog:  s.catalog,
+		NewSessionID: func() (string, error) {
+			return fmt.Sprintf("play-late-diag-%d", time.Now().UnixNano()), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("player.NewService: %v", err)
+	}
+	started, err := svc.Start(context.Background(), player.StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "start-1"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	blockCtx, blockCancel := context.WithCancel(context.Background())
+	defer blockCancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.SendMessage(blockCtx, started.SessionID, player.SendMessageRequest{RequestID: "req-block", ExpectedStateSequence: 0, Input: "block please"})
+		done <- err
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for s.fx.count() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if s.fx.count() == 0 {
+		t.Fatal("provider request did not arrive")
+	}
+	// While the turn is blocked, the owned wrapper is retained
+	// as the pending diagnostic: the invocation may still set
+	// its diagnostic before terminal publication.
+	turns := s.rt.Traces().ListTurns(started.DialogueSessionID)
+	if len(turns) != 1 {
+		t.Fatalf("turn traces = %d, want 1", len(turns))
+	}
+	runID := turns[0].RunID
+	ref := domain.RunRef{SessionID: started.DialogueSessionID, RunID: runID}
+	retained := func() bool {
+		adapter.pendingMu.Lock()
+		defer adapter.pendingMu.Unlock()
+		_, ok := adapter.pendingDiagnostics[ref]
+		return ok
+	}
+	if !retained() {
+		t.Fatal("pending diagnostic was not retained while the turn is in flight")
+	}
+	// Cancel the wait: the turn completes (terminal cancellation
+	// once the blocked provider unblocks, or uncertain while the
+	// Run is still active). Either way the entry is released
+	// once a terminal decision is made; an uncertain turn keeps
+	// it until a delayed reconciliation decides it.
+	blockCancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("blocked SendMessage = nil, want an error")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("blocked turn did not complete after cancel")
+	}
+	if !retained() {
+		// The turn decided terminally and released the entry.
+		return
+	}
+	// The turn returned uncertain: the entry stays retained
+	// until a delayed reconciliation decides the Run terminal.
+	rec, err := adapter.ReconcileTurn(context.Background(), started.DialogueSessionID, runID, true)
+	if err != nil {
+		t.Fatalf("ReconcileTurn: %v", err)
+	}
+	if !rec.Terminal {
+		t.Fatal("ReconcileTurn: Terminal = false, want true")
+	}
+	if retained() {
+		t.Fatal("pending diagnostic was not released after the terminal reconciliation")
+	}
+}

@@ -80,6 +80,29 @@ const (
 	// room, and retention never accumulates without bound: the
 	// quota, not compaction, is what stops growth.
 	CreatorRunRetainedReservationBytes = 4 * 1024 * 1024
+	// MaxCreatorFinalTextEncodedBytes bounds the JSON-encoded size
+	// of one creator Run's final text (the answer, or the
+	// acknowledgement of a saved proposal) before publication. It
+	// is the wire-compatible bound, not the Run output bound: the
+	// final text travels inside a 2 MiB JSON envelope, and Go's
+	// JSON encoder expands "<", ">" and "&" to six-byte escapes,
+	// so a raw reply inside the 1 MiB Run output bound can encode
+	// past the cap and be unreturnable on every attempt, with no
+	// creator history route to retrieve it from. A 900 KiB reply
+	// of ordinary text encodes to ~900 KiB and fits; 400 KiB of
+	// "<" encodes to ~2.4 MiB and does not. The bound is the 2 MiB
+	// response cap minus a 4 KiB envelope allowance for the Run
+	// reference, outcome and proposal identity (the actual
+	// overhead is a few hundred bytes); anything over it is a
+	// typed capacity_exceeded at finalize time, never a
+	// storage_failed on retrieval. It is deliberately separate
+	// from the tool budgets: tool arguments and staged candidates
+	// have their own 1 MiB cumulative bounds for what the Run may
+	// produce while working; this bound is about the final text
+	// the host publishes. A saved proposal's acknowledgement over
+	// the bound is dropped, not failed: the durable proposal and
+	// its reference stay returnable.
+	MaxCreatorFinalTextEncodedBytes = 2*1024*1024 - 4*1024
 	// MaxSerializedRequestBytes bounds the actual serialized provider
 	// request body on the wire. It is enforced by the HTTP transport
 	// independent of DebugTrace, as a backstop against pathological

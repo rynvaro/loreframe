@@ -117,6 +117,12 @@ type Gate struct {
 	sessions       map[string]*sessionAccount
 	runSlots       int
 	globalRetained int64
+	// flaggedSessions counts the retained sessions whose
+	// measurement failed. While any is retained, the global
+	// total is unknown, so no new Run is admitted anywhere
+	// (see TryAcquireRun and ReserveRun): the stop clears only
+	// when every flagged session is released.
+	flaggedSessions int
 }
 
 // NewGate builds a Gate with the given Config (zero selects
@@ -146,12 +152,16 @@ func (g *Gate) AdmitSession(id string) error {
 // ReleaseSession releases the slot and all retained bytes of id.
 // It is idempotent: releasing an unknown id is a no-op. The
 // measurement-failed flag goes with the account, so a fresh
-// admission of the same id starts unflagged.
+// admission of the same id starts unflagged, and releasing a
+// flagged session counts it out of the aggregate stop.
 func (g *Gate) ReleaseSession(id string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if acct, ok := g.sessions[id]; ok {
 		g.globalRetained -= acct.retained + acct.hostRetained
+		if acct.measurementFailed {
+			g.flaggedSessions--
+		}
 		delete(g.sessions, id)
 	}
 }
@@ -169,10 +179,16 @@ func (g *Gate) SessionCount() int {
 // The returned release must be called exactly once when the Run
 // ends, whether it completed, failed or never started after
 // acquisition. Callers acquire the slot immediately before starting
-// a Run and release it after terminal reconciliation.
+// a Run and release it after terminal reconciliation. While any
+// retained session is flagged for a measurement failure, no new Run
+// is admitted anywhere: the global total is unknown, so the
+// aggregate stop holds until every flagged session is released.
 func (g *Gate) TryAcquireRun() (release func(), ok bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.flaggedSessions > 0 {
+		return nil, false
+	}
 	if g.runSlots >= g.cfg.MaxConcurrentRuns {
 		return nil, false
 	}
@@ -201,9 +217,22 @@ func (g *Gate) RunsInFlight() int {
 // been admitted with AdmitSession; an unknown session is a host
 // wiring error and also fails. The host-retained level (trace
 // capture and other bounded host components) counts toward both
-// bounds alongside the Run reservations, and a session flagged for
-// a measurement failure admits nothing further until it is
-// released: its totals no longer reflect reality. The caller must
+// bounds alongside the Run reservations, and while any retained
+// session is flagged for a measurement failure no Run is admitted
+// anywhere — the flagged session's own totals no longer reflect
+// reality, and the global total is unknown, so the aggregate stop
+// holds until every flagged session is released.
+//
+// The player's per-session record/event/definition retention is a
+// separate bounded allowance, NOT charged to this gate: one play
+// session retains at most 256 KiB of request records
+// (DefaultMaxSessionRecordBytes), 256 KiB of action events
+// (DefaultMaxSessionEventBytes), and one pinned work definition
+// (work.MaxWorkBytes, 256 KiB), 768 KiB in total, each enforced by
+// the player's own caps. The gate's Run reservation covers the
+// Run's retained representation (plus, for creator Runs, its host
+// outcome record); it does not cover the player's records, events
+// or definition, and those are not counted here. The caller must
 // settle the reservation with exactly one of SettleRun (the Run
 // reached a terminal outcome) or RefundRun (no Run started), unless
 // the session is released wholesale first.
@@ -214,7 +243,7 @@ func (g *Gate) ReserveRun(sessionID string) error {
 	if !ok {
 		return errors.New("admission: session is not admitted")
 	}
-	if acct.measurementFailed {
+	if g.flaggedSessions > 0 {
 		return ErrCapacity
 	}
 	if acct.retained+acct.hostRetained+g.cfg.ReservationBytes > g.cfg.MaxSessionRetainedBytes {
@@ -252,13 +281,16 @@ func (g *Gate) SetHostRetained(sessionID string, bytes int64) {
 
 // FlagMeasurementFailed marks one session as unmeasurable: the
 // owning service could not measure a terminal Run, so the totals
-// no longer reflect reality and further admissions stop until the
-// session is released. Unknown sessions are ignored.
+// no longer reflect reality and no new Run is admitted anywhere
+// until every flagged session is released (see the aggregate stop
+// in TryAcquireRun and ReserveRun). Unknown sessions are ignored,
+// and flagging the same session twice still counts once.
 func (g *Gate) FlagMeasurementFailed(sessionID string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if acct, ok := g.sessions[sessionID]; ok {
+	if acct, ok := g.sessions[sessionID]; ok && !acct.measurementFailed {
 		acct.measurementFailed = true
+		g.flaggedSessions++
 	}
 }
 

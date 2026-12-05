@@ -385,6 +385,21 @@ func (s *CreatorService) reconcile(ctx context.Context, req CreatorMessageReques
 	return s.finalize(ctx, req, snap, staging, model)
 }
 
+// encodedCreatorReplyBytes measures a creator final text as it
+// travels on the wire: the JSON encoding of the string value, with
+// the encoder's HTML escaping. Go expands "<", ">" and "&" to
+// six-byte escapes, so the raw length is not the wire length; the
+// encoded length is what the 2 MiB response cap sees. json.Marshal
+// never fails for a string, and the encoder used by the HTTP layer
+// applies the same escaping, so the two agree.
+func encodedCreatorReplyBytes(reply string) int {
+	encoded, err := json.Marshal(reply)
+	if err != nil {
+		return len(reply) + 2
+	}
+	return len(encoded)
+}
+
 // finalize turns a terminal Run snapshot into an outcome. It runs
 // only after verifyTerminalPublication: the snapshot's status,
 // reservation release and publication have already been checked
@@ -395,17 +410,32 @@ func (s *CreatorService) reconcile(ctx context.Context, req CreatorMessageReques
 func (s *CreatorService) finalize(ctx context.Context, req CreatorMessageRequest, snap domain.RunSnapshot, staging *creatorStaging, model *ContextModel) (*CreatorOutcome, error) {
 	switch snap.Status {
 	case domain.RunStatusCompleted:
+		reply := finalReply(snap)
 		_, result, found := lastProposeAttempt(snap.Transcript)
 		if !found {
-			return &CreatorOutcome{Ref: snap.Ref, RunStatus: snap.Status, Kind: CreatorOutcomeAnswer, Reply: finalReply(snap)}, nil
+			// A pure answer is published as the outcome: a final
+			// text that cannot fit the wire envelope (worst-case
+			// JSON escaping) is a typed capacity error, not a
+			// storage failure on every retrieval. The Run
+			// completed; the error is terminal and recorded, so
+			// a retry replays it instead of running again.
+			if encodedCreatorReplyBytes(reply) > MaxCreatorFinalTextEncodedBytes {
+				return nil, creatorError(player.CodeCapacityExceeded, "creator reply exceeds the returnable size limit", snap.Ref, snap.Status)
+			}
+			return &CreatorOutcome{Ref: snap.Ref, RunStatus: snap.Status, Kind: CreatorOutcomeAnswer, Reply: reply}, nil
 		}
 		if result == nil || result.Failure != nil {
-			return &CreatorOutcome{Ref: snap.Ref, RunStatus: snap.Status, Kind: CreatorOutcomeNoValidCandidate, Reply: finalReply(snap), Diagnostic: attemptDiagnostic(result)}, nil
+			// The reply is never published for a failed
+			// proposal attempt: the wire carries a 422 error
+			// envelope with the diagnostic only, and the
+			// retained record keeps the diagnostic, not the
+			// text — so no publication bound applies here.
+			return &CreatorOutcome{Ref: snap.Ref, RunStatus: snap.Status, Kind: CreatorOutcomeNoValidCandidate, Reply: reply, Diagnostic: attemptDiagnostic(result)}, nil
 		}
 		candidateID, ok := parseCandidateResult(result.Text)
 		staged := staging.staged()
 		if !ok || staged == nil || staged.id != candidateID {
-			return &CreatorOutcome{Ref: snap.Ref, RunStatus: snap.Status, Kind: CreatorOutcomeNoValidCandidate, Reply: finalReply(snap), Diagnostic: "the final proposal attempt did not match the staged candidate"}, nil
+			return &CreatorOutcome{Ref: snap.Ref, RunStatus: snap.Status, Kind: CreatorOutcomeNoValidCandidate, Reply: reply, Diagnostic: "the final proposal attempt did not match the staged candidate"}, nil
 		}
 		prop, err := s.works.SaveProposal(ctx, work.SaveProposalInput{
 			WorkID:           req.WorkID,
@@ -421,7 +451,14 @@ func (s *CreatorService) finalize(ctx context.Context, req CreatorMessageRequest
 		if err != nil {
 			return nil, mapRepositoryError(err, snap.Ref, snap.Status)
 		}
-		return &CreatorOutcome{Ref: snap.Ref, RunStatus: snap.Status, Kind: CreatorOutcomeProposalSaved, Reply: finalReply(snap), Proposal: prop}, nil
+		// The saved proposal is the durable artifact: an
+		// acknowledgement that cannot fit the wire envelope is
+		// omitted, and the proposal and its reference stay
+		// returnable.
+		if encodedCreatorReplyBytes(reply) > MaxCreatorFinalTextEncodedBytes {
+			reply = ""
+		}
+		return &CreatorOutcome{Ref: snap.Ref, RunStatus: snap.Status, Kind: CreatorOutcomeProposalSaved, Reply: reply, Proposal: prop}, nil
 	case domain.RunStatusFailed:
 		return nil, modelFailureError(snap, model)
 	case domain.RunStatusCancelled:

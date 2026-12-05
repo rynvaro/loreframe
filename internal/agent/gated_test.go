@@ -245,7 +245,19 @@ func TestGatedDialogueConcurrencyLimit(t *testing.T) {
 	if gate.RunsInFlight() != 0 {
 		t.Fatalf("RunsInFlight = %d, want 0", gate.RunsInFlight())
 	}
-	// The slot freed: a new turn is admitted.
+	// The first turn's Run is not in the store (the fake inner
+	// never creates one), so its settle fails measurement and
+	// flags dlg-1: the aggregate stop holds while any flagged
+	// session is retained, so a new turn on another session is
+	// still rejected even though the slot freed. Releasing the
+	// flagged session clears the stop.
+	if _, err := gated.SendTurn(context.Background(), gatedTurn("dlg-2")); err == nil {
+		t.Fatal("SendTurn with a flagged session retained = nil, want capacity_exceeded (aggregate stop)")
+	} else if re, ok := err.(*player.RuntimeError); !ok || re.Code != player.CodeCapacityExceeded {
+		t.Fatalf("SendTurn with a flagged session retained = %v, want capacity_exceeded", err)
+	}
+	gate.ReleaseSession("dlg-1")
+	// The slot freed and the stop cleared: a new turn is admitted.
 	if _, err := gated.SendTurn(context.Background(), gatedTurn("dlg-2")); err != nil {
 		t.Fatalf("SendTurn after release = %v, want nil", err)
 	}

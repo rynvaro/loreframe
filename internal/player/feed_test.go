@@ -148,7 +148,10 @@ func TestFeedPagination(t *testing.T) {
 // reply of "<" to ~5.4 MiB, past both the 1 MiB page budget and
 // the 2 MiB HTTP cap. The feed splits long messages into bounded
 // chunks, each of which fits the page budget; the client
-// reassembles consecutive chunks with the same RunID in order.
+// reassembles chunks by MessageID plus chunk index (the first
+// index omitted means 0), never by RunID alone — the user message
+// and the assistant reply of this Run share one RunID, so RunID
+// cannot tell their chunks apart.
 func TestFeedChunksOversizedReply(t *testing.T) {
 	svc, _, dlg, _ := testService(t, Config{})
 	res := mustStart(t, svc, "work_1", "rev_1")
@@ -201,17 +204,54 @@ func TestFeedChunksOversizedReply(t *testing.T) {
 	if seen[0].Kind != "opening" || seen[1].Text != "huge angle please" {
 		t.Fatalf("seen[0..1] = %+v, want the opening and the user message first", seen[:2])
 	}
+	// The user message and the assistant reply share one RunID,
+	// so RunID alone cannot tell their chunks apart: the chunks
+	// must carry the assistant message's own MessageID, distinct
+	// from the user message's.
+	userMessageID := seen[1].MessageID
+	if userMessageID == "" {
+		t.Fatal("user message has no MessageID")
+	}
 	var rebuilt strings.Builder
 	chunks := 0
+	var chunkMessageID string
 	for _, e := range seen[2:] {
-		if e.RunID != "run-huge" || e.Role != "assistant" {
+		if e.Role != "assistant" {
 			t.Fatalf("seen = %+v, want only chunks of the huge reply after the user message", seen)
+		}
+		if e.MessageID == "" || e.MessageID == userMessageID {
+			t.Fatalf("chunk MessageID = %q, want the assistant message's ID, not empty and not the user message's %q", e.MessageID, userMessageID)
+		}
+		if chunkMessageID == "" {
+			chunkMessageID = e.MessageID
+		} else if e.MessageID != chunkMessageID {
+			t.Fatalf("chunk MessageID = %q, want %q (one message's chunks share one MessageID)", e.MessageID, chunkMessageID)
 		}
 		if e.ChunkTotal <= 1 {
 			t.Fatalf("chunk entry = %+v, want ChunkTotal > 1", e)
 		}
 		if e.ChunkIndex != chunks {
 			t.Fatalf("chunk index = %d, want %d in order", e.ChunkIndex, chunks)
+		}
+		// The first chunk omits its index on the wire, which
+		// means 0; later chunks carry theirs.
+		raw, err := json.Marshal(e)
+		if err != nil {
+			t.Fatalf("marshal chunk: %v", err)
+		}
+		var wire map[string]any
+		if err := json.Unmarshal(raw, &wire); err != nil {
+			t.Fatalf("unmarshal chunk: %v", err)
+		}
+		_, hasIndex := wire["chunkIndex"]
+		if chunks == 0 && hasIndex {
+			t.Fatalf("first chunk wire = %s, want no chunkIndex (omitted means 0)", raw)
+		}
+		if chunks > 0 && !hasIndex {
+			t.Fatalf("chunk %d wire = %s, want chunkIndex present", chunks, raw)
+		}
+		if _, hasTotal := wire["chunkTotal"]; !hasTotal {
+			t.Fatalf("chunk %d wire = %s, want chunkTotal present", chunks, raw)
 		}
 		rebuilt.WriteString(e.Text)
 		chunks++

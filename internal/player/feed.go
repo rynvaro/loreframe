@@ -40,8 +40,11 @@ const (
 // the opening and action events have none. ChunkIndex/ChunkTotal
 // split a long message into bounded chunks that each fit the page
 // budget: a whole message has both zero; a chunked message carries
-// its index (0-based) and the chunk count, and the client
-// reassembles consecutive entries with the same RunID in order.
+// its index (0-based) and the chunk count. The client reassembles
+// chunks by MessageID plus chunk index — the first chunk omits
+// its index, which means 0 — never by RunID alone: one Run
+// identifies both the user message and the assistant reply of
+// its turn, so RunID cannot tell their chunks apart.
 type FeedEntry struct {
 	Kind       string       `json:"kind"`
 	Sequence   int64        `json:"sequence"`
@@ -227,8 +230,9 @@ func (s *Service) assembleFeed(ctx context.Context, sess *Session, limit, offset
 	// Split long messages into bounded chunks before paging, so
 	// the single-entry exception can never carry an entry past
 	// the page budget: a chunked message is still one committed
-	// message, reassembled by the client from consecutive chunks
-	// with the same RunID in order. The chunked list is
+	// message, reassembled by the client from its chunks by
+	// MessageID plus chunk index (the first index omitted means
+	// 0), never by RunID alone. The chunked list is
 	// deterministic, so offset paging stays stable.
 	chunked := make([]FeedEntry, 0, len(entries))
 	for _, e := range entries {
@@ -266,7 +270,10 @@ func (s *Service) assembleFeed(ctx context.Context, sess *Session, limit, offset
 // unchanged, with ChunkIndex/ChunkTotal zero: a whole message
 // carries no chunk fields. A chunked message keeps its RunID,
 // MessageID, sequence and role on every chunk, so the client
-// reassembles consecutive chunks with the same RunID in order.
+// reassembles its chunks by MessageID plus chunk index (the first
+// chunk's index is omitted, which means 0). RunID alone cannot
+// identify a message's chunks: one Run identifies both the user
+// message and the assistant reply of its turn.
 func chunkFeedEntry(e FeedEntry) []FeedEntry {
 	if len(e.Text) <= MaxFeedChunkBytes {
 		return []FeedEntry{e}

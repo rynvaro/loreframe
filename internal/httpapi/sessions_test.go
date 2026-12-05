@@ -69,10 +69,21 @@ func (f *fakeProviderServer) handle(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(sseText(strings.Repeat("x", 2<<20))))
 	case strings.Contains(string(raw), "big please"):
 		_, _ = w.Write([]byte(sseText(strings.Repeat("x", 300<<10))))
+	case strings.Contains(string(raw), "candidateId") && strings.Contains(string(raw), "escape-heavy"):
+		// An escape-heavy acknowledgement after a proposal: 400 KiB
+		// of "<" encodes to ~2.4 MiB of JSON, past the 2 MiB wire
+		// cap, although the raw text is inside the 1 MiB Run
+		// output bound.
+		_, _ = w.Write([]byte(sseText(strings.Repeat("<", 400<<10))))
 	case strings.Contains(string(raw), "candidateId"):
 		_, _ = w.Write([]byte(sseText("Proposed.")))
 	case strings.Contains(string(raw), "creator propose"):
 		_, _ = w.Write([]byte(sseToolCall("call_1", "propose_changes", `{"operations":[{"op":"set_title","title":"New Title"}]}`)))
+	case strings.Contains(string(raw), "escape-heavy"):
+		// An escape-heavy answer: 400 KiB of "<" is inside the
+		// 1 MiB Run output bound but encodes past the 2 MiB wire
+		// cap (Go escapes "<" as the six-byte "\u003c").
+		_, _ = w.Write([]byte(sseText(strings.Repeat("<", 400<<10))))
 	default:
 		_, _ = w.Write([]byte(sseText("Hello there.")))
 	}
@@ -1218,5 +1229,165 @@ func TestCreatorWorkIDDistinguishesLookupFailures(t *testing.T) {
 	}
 	if _, err := srv.creatorWorkID(ctx, "no-such-session", rev); !isCreatorCode(err, "storage_failed") {
 		t.Fatalf("creatorWorkID(closed store) = %v, want storage_failed", err)
+	}
+}
+
+// expectedStateSequence is a required optimistic-concurrency field
+// (D7 section 7): a play message or action without it must be
+// rejected before any model call, not admitted at the initial
+// state. An explicit zero is valid; a stale value is rejected.
+func TestPlayExpectedStateSequenceRequired(t *testing.T) {
+	ts := newSessionTestServer(t, sessionServerOptions{})
+	w, rev := ts.mustCreateRichWork(t, "ps-seq", "Sequence")
+	start := ts.mustCreatePlaySession(t, "ps-seq-create", w, rev)
+	msgURL := "/api/play-sessions/" + start.SessionID + "/messages"
+	actURL := "/api/play-sessions/" + start.SessionID + "/actions"
+
+	// Messages: a missing, null or wrong-typed sequence is
+	// rejected with no provider call.
+	before := ts.provider.count()
+	for _, body := range []string{
+		`{"requestId":"ps-seq-m1","input":"hello"}`,
+		`{"requestId":"ps-seq-m2","expectedStateSequence":null,"input":"hello"}`,
+		`{"requestId":"ps-seq-m3","expectedStateSequence":"0","input":"hello"}`,
+		`{"requestId":"ps-seq-m4","expectedStateSequence":0.5,"input":"hello"}`,
+	} {
+		status, data, _ := ts.do(t, http.MethodPost, msgURL, body, nil)
+		if status != http.StatusBadRequest {
+			t.Fatalf("message %s: status = %d, body = %s, want 400", body, status, data)
+		}
+	}
+	if got := ts.provider.count(); got != before {
+		t.Fatalf("provider calls = %d, want %d: rejected messages must not reach the model", got, before)
+	}
+
+	// Actions: the same three rejections, with no state change.
+	for _, body := range []string{
+		`{"requestId":"ps-seq-a1","pageId":"chat","elementId":"btn"}`,
+		`{"requestId":"ps-seq-a2","pageId":"chat","elementId":"btn","expectedStateSequence":null}`,
+		`{"requestId":"ps-seq-a3","pageId":"chat","elementId":"btn","expectedStateSequence":"0"}`,
+	} {
+		status, data, _ := ts.do(t, http.MethodPost, actURL, body, nil)
+		if status != http.StatusBadRequest {
+			t.Fatalf("action %s: status = %d, body = %s, want 400", body, status, data)
+		}
+	}
+
+	// An explicit zero is valid: the action commits and advances
+	// the sequence to 1.
+	status, data, _ := ts.do(t, http.MethodPost, actURL,
+		`{"requestId":"ps-seq-a4","pageId":"chat","elementId":"btn","expectedStateSequence":0}`, nil)
+	if status != http.StatusOK {
+		t.Fatalf("explicit zero action: status = %d, body = %s, want 200", status, data)
+	}
+
+	// A stale zero is now rejected for both routes, and the
+	// current sequence is admitted.
+	status, data, _ = ts.do(t, http.MethodPost, msgURL,
+		`{"requestId":"ps-seq-m5","expectedStateSequence":0,"input":"hello"}`, nil)
+	if status != http.StatusConflict {
+		t.Fatalf("stale message: status = %d, body = %s, want 409", status, data)
+	}
+	status, data, _ = ts.do(t, http.MethodPost, msgURL,
+		`{"requestId":"ps-seq-m6","expectedStateSequence":1,"input":"hello"}`, nil)
+	if status != http.StatusOK {
+		t.Fatalf("current message: status = %d, body = %s, want 200", status, data)
+	}
+	status, data, _ = ts.do(t, http.MethodPost, actURL,
+		`{"requestId":"ps-seq-a5","pageId":"chat","elementId":"btn","expectedStateSequence":0}`, nil)
+	if status != http.StatusConflict {
+		t.Fatalf("stale action: status = %d, body = %s, want 409", status, data)
+	}
+	status, data, _ = ts.do(t, http.MethodPost, actURL,
+		`{"requestId":"ps-seq-a6","pageId":"chat","elementId":"btn","expectedStateSequence":1}`, nil)
+	if status != http.StatusOK {
+		t.Fatalf("current action: status = %d, body = %s, want 200", status, data)
+	}
+}
+
+// A creator answer whose final text is inside the 1 MiB Run
+// output bound but encodes past the 2 MiB wire cap (400 KiB of
+// "<" becomes ~2.4 MiB of JSON) must fail with a typed capacity
+// error carrying the Run identity — not a storage_failed on every
+// attempt with no way to retrieve the completed Run — and an
+// exact retry must replay that error without a new model call.
+func TestCreatorEscapeHeavyReplyIsCapacityExceeded(t *testing.T) {
+	ts := newSessionTestServer(t, sessionServerOptions{})
+	w, rev := ts.mustCreateRichWork(t, "cs-esc", "Escape")
+	sess := ts.mustCreateCreatorSession(t, w, "cs-esc-1")
+	before := ts.provider.count()
+	status, data, _ := ts.do(t, http.MethodPost, "/api/creator-sessions/"+sess.SessionID+"/messages",
+		map[string]any{"requestId": "cs-esc-msg", "baseRevisionId": rev, "input": "escape-heavy"}, nil)
+	if status != http.StatusTooManyRequests {
+		t.Fatalf("message: status = %d, body = %s, want 429", status, data)
+	}
+	env := decodeError(t, data)
+	if env.Error.Code != player.CodeCapacityExceeded {
+		t.Fatalf("error code = %q, want capacity_exceeded", env.Error.Code)
+	}
+	ref, ok := env.Error.Context["runRef"].(map[string]any)
+	if !ok || ref["runId"] == "" || ref["sessionId"] == "" {
+		t.Fatalf("runRef = %v, want the completed Run reference", env.Error.Context["runRef"])
+	}
+	if got := ts.provider.count(); got != before+1 {
+		t.Fatalf("provider calls = %d, want %d: the Run ran exactly once", got, before+1)
+	}
+	// An exact retry replays the recorded capacity error: same
+	// code, same Run, no new model call.
+	status, data, _ = ts.do(t, http.MethodPost, "/api/creator-sessions/"+sess.SessionID+"/messages",
+		map[string]any{"requestId": "cs-esc-msg", "baseRevisionId": rev, "input": "escape-heavy"}, nil)
+	if status != http.StatusTooManyRequests {
+		t.Fatalf("retry: status = %d, body = %s, want 429", status, data)
+	}
+	retry := decodeError(t, data)
+	if retry.Error.Code != player.CodeCapacityExceeded {
+		t.Fatalf("retry code = %q, want capacity_exceeded", retry.Error.Code)
+	}
+	if got := ts.provider.count(); got != before+1 {
+		t.Fatalf("provider calls after retry = %d, want %d", got, before+1)
+	}
+}
+
+// A saved proposal whose acknowledgement text cannot fit the wire
+// cap stays returnable: the durable proposal and its reference are
+// the outcome, and the acknowledgement is omitted rather than
+// failing the first response.
+func TestCreatorEscapeHeavyProposalAckKeepsProposal(t *testing.T) {
+	ts := newSessionTestServer(t, sessionServerOptions{})
+	w, rev := ts.mustCreateRichWork(t, "cs-esc-prop", "Escape Proposal")
+	sess := ts.mustCreateCreatorSession(t, w, "cs-esc-prop-1")
+	status, data, _ := ts.do(t, http.MethodPost, "/api/creator-sessions/"+sess.SessionID+"/messages",
+		map[string]any{"requestId": "cs-esc-prop-msg", "baseRevisionId": rev, "input": "escape-heavy creator propose"}, nil)
+	if status != http.StatusOK {
+		t.Fatalf("message: status = %d, body = %s, want 200", status, data)
+	}
+	var out creatorMessageResponse
+	decodeJSON(t, data, &out)
+	if out.Outcome != string(agent.CreatorOutcomeProposalSaved) || out.ProposalID == "" {
+		t.Fatalf("outcome = %+v, want proposal_saved with an ID", out)
+	}
+	if out.Reply != "" {
+		t.Fatalf("reply = %d bytes, want the unreturnable acknowledgement omitted", len(out.Reply))
+	}
+	// The proposal itself is durable and readable.
+	status, data, _ = ts.do(t, http.MethodGet, "/api/proposals/"+out.ProposalID, nil, nil)
+	if status != http.StatusOK {
+		t.Fatalf("read proposal: status = %d, body = %s", status, data)
+	}
+	// An exact retry replays the saved proposal with no new model
+	// call.
+	before := ts.provider.count()
+	status, data, _ = ts.do(t, http.MethodPost, "/api/creator-sessions/"+sess.SessionID+"/messages",
+		map[string]any{"requestId": "cs-esc-prop-msg", "baseRevisionId": rev, "input": "escape-heavy creator propose"}, nil)
+	if status != http.StatusOK {
+		t.Fatalf("replay: status = %d, body = %s, want 200", status, data)
+	}
+	var replay creatorMessageResponse
+	decodeJSON(t, data, &replay)
+	if replay.ProposalID != out.ProposalID {
+		t.Fatalf("replay proposal = %q, want %q", replay.ProposalID, out.ProposalID)
+	}
+	if got := ts.provider.count(); got != before {
+		t.Fatalf("provider calls after replay = %d, want %d", got, before)
 	}
 }

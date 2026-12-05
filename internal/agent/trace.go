@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rynvaro/axiom/domain"
+	"github.com/rynvaro/loreframe/internal/work"
 )
 
 // ContextTrace is one captured provider attempt for local debug
@@ -439,8 +440,12 @@ func isSecretKey(key string) bool {
 // be proven secret-free when secrets are configured, so it reports
 // false and the caller must retain no body; with no configured
 // secrets there is nothing to prove, so it passes through
-// unchanged. The provider bytes are never redacted: only the
-// inspection-only copy passes through here.
+// unchanged. Duplicate JSON keys anywhere in the body are
+// ambiguous — decoding keeps only the last value, so a secret in
+// a discarded first value would survive redaction unchanged —
+// and are rejected before decode, again reporting false. The
+// provider bytes are never redacted: only the inspection-only
+// copy passes through here.
 //
 // Raw byte replacement cannot do this: Go's JSON encoder escapes
 // <, > and & inside strings, so a secret containing one of them
@@ -463,6 +468,13 @@ func (t *traceTransport) redact(body []byte) ([]byte, bool) {
 		if len(t.secrets) == 0 {
 			return bytes.Clone(body), true
 		}
+		return nil, false
+	}
+	// The body is one valid JSON value: a duplicate key anywhere
+	// in it is ambiguity, not a decodable document. The decoded
+	// map cannot prove the discarded first values secret-free,
+	// so the trace is unavailable.
+	if err := work.CheckDuplicateKeys(body); err != nil {
 		return nil, false
 	}
 	redacted, changed, err := redactJSONValue(value, t.secrets, 0)
@@ -523,10 +535,18 @@ func redactJSONValue(value any, secrets []string, depth int) (any, bool, error) 
 		// Other JSON values (a string, number, boolean or null)
 		// are not serialized fields: re-encoding them would
 		// unwrap or reformat the value, so they are left alone.
+		// A duplicate key in the nested field is ambiguous like
+		// one at the top level — the nested decode keeps only
+		// the last value, so an escaped secret in a discarded
+		// first value would survive — and fails closed before
+		// the nested decode.
 		var nested any
 		if err := json.Unmarshal([]byte(v), &nested); err == nil {
 			switch nested.(type) {
 			case map[string]any, []any:
+				if err := work.CheckDuplicateKeys([]byte(v)); err != nil {
+					return nil, false, errUnsafeRedaction
+				}
 				if depth >= maxSerializedRedactDepth {
 					return nil, false, errUnsafeRedaction
 				}

@@ -41,33 +41,144 @@ type CreatorSessionInfo struct {
 
 // retainedPending is one uncertain creator Run retained for a
 // single finalization: the pending outcome from the service, the
-// request it belongs to, and the concurrent-Run slot release that
-// finalization must run. At most one is retained per session.
+// request it belongs to, the fingerprint of the admitted payload
+// (computed once before admission, so a same-ID retry conflicts
+// on a changed payload before any reconciliation), and the
+// concurrent-Run slot release that finalization must run. At most
+// one is retained per session.
 type retainedPending struct {
-	pending   *pendingCreatorOutcome
-	requestID string
-	release   func()
+	pending     *pendingCreatorOutcome
+	requestID   string
+	fingerprint string
+	release     func()
+}
+
+// pendingFingerprint returns the fingerprint of the pending
+// request's admitted payload: the stored fingerprint when the
+// pending was created through SendMessage, or a fresh computation
+// from the pending request when it was not (a pending retained
+// before this field existed). A computation failure is an error,
+// never a silent fallback: the conflict check cannot run without
+// it.
+func (p *retainedPending) pendingFingerprint() (string, error) {
+	if p.fingerprint != "" {
+		return p.fingerprint, nil
+	}
+	return work.CreatorProposalFingerprint(p.pending.req.WorkID, p.pending.req.BaseRevisionID, p.pending.req.Input, p.pending.req.Selection)
 }
 
 // creatorRequestOutcome is one retained admitted creator outcome,
 // keyed by request ID in the session's request map: the canonical
-// fingerprint of the admitted payload, the terminal outcome (or
-// failure) it produced, and the admitted input the outcome belongs
-// to. Only admitted outcomes are retained: a Run was started for
-// them, so an identical retry replays the recorded outcome instead
-// of starting another paid Run, and a changed payload under the
-// same ID conflicts. Pre-Run rejections are never recorded: they
-// admitted nothing and stay retryable with the same ID. The map is
-// bounded by the attempt cap: one record per admitted attempt, at
-// most MaxCreatorAttemptsPerSession entries per session. The
-// outcome is the bounded application outcome (reply, proposal
-// reference, diagnostic) — never a copy of the Axiom transcript,
-// which the store owns.
+// fingerprint of the admitted payload, and the minimal terminal
+// outcome it produced. Only admitted outcomes are retained: a Run
+// was started for them, so an identical retry replays the recorded
+// outcome instead of starting another paid Run, and a changed
+// payload under the same ID conflicts. Pre-Run rejections are never
+// recorded: they admitted nothing and stay retryable with the same
+// ID. The map is bounded by the attempt cap: one record per admitted
+// attempt, at most MaxCreatorAttemptsPerSession entries per session.
+//
+// The record is minimal on purpose: the full Proposal (candidate,
+// operations, diff) is never retained — the durable proposal is the
+// authority and is read from the store on replay — and the model's
+// acknowledgement of a saved proposal is not retained either (the
+// replay returns the durable proposal, no reply). What is retained
+// is the fingerprint, the Run identity and status, the outcome
+// kind, the bounded answer (for an Answer outcome) or diagnostic
+// (for a no-valid-candidate outcome), the durable proposal identity,
+// and the terminal error when the Run failed. The admitted input is
+// not retained: the incoming input is used for the durable lookup
+// after the fingerprint match, which is the same payload.
 type creatorRequestOutcome struct {
 	fingerprint string
-	input       CreatorMessageInput
-	outcome     *CreatorOutcome
-	err         error
+	ref         domain.RunRef
+	runStatus   domain.RunStatus
+	kind        CreatorOutcomeKind
+	reply       string // Answer reply only; bounded by the publication bound.
+	diagnostic  string // NoValidCandidate diagnostic.
+	proposalID  string // Durable proposal identity; the proposal itself lives in the store.
+	err         error  // Terminal *CreatorError, or nil.
+}
+
+// retainedCreatorOutcome is the canonical JSON form of one retained
+// creator request outcome, used only to measure the record: the
+// same fields the manager retains, nothing else.
+type retainedCreatorOutcome struct {
+	Fingerprint string `json:"fingerprint"`
+	SessionID   string `json:"sessionId"`
+	RunID       string `json:"runId"`
+	RunStatus   string `json:"runStatus"`
+	Kind        string `json:"kind"`
+	Reply       string `json:"reply,omitempty"`
+	Diagnostic  string `json:"diagnostic,omitempty"`
+	ProposalID  string `json:"proposalId,omitempty"`
+	ErrCode     string `json:"errorCode,omitempty"`
+	ErrMessage  string `json:"errorMessage,omitempty"`
+}
+
+// recordBytes measures one retained creator outcome as canonical
+// JSON of everything it retains. It is the host byte count the
+// admission gate folds into the Run's settle measurement: the
+// record is part of that Run's retained footprint, covered by the
+// Run's reservation (see the settle comment). A failed marshal
+// never counts zero: the summed field lengths are used instead.
+func (r *creatorRequestOutcome) recordBytes() int64 {
+	if r == nil {
+		return 0
+	}
+	rec := retainedCreatorOutcome{
+		Fingerprint: r.fingerprint,
+		SessionID:   r.ref.SessionID,
+		RunID:       r.ref.RunID,
+		RunStatus:   string(r.runStatus),
+		Kind:        string(r.kind),
+		Reply:       r.reply,
+		Diagnostic:  r.diagnostic,
+		ProposalID:  r.proposalID,
+	}
+	if cerr, ok := r.err.(*CreatorError); ok {
+		rec.ErrCode = cerr.Code
+		rec.ErrMessage = cerr.Message
+	} else if r.err != nil {
+		rec.ErrMessage = r.err.Error()
+	}
+	if data, err := json.Marshal(rec); err == nil {
+		return int64(len(data))
+	}
+	n := len(rec.Fingerprint) + len(rec.SessionID) + len(rec.RunID) + len(rec.RunStatus) +
+		len(rec.Kind) + len(rec.Reply) + len(rec.Diagnostic) + len(rec.ProposalID) +
+		len(rec.ErrCode) + len(rec.ErrMessage) + 64
+	return int64(n)
+}
+
+// newCreatorRequestOutcome builds the minimal retained record for
+// one admitted terminal outcome (or failure) from the fingerprint
+// computed before admission. The caller must have computed the
+// fingerprint already; this function never computes one, so a
+// record is never silently lost to a fingerprint failure.
+func newCreatorRequestOutcome(fingerprint string, outcome *CreatorOutcome, err error) *creatorRequestOutcome {
+	rec := &creatorRequestOutcome{fingerprint: fingerprint, err: err}
+	if outcome != nil {
+		rec.ref = outcome.Ref
+		rec.runStatus = outcome.RunStatus
+		rec.kind = outcome.Kind
+		rec.diagnostic = outcome.Diagnostic
+		if outcome.Kind == CreatorOutcomeProposalSaved {
+			// The durable proposal is the artifact: retain
+			// only its identity. The acknowledgement is not
+			// retained — the replay returns the durable
+			// proposal, no reply.
+			if outcome.Proposal != nil {
+				rec.proposalID = outcome.Proposal.ID
+			}
+		} else {
+			rec.reply = outcome.Reply
+		}
+	} else if cerr, ok := err.(*CreatorError); ok {
+		rec.ref = cerr.RunRef
+		rec.runStatus = cerr.RunStatus
+	}
+	return rec
 }
 
 // creatorSession is one creator conversation: its work binding, its
@@ -351,6 +462,12 @@ func (m *CreatorSessions) Get(sessionID string) (*CreatorSessionInfo, error) {
 		return nil, creatorError("session_busy", "creator session has an operation in flight", domain.RunRef{}, "")
 	}
 	defer sess.gate.Unlock()
+	if sess.closed {
+		// A close that won the race after the map lookup must
+		// report session_not_found, not the state of a closed
+		// session.
+		return nil, creatorError("session_not_found", "creator session does not exist", domain.RunRef{}, "")
+	}
 	if sess.cleanupFailed {
 		return nil, creatorError("session_closed", "creator session is closed for cleanup", domain.RunRef{}, "")
 	}
@@ -420,6 +537,20 @@ func (m *CreatorSessions) SendMessage(ctx context.Context, sessionID string, in 
 	}
 	defer sess.gate.Unlock()
 	if sess.closed {
+		// A SendMessage that captured the session just before a
+		// successful close still attempts the durable replay: a
+		// saved proposal replays even though the session is
+		// gone. Anything else is a missing session.
+		if prop, err := m.creator.ReplayProposal(ctx, req); err != nil {
+			return nil, err
+		} else if prop != nil {
+			return &CreatorOutcome{
+				Ref:       domain.RunRef{SessionID: prop.SourceSessionID, RunID: prop.SourceRunID},
+				RunStatus: domain.RunStatusCompleted,
+				Kind:      CreatorOutcomeProposalSaved,
+				Proposal:  prop,
+			}, nil
+		}
 		return nil, creatorError("session_not_found", "creator session does not exist", domain.RunRef{}, "")
 	}
 	if sess.cleanupFailed {
@@ -428,12 +559,35 @@ func (m *CreatorSessions) SendMessage(ctx context.Context, sessionID string, in 
 	if sess.workID != in.WorkID {
 		return nil, creatorError("invalid_input", "creator session belongs to another work", domain.RunRef{}, "")
 	}
+	// The fingerprint of the admitted payload is computed once,
+	// before any admission, and reused for the replay, the
+	// pending conflict check and the record. A fingerprint
+	// failure is reported, never a silently lost record: no Run
+	// is admitted on this path, so nothing is recorded.
+	fingerprint, ferr := work.CreatorProposalFingerprint(in.WorkID, in.BaseRevisionID, in.Input, in.Selection)
+	if ferr != nil {
+		return nil, creatorError("execution_failed", "creator request cannot be fingerprinted", domain.RunRef{}, "")
+	}
 	// A recorded outcome for this request ID replays (or
 	// conflicts on a changed payload) before the pending fence:
 	// an unrelated already-recorded outcome is not blocked by
 	// another request's unresolved Run.
-	if out, err, ok := m.replayRequestOutcome(ctx, sess, in); ok {
+	if out, err, ok := m.replayRequestOutcome(ctx, sess, in, fingerprint); ok {
 		return out, err
+	}
+	// A pending same-ID request with a changed payload conflicts
+	// even while the Run is unresolved, before any
+	// reconciliation: the conflict is about the admitted request
+	// identity, not the Run's eventual outcome. The pending Run
+	// is untouched by the conflict.
+	if sess.pending != nil && sess.pending.requestID == in.RequestID {
+		pendingFP, err := sess.pending.pendingFingerprint()
+		if err != nil {
+			return nil, creatorError("execution_failed", "creator request cannot be fingerprinted", domain.RunRef{}, "")
+		}
+		if pendingFP != fingerprint {
+			return nil, creatorError("idempotency_conflict", "request ID was used with a different creator message", domain.RunRef{}, "")
+		}
 	}
 	// A retained pending outcome is reconciled next. A
 	// same-request retry returns its recorded outcome; any other
@@ -449,7 +603,7 @@ func (m *CreatorSessions) SendMessage(ctx context.Context, sessionID string, in 
 			// identity; replay it (or conflict on a changed
 			// payload). The fallback returns the reconciled
 			// outcome itself if recording was impossible.
-			if out2, err2, ok := m.replayRequestOutcome(ctx, sess, in); ok {
+			if out2, err2, ok := m.replayRequestOutcome(ctx, sess, in, fingerprint); ok {
 				return out2, err2
 			}
 			return out, err
@@ -491,9 +645,12 @@ func (m *CreatorSessions) SendMessage(ctx context.Context, sessionID string, in 
 		// Uncertain: the Run was admitted and may still commit.
 		// Retain the pending outcome with its slot and
 		// reservation until a terminal reconciliation. The
-		// attempt counts: the Run was admitted.
+		// attempt counts: the Run was admitted. The admitted
+		// payload's fingerprint is retained with the pending,
+		// so a same-ID retry conflicts on a changed payload
+		// before any reconciliation.
 		sess.attempts++
-		sess.pending = &retainedPending{pending: pending, requestID: in.RequestID, release: release}
+		sess.pending = &retainedPending{pending: pending, requestID: in.RequestID, fingerprint: fingerprint, release: release}
 		sess.touch(m.clock())
 		return nil, err
 	}
@@ -514,11 +671,16 @@ func (m *CreatorSessions) SendMessage(ctx context.Context, sessionID string, in 
 	}
 	if admitted {
 		sess.attempts++
-		m.settle(sessionID, runIDOf(outcome, err))
 		// The admitted outcome is retained by request identity:
 		// an identical retry replays it, a changed payload
-		// conflicts. A pre-Run rejection is not recorded.
-		m.recordRequestOutcome(sess, in, outcome, err)
+		// conflicts. A pre-Run rejection is not recorded. The
+		// record is built from the fingerprint computed before
+		// admission, and its bytes are folded into the settle
+		// measurement: the record is part of this Run's retained
+		// footprint, covered by the Run's reservation.
+		rec := newCreatorRequestOutcome(fingerprint, outcome, err)
+		m.settle(sessionID, runIDOf(outcome, err), rec.recordBytes())
+		m.recordRequestOutcome(sess, in.RequestID, rec)
 	} else {
 		m.gate.RefundRun(sessionID)
 	}
@@ -540,64 +702,61 @@ func runIDOf(outcome *CreatorOutcome, err error) string {
 
 // recordRequestOutcome retains one admitted terminal outcome (or
 // failure) by request identity, under the session's request map.
-// The caller must hold the session gate. A fingerprint error
-// leaves nothing recorded: the outcome is returned normally and a
-// retry admits a fresh Run instead of replaying it.
-func (m *CreatorSessions) recordRequestOutcome(sess *creatorSession, in CreatorMessageInput, outcome *CreatorOutcome, err error) {
-	fingerprint, ferr := work.CreatorProposalFingerprint(in.WorkID, in.BaseRevisionID, in.Input, in.Selection)
-	if ferr != nil {
-		return
-	}
+// The caller must hold the session gate. The record is already
+// built from the fingerprint computed before admission, so this
+// function cannot lose it to a fingerprint failure.
+func (m *CreatorSessions) recordRequestOutcome(sess *creatorSession, requestID string, rec *creatorRequestOutcome) {
 	if sess.requests == nil {
 		sess.requests = make(map[string]*creatorRequestOutcome)
 	}
 	// One record per admitted attempt; the attempt cap bounds the
 	// map (at most MaxCreatorAttemptsPerSession entries).
-	sess.requests[in.RequestID] = &creatorRequestOutcome{
-		fingerprint: fingerprint, input: in, outcome: outcome, err: err,
-	}
+	sess.requests[requestID] = rec
 }
 
 // replayRequestOutcome returns a recorded outcome for this request
 // ID, or reports not found. A changed payload under the same ID
-// conflicts instead of starting another Run. A recorded proposal
-// outcome refreshes its proposal status from the durable store
-// (the current status, as a durable replay would report) while
-// keeping the recorded reply; a refresh failure keeps the
-// recorded proposal. The caller must hold the session gate.
-func (m *CreatorSessions) replayRequestOutcome(ctx context.Context, sess *creatorSession, in CreatorMessageInput) (*CreatorOutcome, error, bool) {
+// conflicts instead of starting another Run. The fingerprint is
+// the one computed once before admission, not recomputed here. A
+// recorded proposal outcome reads its proposal from the durable
+// store: the store is the authority, so a lookup failure is a
+// typed error and a missing proposal is outcome_unavailable —
+// never the stale cached status as authoritative. The incoming
+// input is used for the lookup: the fingerprint match makes it
+// the same payload the record was admitted with. The caller must
+// hold the session gate.
+func (m *CreatorSessions) replayRequestOutcome(ctx context.Context, sess *creatorSession, in CreatorMessageInput, fingerprint string) (*CreatorOutcome, error, bool) {
 	rec, ok := sess.requests[in.RequestID]
 	if !ok {
 		return nil, nil, false
 	}
-	fingerprint, err := work.CreatorProposalFingerprint(in.WorkID, in.BaseRevisionID, in.Input, in.Selection)
-	if err != nil {
-		return nil, creatorError("execution_failed", "creator request cannot be fingerprinted", domain.RunRef{}, ""), true
-	}
 	if rec.fingerprint != fingerprint {
 		return nil, creatorError("idempotency_conflict", "request ID was used with a different creator message", domain.RunRef{}, ""), true
 	}
-	out := rec.outcome
-	if out != nil && out.Proposal != nil {
-		if prop, err := m.creator.ReplayProposal(ctx, CreatorMessageRequest{
-			SessionID: sess.id, WorkID: in.WorkID, BaseRevisionID: in.BaseRevisionID,
-			RequestID: in.RequestID, Input: rec.input.Input, Selection: rec.input.Selection,
-		}); err == nil && prop != nil {
-			refreshed := *out
-			refreshed.Proposal = prop
-			out = &refreshed
-		}
+	out := &CreatorOutcome{
+		Ref: rec.ref, RunStatus: rec.runStatus, Kind: rec.kind,
+		Reply: rec.reply, Diagnostic: rec.diagnostic,
 	}
-	if out != nil && out.Kind == CreatorOutcomeProposalSaved {
-		// A proposal replay returns the saved proposal with its
-		// current status and no reply, like the durable replay:
-		// the proposal is the retained artifact, and the
-		// model's acknowledgement text is not retained. An
-		// answer replay keeps its reply: the reply is the
-		// outcome.
-		replayed := *out
-		replayed.Reply = ""
-		out = &replayed
+	if rec.kind == CreatorOutcomeProposalSaved {
+		// The durable proposal is the authority: read it from
+		// the store. A lookup failure surfaces as a typed
+		// error; a missing proposal means the durable record is
+		// gone and the outcome cannot be replayed. The replay
+		// returns the saved proposal with its current status
+		// and no reply, like the durable replay: the proposal
+		// is the retained artifact, and the model's
+		// acknowledgement text is not retained.
+		prop, err := m.creator.ReplayProposal(ctx, CreatorMessageRequest{
+			SessionID: sess.id, WorkID: in.WorkID, BaseRevisionID: in.BaseRevisionID,
+			RequestID: in.RequestID, Input: in.Input, Selection: in.Selection,
+		})
+		if err != nil {
+			return nil, err, true
+		}
+		if prop == nil {
+			return nil, creatorError("outcome_unavailable", "creator proposal outcome cannot be replayed", rec.ref, rec.runStatus), true
+		}
+		out.Proposal = prop
 	}
 	return out, rec.err, true
 }
@@ -629,21 +788,42 @@ func (m *CreatorSessions) reconcilePendingLocked(ctx context.Context, sess *crea
 	}
 	sess.pending = nil
 	pending.release()
-	m.settle(sess.id, pending.pending.ref.RunID)
-	m.recordRequestOutcome(sess, CreatorMessageInput{
-		WorkID: pending.pending.req.WorkID, BaseRevisionID: pending.pending.req.BaseRevisionID,
-		RequestID: pending.requestID, Input: pending.pending.req.Input, Selection: pending.pending.req.Selection,
-	}, outcome, err)
+	// The reconciled outcome is recorded under the pending
+	// request's admitted fingerprint — computed once before that
+	// request's admission — and its bytes are folded into the
+	// settle measurement like any admitted outcome's.
+	fingerprint, ferr := pending.pendingFingerprint()
+	if ferr != nil {
+		return nil, creatorError("execution_failed", "creator request cannot be fingerprinted", domain.RunRef{}, ""), true
+	}
+	rec := newCreatorRequestOutcome(fingerprint, outcome, err)
+	m.settle(sess.id, pending.pending.ref.RunID, rec.recordBytes())
+	m.recordRequestOutcome(sess, pending.requestID, rec)
 	sess.touch(m.clock())
 	return outcome, err, true
 }
 
 // settle closes one reservation with the measured retained bytes
-// of the terminal Run. A measurement failure keeps the reservation
-// (settle with zero): the Run's bytes are unknown, so the
-// conservative estimate stands. The measurement runs on a
-// bounded context, never the caller's unbounded one.
-func (m *CreatorSessions) settle(sessionID, runID string) {
+// of the terminal Run plus the host outcome record's bytes. The
+// record is part of the Run's retained footprint, not an extra
+// level on top of the reservation: the per-Run reservation
+// (4 MiB) is also the host allowance for that Run's outcome
+// record. The reservation covers it in practice — the enforced
+// per-Run caps sum to about 2.02 MiB of Run retention and a
+// record holds at most a 1 MiB bounded answer plus identity, so
+// a near-cap Run (1.58 MiB measured) plus its record (~0.9 MiB)
+// stays inside — and any excess over the reservation is charged
+// by SettleRun, so the session and global totals still reflect
+// the actual bytes and further admissions stop. Counting the
+// record in the host level instead would double-count it and
+// break the 32-attempt contract: 32 reservations exactly fill
+// the 128 MiB session quota, so any per-attempt byte on top of
+// the reservations would reject the 32nd small attempt. A
+// measurement failure keeps the reservation (settle with zero):
+// the Run's bytes are unknown, so the conservative estimate
+// stands. The measurement runs on a bounded context, never the
+// caller's unbounded one.
+func (m *CreatorSessions) settle(sessionID, runID string, recordBytes int64) {
 	if runID == "" {
 		return
 	}
@@ -657,7 +837,11 @@ func (m *CreatorSessions) settle(sessionID, runID string) {
 		measured = 0
 		m.gate.FlagMeasurementFailed(sessionID)
 	}
-	m.gate.SettleRun(sessionID, measured)
+	// The host outcome record is part of this Run's retained
+	// footprint: fold its bytes into the measured value, so the
+	// reservation must cover the Run plus its record and any
+	// excess is charged.
+	m.gate.SettleRun(sessionID, measured+recordBytes)
 	// Refresh the host-retained level: the Run's traces were
 	// captured while it ran.
 	m.gate.SetHostRetained(sessionID, m.runtime.MeasureHostRetained(sessionID))

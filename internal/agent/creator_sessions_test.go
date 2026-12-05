@@ -628,7 +628,7 @@ func TestCreatorSessionsMeasurementFailureFlagsSession(t *testing.T) {
 	}
 	// Settle a Run that was never admitted: measurement fails
 	// (the Run does not exist), so the session is flagged.
-	mgr.settle(id, "run-missing")
+	mgr.settle(id, "run-missing", 0)
 	before := env.fixture.count()
 	_, err = mgr.SendMessage(ctx, id, creatorInput(env.workID, env.baseRev.ID, "req-1", "creator no proposal"))
 	if !isCreatorError(err, "capacity_exceeded") {
@@ -1248,5 +1248,326 @@ func TestCreatorSessionsCleanupFailureFencesThenRetrySucceeds(t *testing.T) {
 	}
 	if gate.SessionCount() != 0 {
 		t.Fatalf("SessionCount = %d, want 0 after the close retry", gate.SessionCount())
+	}
+}
+
+// failingLookupRepository fails the durable proposal lookup on
+// demand while every other repository call passes through to the
+// real store, so a transient read failure can be injected after a
+// proposal was saved.
+type failingLookupRepository struct {
+	work.Repository
+	fail bool
+}
+
+func (f *failingLookupRepository) ProposalByRequest(ctx context.Context, sourceSessionID, requestID, requestHash string) (*work.Proposal, error) {
+	if f.fail {
+		return nil, work.NewRepositoryError(work.CodeStorageFailed, "storage failed")
+	}
+	return f.Repository.ProposalByRequest(ctx, sourceSessionID, requestID, requestHash)
+}
+
+// A recorded proposal outcome refreshes its status from the durable
+// store. After apply, the cached "pending" is stale: a transient
+// lookup failure must report the storage failure, never the stale
+// cached status as authoritative.
+func TestCreatorSessionsReplayStaleProposalStatusOnLookupFailure(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	lookup := &failingLookupRepository{Repository: env.store}
+	svc, err := NewCreatorService(env.rt, env.works, lookup, testCreatorCatalog(t))
+	if err != nil {
+		t.Fatalf("NewCreatorService: %v", err)
+	}
+	env2 := *env
+	env2.svc = svc
+	mgr := newTestCreatorSessions(t, &env2, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	id, err := mgr.Create(ctx, env.workID, "req-create")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	out, err := mgr.SendMessage(ctx, id, creatorInput(env.workID, env.baseRev.ID, "req-1", "creator propose"))
+	if err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	if out.Kind != CreatorOutcomeProposalSaved || out.Proposal == nil {
+		t.Fatalf("outcome = %+v, want proposal_saved", out)
+	}
+	if out.Proposal.Status != work.ProposalPending {
+		t.Fatalf("proposal status = %q, want pending", out.Proposal.Status)
+	}
+	// Apply the proposal: the durable status is now applied, so
+	// the recorded "pending" is stale.
+	applied, _, err := env.works.ApplyProposal(ctx, out.Proposal.ID)
+	if err != nil {
+		t.Fatalf("ApplyProposal: %v", err)
+	}
+	if applied.Status != work.ProposalApplied {
+		t.Fatalf("applied status = %q, want applied", applied.Status)
+	}
+	// A transient lookup failure must surface, not the stale
+	// cached pending status.
+	lookup.fail = true
+	before := env.fixture.count()
+	_, err = mgr.SendMessage(ctx, id, creatorInput(env.workID, env.baseRev.ID, "req-1", "creator propose"))
+	if !isCreatorError(err, "storage_failed") {
+		t.Fatalf("retry SendMessage = %v, want storage_failed", err)
+	}
+	if env.fixture.count() != before {
+		t.Fatalf("provider requests = %d, want %d (the retry made a model call)", env.fixture.count(), before)
+	}
+}
+
+// A pending same-ID request with a changed payload must conflict
+// even while the Run is unresolved, before any reconciliation: the
+// conflict is about the admitted request identity, not the Run's
+// eventual outcome.
+func TestCreatorSessionsPendingChangedPayloadConflicts(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	gate := admission.NewGate(admission.Config{})
+	mgr := newTestCreatorSessions(t, env, gate)
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	id, err := mgr.Create(ctx, env.workID, "req-create")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	// Start a real creator Run that blocks at the provider, and
+	// retain its pending outcome without waiting for it.
+	staging := newCreatorStaging(env.baseRev.Definition, testCreatorCatalog(t))
+	registry, err := creatorRegistry(staging)
+	if err != nil {
+		t.Fatalf("creatorRegistry: %v", err)
+	}
+	model := env.rt.CreatorModel(creatorEnricher("creator block", creatorContextBlock(env.workID, env.baseRev.ID, nil)))
+	handle, err := env.rt.StartRun(context.Background(), model, registry, domain.RunRequest{
+		SessionID: id,
+		Agent:     CreatorAgent(env.rt.Config().ModelRef, creatorInstructions(env.workID, env.baseRev.ID, nil), creatorToolNames),
+		Input:     "creator block",
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	defer handle.Cancel()
+	deadline := time.Now().Add(5 * time.Second)
+	for env.fixture.count() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if env.fixture.count() == 0 {
+		t.Fatal("provider request never started")
+	}
+	release, ok := gate.TryAcquireRun()
+	if !ok {
+		t.Fatal("TryAcquireRun = false, want a slot")
+	}
+	if err := gate.ReserveRun(id); err != nil {
+		t.Fatalf("ReserveRun: %v", err)
+	}
+	pending := &pendingCreatorOutcome{
+		req: CreatorMessageRequest{
+			SessionID: id, WorkID: env.workID, BaseRevisionID: env.baseRev.ID,
+			RequestID: "req-pending", Input: "creator block",
+		},
+		ref: handle.Ref(), staging: staging, model: model,
+	}
+	mgr.mu.Lock()
+	sess := mgr.sessions[id]
+	mgr.mu.Unlock()
+	sess.gate.Lock()
+	sess.pending = &retainedPending{pending: pending, requestID: "req-pending", release: release}
+	sess.gate.Unlock()
+	// Same request ID, changed payload, Run still unresolved.
+	before := env.fixture.count()
+	_, err = mgr.SendMessage(ctx, id, creatorInput(env.workID, env.baseRev.ID, "req-pending", "creator propose"))
+	if !isCreatorError(err, "idempotency_conflict") {
+		t.Fatalf("changed-payload SendMessage = %v, want idempotency_conflict", err)
+	}
+	if env.fixture.count() != before {
+		t.Fatalf("provider requests = %d, want %d (the conflict made a model call)", env.fixture.count(), before)
+	}
+	// The pending Run is untouched by the conflict: still
+	// retained, still unresolved, its slot still held.
+	mgr.mu.Lock()
+	sess = mgr.sessions[id]
+	mgr.mu.Unlock()
+	sess.gate.Lock()
+	stillPending := sess.pending != nil
+	sess.gate.Unlock()
+	if !stillPending {
+		t.Fatal("the pending outcome was cleared by the conflict")
+	}
+	if gate.RunsInFlight() != 1 {
+		t.Fatalf("RunsInFlight = %d, want 1 (the unresolved Run still holds its slot)", gate.RunsInFlight())
+	}
+}
+
+// Retained request outcomes are host bytes the admission gate
+// counts: each admitted outcome's record is folded into its Run's
+// settle measurement, so the per-Run reservation must cover the
+// Run plus its record and any excess is charged. The record is
+// counted inside the reservation, not on top of it: 32
+// reservations exactly fill the 128 MiB session quota, so any
+// per-attempt byte on top of the reservations would reject the
+// 32nd small attempt. Retained therefore grows by exactly one
+// reservation per admitted attempt — small or near-cap — and is
+// released wholesale when the session closes.
+func TestCreatorSessionsHostRetainedCountsOutcomes(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	gate := admission.NewGate(admission.Config{})
+	mgr := newTestCreatorSessions(t, env, gate)
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	id, err := mgr.Create(ctx, env.workID, "req-create")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if got := gate.Retained(id); got != 0 {
+		t.Fatalf("Retained before any Run = %d, want 0", got)
+	}
+	if _, err := mgr.SendMessage(ctx, id, creatorInput(env.workID, env.baseRev.ID, "req-1", "creator no proposal")); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	if got := gate.Retained(id); got != admission.DefaultReservationBytes {
+		t.Fatalf("Retained after one outcome = %d, want exactly the %d reservation: the record is counted inside the reservation, not on top of it",
+			got, admission.DefaultReservationBytes)
+	}
+	if _, err := mgr.SendMessage(ctx, id, creatorInput(env.workID, env.baseRev.ID, "req-2", "creator no proposal")); err != nil {
+		t.Fatalf("SendMessage 2: %v", err)
+	}
+	if got := gate.Retained(id); got != 2*admission.DefaultReservationBytes {
+		t.Fatalf("Retained after two outcomes = %d, want %d", got, 2*admission.DefaultReservationBytes)
+	}
+	// A near-cap answer (~900 KiB reply) still fits inside its
+	// reservation: the Run retains ~1.58 MiB and its record
+	// ~0.9 MiB, under 4 MiB combined, so no excess is charged.
+	if _, err := mgr.SendMessage(ctx, id, creatorInput(env.workID, env.baseRev.ID, "req-3", "creator large reply")); err != nil {
+		t.Fatalf("SendMessage 3: %v", err)
+	}
+	if got := gate.Retained(id); got != 3*admission.DefaultReservationBytes {
+		t.Fatalf("Retained after a near-cap outcome = %d, want %d (Run plus record inside the reservation)",
+			got, 3*admission.DefaultReservationBytes)
+	}
+	if err := mgr.Close(ctx, id); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := gate.Retained(id); got != 0 {
+		t.Fatalf("Retained after Close = %d, want 0", got)
+	}
+	if got := gate.GlobalRetained(); got != 0 {
+		t.Fatalf("GlobalRetained after Close = %d, want 0", got)
+	}
+}
+
+// A retained creator outcome is minimal and bounded: an Answer
+// record holds its bounded reply, a ProposalSaved record holds
+// only the durable proposal identity (never the candidate,
+// operations or diff, and no acknowledgement), and a failure
+// record holds only the typed error. The measured bytes grow with
+// the reply and stay small for a proposal outcome even when the
+// proposal itself is large.
+func TestCreatorRequestOutcomeRecordBytes(t *testing.T) {
+	ref := domain.RunRef{SessionID: "creator-s", RunID: "run-r"}
+	small := newCreatorRequestOutcome("fp-small",
+		&CreatorOutcome{Ref: ref, RunStatus: domain.RunStatusCompleted, Kind: CreatorOutcomeAnswer, Reply: "Hi there."}, nil)
+	if got := small.recordBytes(); got <= 0 || got > 1024 {
+		t.Fatalf("small answer record = %d bytes, want between 1 and 1024", got)
+	}
+	if small.proposalID != "" {
+		t.Fatalf("small answer proposalID = %q, want empty", small.proposalID)
+	}
+	large := newCreatorRequestOutcome("fp-large",
+		&CreatorOutcome{Ref: ref, RunStatus: domain.RunStatusCompleted, Kind: CreatorOutcomeAnswer, Reply: strings.Repeat("x", 900*1024)}, nil)
+	if got := large.recordBytes(); got <= 900*1024 || got > 1024*1024+4096 {
+		t.Fatalf("near-cap answer record = %d bytes, want between 900 KiB and 1 MiB + 4 KiB", got)
+	}
+	prop := &work.Proposal{
+		ID: "prop-1", Candidate: &work.WorkDefinition{Title: strings.Repeat("t", 256*1024)},
+		Operations: []work.Operation{{Op: "set_title", Title: strings.Repeat("v", 256*1024)}},
+	}
+	saved := newCreatorRequestOutcome("fp-saved",
+		&CreatorOutcome{Ref: ref, RunStatus: domain.RunStatusCompleted, Kind: CreatorOutcomeProposalSaved, Reply: strings.Repeat("a", 900*1024), Proposal: prop}, nil)
+	if saved.proposalID != "prop-1" {
+		t.Fatalf("saved proposalID = %q, want prop-1", saved.proposalID)
+	}
+	if saved.reply != "" {
+		t.Fatalf("saved reply = %d bytes, want empty (the acknowledgement is not retained)", len(saved.reply))
+	}
+	if got := saved.recordBytes(); got > 1024 {
+		t.Fatalf("saved proposal record = %d bytes, want at most 1024 (no candidate, operations, diff or acknowledgement)", got)
+	}
+	failed := newCreatorRequestOutcome("fp-failed", nil,
+		creatorError("model_failed", "creator run failed", ref, domain.RunStatusFailed))
+	if failed.ref != ref || failed.runStatus != domain.RunStatusFailed {
+		t.Fatalf("failed record ref = %+v status = %q, want %+v failed", failed.ref, failed.runStatus, ref)
+	}
+	if got := failed.recordBytes(); got <= 0 || got > 1024 {
+		t.Fatalf("failure record = %d bytes, want between 1 and 1024", got)
+	}
+}
+
+// Get rechecks the closed flag after acquiring the session gate:
+// a close that won the race after Get's map lookup must report
+// session_not_found, not the state of a closed session.
+func TestCreatorSessionsGetRechecksClosed(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	mgr := newTestCreatorSessions(t, env, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	id, err := mgr.Create(ctx, env.workID, "req-create")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	// Simulate the race: the session is closed while still in
+	// the registry (a close that ran between Get's lookup and its
+	// gate acquisition).
+	mgr.mu.Lock()
+	mgr.sessions[id].closed = true
+	mgr.mu.Unlock()
+	if _, err := mgr.Get(id); !isCreatorError(err, "session_not_found") {
+		t.Fatalf("Get closed session = %v, want session_not_found", err)
+	}
+}
+
+// A SendMessage that captured a session just before a successful
+// close must still attempt the durable replay before reporting
+// not-found: a saved proposal replays even though the session is
+// gone.
+func TestCreatorSessionsSendMessageAfterCloseReplaysDurable(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	mgr := newTestCreatorSessions(t, env, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	id, err := mgr.Create(ctx, env.workID, "req-create")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	out, err := mgr.SendMessage(ctx, id, creatorInput(env.workID, env.baseRev.ID, "req-1", "creator propose"))
+	if err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	if out.Kind != CreatorOutcomeProposalSaved || out.Proposal == nil {
+		t.Fatalf("outcome = %+v, want proposal_saved", out)
+	}
+	// Simulate the race: the session closed after SendMessage's
+	// map lookup, while still in the registry.
+	mgr.mu.Lock()
+	mgr.sessions[id].closed = true
+	mgr.mu.Unlock()
+	before := env.fixture.count()
+	replayed, err := mgr.SendMessage(ctx, id, creatorInput(env.workID, env.baseRev.ID, "req-1", "creator propose"))
+	if err != nil {
+		t.Fatalf("SendMessage after close = %v, want the durable proposal replay", err)
+	}
+	if replayed.Kind != CreatorOutcomeProposalSaved || replayed.Proposal == nil || replayed.Proposal.ID != out.Proposal.ID {
+		t.Fatalf("replayed = %+v, want the saved proposal %s", replayed, out.Proposal.ID)
+	}
+	if env.fixture.count() != before {
+		t.Fatalf("provider requests = %d, want %d (the replay made a model call)", env.fixture.count(), before)
+	}
+	// An unsaved request on the closed session is still not
+	// found, not replayed.
+	if _, err := mgr.SendMessage(ctx, id, creatorInput(env.workID, env.baseRev.ID, "req-2", "creator propose")); !isCreatorError(err, "session_not_found") {
+		t.Fatalf("unsaved SendMessage after close = %v, want session_not_found", err)
 	}
 }

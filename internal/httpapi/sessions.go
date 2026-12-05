@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -314,6 +315,9 @@ type playActionRequest struct {
 
 // UnmarshalJSON strictly decodes an action envelope: keys must match
 // exactly (case-sensitive); unknown or null fields are rejected.
+// expectedStateSequence is required (D7 section 7): an explicit
+// zero is a valid optimistic sequence, but an absent field must not
+// silently become zero and admit an action at the initial state.
 func (in *playActionRequest) UnmarshalJSON(data []byte) error {
 	fields, err := strictFields(data, "requestId", "pageId", "elementId", "expectedStateSequence")
 	if err != nil {
@@ -328,8 +332,12 @@ func (in *playActionRequest) UnmarshalJSON(data []byte) error {
 	if _, err := decodeStrictField(fields, "elementId", &in.ElementID); err != nil {
 		return err
 	}
-	if _, err := decodeStrictField(fields, "expectedStateSequence", &in.ExpectedStateSequence); err != nil {
+	present, err := decodeStrictField(fields, "expectedStateSequence", &in.ExpectedStateSequence)
+	if err != nil {
 		return err
+	}
+	if !present {
+		return fmt.Errorf("field %q is required", "expectedStateSequence")
 	}
 	return nil
 }
@@ -367,7 +375,10 @@ type playMessageRequest struct {
 
 // UnmarshalJSON strictly decodes a player message envelope: keys
 // must match exactly (case-sensitive); unknown or null fields are
-// rejected.
+// rejected. expectedStateSequence is required (D7 section 7): an
+// explicit zero is a valid optimistic sequence, but an absent field
+// must not silently become zero and admit a turn at the initial
+// state.
 func (in *playMessageRequest) UnmarshalJSON(data []byte) error {
 	fields, err := strictFields(data, "requestId", "expectedStateSequence", "input")
 	if err != nil {
@@ -376,8 +387,12 @@ func (in *playMessageRequest) UnmarshalJSON(data []byte) error {
 	if _, err := decodeStrictField(fields, "requestId", &in.RequestID); err != nil {
 		return err
 	}
-	if _, err := decodeStrictField(fields, "expectedStateSequence", &in.ExpectedStateSequence); err != nil {
+	present, err := decodeStrictField(fields, "expectedStateSequence", &in.ExpectedStateSequence)
+	if err != nil {
 		return err
+	}
+	if !present {
+		return fmt.Errorf("field %q is required", "expectedStateSequence")
 	}
 	if _, err := decodeStrictField(fields, "input", &in.Input); err != nil {
 		return err

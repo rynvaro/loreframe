@@ -46,7 +46,7 @@ func TestSessionFixtures(t *testing.T) {
 
 	t.Run("session-success", func(t *testing.T) {
 		status, data, _ := ts.do(t, http.MethodPost, "/api/play-sessions/"+play.SessionID+"/messages",
-			`{"requestId":"fx-msg-1","input":"hello"}`, nil)
+			`{"requestId":"fx-msg-1","expectedStateSequence":0,"input":"hello"}`, nil)
 		if status != http.StatusOK {
 			t.Fatalf("play message: status = %d, body = %s", status, data)
 		}

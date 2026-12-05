@@ -1046,3 +1046,50 @@ func TestTraceTransportRedactsNestedSecretKey(t *testing.T) {
 		t.Errorf("trace body = %q, want the nested secret redacted", traces[0].RequestBody)
 	}
 }
+
+// Duplicate JSON keys are ambiguous: decoding keeps only the last
+// value, so a secret in a discarded first value would survive
+// redaction unchanged in the original bytes. Every inspected JSON
+// object — top-level and nested serialized fields — rejects
+// duplicate keys before decode, and the trace is unavailable.
+// The review's case: a nested serialized object with duplicate k,
+// the first value an escaped configured secret, the second safe.
+func TestRedactDuplicateKeysAreUnavailable(t *testing.T) {
+	cases := []struct {
+		name    string
+		secrets []string
+		body    string
+	}{
+		{
+			name:    "nested serialized duplicate, first value an escaped configured secret",
+			secrets: []string{"secret"},
+			body:    `{"args":"{\"k\":\"\\u0073ecret\",\"k\":\"safe\"}"}`,
+		},
+		{
+			name: "nested serialized duplicate without a secret",
+			body: `{"args":"{\"k\":\"a\",\"k\":\"b\"}"}`,
+		},
+		{
+			name:    "top-level duplicate, first value the configured secret",
+			secrets: []string{"secret"},
+			body:    `{"k":"secret","k":"safe"}`,
+		},
+		{
+			name: "top-level duplicate without a secret",
+			body: `{"k":"a","k":"b"}`,
+		},
+		{
+			name:    "duplicate key inside an array element",
+			secrets: []string{"secret"},
+			body:    `{"items":[{"k":"secret","k":"safe"}]}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &traceTransport{maxBytes: MaxTraceBytes, secrets: tc.secrets}
+			if out, ok := tr.redact([]byte(tc.body)); ok {
+				t.Fatalf("redact = (%q, true), want unavailable: the duplicate key hides the first value", out)
+			}
+		})
+	}
+}
