@@ -11,7 +11,7 @@
 // status is handled as terminal, a still-pending status keeps the
 // action frozen for an explicit retry against the same proposal ID.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
   describeApiError,
@@ -21,6 +21,7 @@ import {
   type FrozenRequest,
   type ProposalDetail,
 } from "./api";
+import type { HeadOperation, RetrySignal } from "./Workbench";
 
 export interface ProposalReviewProps {
   client: LoreFrameClient;
@@ -65,11 +66,37 @@ export interface ProposalReviewProps {
   /** True while another head-changing operation holds the exclusive admission token. */
   busy: boolean;
   /**
+   * True while the workbench holds any unresolved head operation
+   * (or a sync-required marker): no new head write may start.
+   */
+  recoveryActive: boolean;
+  /**
+   * The workbench-owned unresolved action for this proposal, if
+   * any. The panel never owns the retry handle itself: switching
+   * proposals or closing the panel cannot drop it.
+   */
+  retainedOperation: Extract<
+    HeadOperation,
+    { kind: "apply" | "reject" }
+  > | null;
+  /** Report a lost action to the workbench before releasing the token. */
+  onActionLost: (operation: HeadOperation) => void;
+  /** Report that an action's outcome is established (success, terminal refetch, definitive error). */
+  onActionResolved: (operation: HeadOperation) => void;
+  /**
+   * A parent-initiated retry of the retained operation: the panel
+   * runs it when the nonce changes and the operation matches this
+   * proposal.
+   */
+  retrySignal: RetrySignal | null;
+  /**
    * Exclusive admission for a head-changing operation: returns
    * the token when the gate is free, null when another operation
-   * owns it (a refusal, not a queue).
+   * owns it or an unrelated operation is unresolved (a refusal,
+   * not a queue). A retry passes its own operation identity so
+   * the exact retained operation is admitted.
    */
-  onAcquireMutation: () => object | null;
+  onAcquireMutation: (retryOf?: HeadOperation) => object | null;
   /** Release a token acquired here; drops only that exact token. */
   onReleaseMutation: (token: object) => void;
 }
@@ -77,6 +104,21 @@ export interface ProposalReviewProps {
 function prettyJson(value: unknown): string {
   if (value === undefined) return "—";
   return JSON.stringify(value, null, 2);
+}
+
+/** Two proposal actions are the same retry target: same frozen request for the same proposal. */
+function sameProposalAction(
+  a: Extract<HeadOperation, { kind: "apply" | "reject" }>,
+  b: Extract<HeadOperation, { kind: "apply" | "reject" }>,
+): boolean {
+  return (
+    a.kind === b.kind &&
+    a.proposalId === b.proposalId &&
+    a.frozen.requestId === b.frozen.requestId &&
+    a.frozen.method === b.frozen.method &&
+    a.frozen.url === b.frozen.url &&
+    a.frozen.body === b.frozen.body
+  );
 }
 
 export function ProposalReview({
@@ -92,22 +134,40 @@ export function ProposalReview({
   onRefreshed,
   onPreview,
   busy,
+  recoveryActive,
+  retainedOperation,
+  onActionLost,
+  onActionResolved,
+  retrySignal,
   onAcquireMutation,
   onReleaseMutation,
 }: ProposalReviewProps) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // A lost action keeps the exact frozen request (same URL, same
-  // empty body) and the proposal ID it targeted, so a retry
-  // resends the same request against the same proposal. The panel
-  // is keyed by proposalId, so opening another proposal remounts
-  // it and a stale lost action cannot be retried against the new
-  // proposal; the proposalId check below is the second guard.
-  const [lostAction, setLostAction] = useState<{
-    action: "apply" | "reject";
-    proposalId: string;
-    frozen: FrozenRequest;
-  } | null>(null);
+  // A retry signalled by the workbench recovery notice runs here,
+  // in the panel that owns the request execution: the nonce guard
+  // keeps one signal from running twice, and the proposal-id check
+  // keeps a retry from landing on another proposal.
+  const lastRetryNonceRef = useRef(0);
+  useEffect(() => {
+    if (!retrySignal || !retainedOperation) return;
+    if (retrySignal.nonce === lastRetryNonceRef.current) return;
+    lastRetryNonceRef.current = retrySignal.nonce;
+    const op = retrySignal.operation;
+    if (op.kind !== "apply" && op.kind !== "reject") return;
+    if (op.proposalId !== proposal.proposalId) return;
+    if (!sameProposalAction(op, retainedOperation)) return;
+    // Route through apply()/reject() (not doApply/doReject
+    // directly) so the clean-buffer gate still applies.
+    if (op.kind === "apply") {
+      apply(op.frozen);
+    } else {
+      reject(op.frozen);
+    }
+    // apply/reject are intentionally not dependencies: the nonce
+    // guard above is what prevents a repeated run, and the effect
+    // re-runs only when a new signal arrives.
+  }, [retrySignal, retainedOperation, proposal.proposalId]);
 
   const refresh = async (gen: number, wid: string) => {
     try {
@@ -120,8 +180,10 @@ export function ProposalReview({
   // A lost apply/reject response is reconciled against the
   // authoritative proposal, never assumed: terminal means the
   // action landed (handled as terminal); still pending means the
-  // action is frozen for an explicit retry of the same proposal ID
-  // with the same frozen request. Returns true when the token was
+  // action stays unresolved in the workbench recovery for an
+  // explicit retry of the same proposal ID with the same frozen
+  // request. The outcome is reported to the workbench before the
+  // caller releases the token. Returns true when the token was
   // handed off to onApplied (the parent holds it for the
   // follow-up head refresh); the caller must not release it then.
   const reconcileLost = async (
@@ -131,32 +193,39 @@ export function ProposalReview({
     wid: string,
     token: object,
   ): Promise<boolean> => {
+    const operation: HeadOperation = {
+      kind: action,
+      workId: wid,
+      generation: gen,
+      proposalId: proposal.proposalId,
+      frozen,
+    };
     try {
       const detail = await client.getProposal(proposal.proposalId);
       onRefreshed(gen, wid, detail);
       if (detail.status === "pending") {
-        setLostAction({ action, proposalId: proposal.proposalId, frozen });
+        onActionLost(operation);
         setError(
           `The ${action} response was lost; the proposal is still pending. Retry the same ${action} to replay it against the exact proposal ID.`,
         );
         return false;
       } else if (detail.status === "applied" && detail.appliedRevisionId) {
-        setLostAction(null);
+        onActionResolved(operation);
         onApplied(gen, wid, detail.appliedRevisionId, token);
         return true;
       } else if (detail.status === "rejected") {
-        setLostAction(null);
+        onActionResolved(operation);
         onRejected(gen, wid);
         return false;
       } else {
-        setLostAction(null);
+        onActionResolved(operation);
         setError(
           `The ${action} response was lost; the proposal is now ${detail.status}. No revision was created by this ${action}.`,
         );
         return false;
       }
     } catch (err) {
-      setLostAction({ action, proposalId: proposal.proposalId, frozen });
+      onActionLost(operation);
       setError(
         `The ${action} response was lost and the proposal could not be refetched: ${describeApiError(err)} Retry the same ${action}.`,
       );
@@ -170,29 +239,39 @@ export function ProposalReview({
     // response cannot write into a newer session. Exclusive
     // admission first: a second head mutation cannot start while
     // one is in flight, including the clean path (which used to
-    // bypass the dirty guard entirely). The buttons are disabled
-    // while busy; this synchronous refusal is the backstop.
-    const token = onAcquireMutation();
-    if (!token) {
-      setError(
-        "A save, apply or restore is still in progress; wait for it to finish before starting another action.",
-      );
-      return;
-    }
+    // bypass the dirty guard entirely), and no head write may
+    // start while an unrelated operation is unresolved — except
+    // the exact retry of the retained operation. The buttons are
+    // disabled while busy or unresolved; this synchronous refusal
+    // is the backstop.
     const gen = generation;
     const wid = workId;
     const frozen =
       frozenArg ?? freezeProposalAction(proposal.proposalId, "apply");
+    const operation: HeadOperation = {
+      kind: "apply",
+      workId: wid,
+      generation: gen,
+      proposalId: proposal.proposalId,
+      frozen,
+    };
+    const token = onAcquireMutation(frozenArg ? operation : undefined);
+    if (!token) {
+      setError(
+        "A head operation is in progress or its outcome is unresolved; resolve it before starting another action.",
+      );
+      return;
+    }
     // The token is handed to the parent's follow-up head refresh
     // when the apply lands; only then must this finally skip
     // releasing it.
     let handedOff = false;
     setPending(true);
     setError(null);
-    setLostAction(null);
     try {
       const outcome = await client.applyProposal(frozen);
       if (outcome.appliedRevisionId) {
+        onActionResolved(operation);
         handedOff = true;
         onApplied(gen, wid, outcome.appliedRevisionId, token);
       } else {
@@ -203,13 +282,17 @@ export function ProposalReview({
         handedOff = await reconcileLost("apply", frozen, gen, wid, token);
       } else if (err instanceof ApiError && err.code === "stale_revision") {
         // The head moved: the server committed pending ->
-        // conflicted with no new revision. Refetch the
-        // authoritative status; the dirty buffer is untouched.
+        // conflicted with no new revision. The outcome is
+        // definitive, so the retained operation resolves.
+        // Refetch the authoritative status; the dirty buffer is
+        // untouched.
+        onActionResolved(operation);
         setError(
           `Stale base: ${describeApiError(err)} The proposal is now conflicted; no revision was created.`,
         );
         await refresh(gen, wid);
       } else if (err instanceof ApiError && err.code === "proposal_terminal") {
+        onActionResolved(operation);
         setError(`Already terminal: ${describeApiError(err)}`);
         await refresh(gen, wid);
       } else {
@@ -221,50 +304,61 @@ export function ProposalReview({
     }
   };
 
-  const apply = () => {
-    // While a lost action is unresolved, no normal or opposite
-    // apply/reject may start: only the retry below may run, and
-    // it reuses the frozen request and respects the clean-buffer
-    // gate.
-    if (lostAction && lostAction.action !== "apply") return;
+  const apply = (frozenOverride?: FrozenRequest) => {
+    // While an action is unresolved, no normal or opposite
+    // apply/reject may start: only the workbench-notice retry may
+    // run, and it reuses the frozen request and respects the
+    // clean-buffer gate.
+    if (retainedOperation && retainedOperation.kind !== "apply") return;
+    const frozen = frozenOverride ?? retainedOperation?.frozen;
     if (dirty) {
       // The apply pins the proposal's base revision: the guard
       // offers discard-and-apply or cancel, never save-and-apply
       // (saving first would make the proposal stale).
-      onDirtyGuardApply(() => void doApply(lostAction?.frozen));
+      onDirtyGuardApply(() => void doApply(frozen));
       return;
     }
-    void doApply(lostAction?.frozen);
+    void doApply(frozen);
   };
 
   const doReject = async (frozenArg?: FrozenRequest) => {
     // Same exclusive admission as apply: a second head mutation
-    // cannot start while one is in flight.
-    const token = onAcquireMutation();
-    if (!token) {
-      setError(
-        "A save, apply or restore is still in progress; wait for it to finish before starting another action.",
-      );
-      return;
-    }
+    // cannot start while one is in flight, and no head write may
+    // start while an unrelated operation is unresolved — except
+    // the exact retry of the retained operation.
     const gen = generation;
     const wid = workId;
     const frozen =
       frozenArg ?? freezeProposalAction(proposal.proposalId, "reject");
+    const operation: HeadOperation = {
+      kind: "reject",
+      workId: wid,
+      generation: gen,
+      proposalId: proposal.proposalId,
+      frozen,
+    };
+    const token = onAcquireMutation(frozenArg ? operation : undefined);
+    if (!token) {
+      setError(
+        "A head operation is in progress or its outcome is unresolved; resolve it before starting another action.",
+      );
+      return;
+    }
     // A lost reject reconciles to applied only when another actor
     // applied the proposal meanwhile; then the token is handed to
     // the parent's follow-up head refresh, as in doApply.
     let handedOff = false;
     setPending(true);
     setError(null);
-    setLostAction(null);
     try {
       await client.rejectProposal(frozen);
+      onActionResolved(operation);
       onRejected(gen, wid);
     } catch (err) {
       if (err instanceof TransportError) {
         handedOff = await reconcileLost("reject", frozen, gen, wid, token);
       } else if (err instanceof ApiError && err.code === "proposal_terminal") {
+        onActionResolved(operation);
         setError(`Already terminal: ${describeApiError(err)}`);
         await refresh(gen, wid);
       } else {
@@ -276,13 +370,14 @@ export function ProposalReview({
     }
   };
 
-  const reject = () => {
-    if (lostAction && lostAction.action !== "reject") return;
+  const reject = (frozenOverride?: FrozenRequest) => {
+    if (retainedOperation && retainedOperation.kind !== "reject") return;
+    const frozen = frozenOverride ?? retainedOperation?.frozen;
     if (dirty) {
-      onDirtyGuard(() => void doReject(lostAction?.frozen));
+      onDirtyGuard(() => void doReject(frozen));
       return;
     }
-    void doReject(lostAction?.frozen);
+    void doReject(frozen);
   };
 
   const isPending = proposal.status === "pending";
@@ -356,32 +451,30 @@ export function ProposalReview({
         <button
           type="button"
           className="ed-button ed-button-primary"
-          disabled={pending || busy || !isPending || lostAction !== null}
-          onClick={apply}
+          disabled={
+            pending || busy || !isPending || retainedOperation !== null || recoveryActive
+          }
+          onClick={() => apply()}
         >
           {pending ? "Applying…" : "Apply proposal"}
         </button>
         <button
           type="button"
           className="ed-button ed-button-danger"
-          disabled={pending || busy || !isPending || lostAction !== null}
-          onClick={reject}
+          disabled={
+            pending || busy || !isPending || retainedOperation !== null || recoveryActive
+          }
+          onClick={() => reject()}
         >
           {pending ? "Rejecting…" : "Reject proposal"}
         </button>
-        {lostAction && lostAction.proposalId === proposal.proposalId ? (
-          <button
-            type="button"
-            className="ed-button"
-            disabled={pending || busy}
-            onClick={() =>
-              lostAction.action === "apply" ? apply() : reject()
-            }
-          >
-            Retry the same {lostAction.action}
-          </button>
-        ) : null}
       </div>
+      {retainedOperation ? (
+        <p className="ed-status">
+          The {retainedOperation.kind} response was lost. Retry it from
+          the notice above, or abandon it there.
+        </p>
+      ) : null}
       {!isPending ? (
         <p className="ed-status">
           This proposal is terminal; it cannot be applied or rejected again.

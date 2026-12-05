@@ -153,6 +153,86 @@ interface ConfirmState {
   allowSave: boolean;
 }
 
+/**
+ * A head-changing operation whose outcome is unknown: the request
+ * was sent, the response was lost, and the server may or may not
+ * have committed it. The frozen request is the operation's
+ * identity: a retry replays the exact URL, body and requestId.
+ */
+export type HeadOperation =
+  | {
+      kind: "save";
+      workId: string;
+      generation: number;
+      baseRevisionId: string;
+      frozen: FrozenRequest;
+    }
+  | {
+      kind: "restore";
+      workId: string;
+      generation: number;
+      baseRevisionId: string;
+      targetRevisionId: string;
+      frozen: FrozenRequest;
+    }
+  | {
+      kind: "apply" | "reject";
+      workId: string;
+      generation: number;
+      proposalId: string;
+      frozen: FrozenRequest;
+    };
+
+/**
+ * Workbench-owned unresolved head-operation state. The token
+ * protects an in-flight execution; recovery protects the logical
+ * operation when no execution is in flight. One admission helper
+ * checks both, synchronously, for every normal mutation, frozen
+ * retry, reload and dirty continuation. `sync-required` (finding
+ * 3's state) appears here only as the explicit-abandonment
+ * target: a commit known to have happened, or possibly happened,
+ * whose head has not been re-read yet.
+ */
+export type Recovery =
+  | { kind: "none" }
+  | { kind: "unknown"; operation: HeadOperation }
+  | {
+      kind: "sync-required";
+      workId: string;
+      generation: number;
+      committedRevisionId?: string;
+      reason: string;
+    };
+
+/** A parent-initiated retry of a panel-owned operation. */
+export type RetrySignal = { operation: HeadOperation; nonce: number };
+
+/** Two operations are the same retry target when they are the same frozen request. */
+export function sameHeadOperation(a: HeadOperation, b: HeadOperation): boolean {
+  return (
+    a.kind === b.kind &&
+    a.workId === b.workId &&
+    a.generation === b.generation &&
+    a.frozen.requestId === b.frozen.requestId &&
+    a.frozen.method === b.frozen.method &&
+    a.frozen.url === b.frozen.url &&
+    a.frozen.body === b.frozen.body
+  );
+}
+
+function describeHeadOperation(op: HeadOperation): string {
+  switch (op.kind) {
+    case "save":
+      return `save for work ${op.workId} (base ${op.baseRevisionId})`;
+    case "restore":
+      return `restore of ${op.targetRevisionId} in work ${op.workId}`;
+    case "apply":
+      return `apply for proposal ${op.proposalId}`;
+    case "reject":
+      return `reject for proposal ${op.proposalId}`;
+  }
+}
+
 export function Workbench() {
   const client = useMemo(() => new LoreFrameClient(), []);
   const [works, setWorks] = useState<WorkSummary[]>([]);
@@ -193,7 +273,31 @@ export function Workbench() {
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [saving, setSaving] = useState(false);
-  const [lostSave, setLostSave] = useState<FrozenRequest | null>(null);
+  // One unresolved head operation, owned by the workbench: a lost
+  // save, restore or proposal action keeps its identity and frozen
+  // request here (not in the panel that started it), so switching
+  // proposals, closing a panel or switching works cannot silently
+  // drop the only retry handle. The ref is the synchronous
+  // admission authority; the state mirrors it for rendering.
+  const [recovery, setRecovery] = useState<Recovery>({ kind: "none" });
+  const recoveryRef = useRef<Recovery>({ kind: "none" });
+  const setRecoveryState = useCallback((next: Recovery) => {
+    recoveryRef.current = next;
+    setRecovery(next);
+  }, []);
+  // A parent-initiated retry of a panel-owned operation
+  // (apply/reject/restore): the owning panel runs it in an effect
+  // when the nonce changes and the operation matches its retained
+  // one. The save retry is executed by the workbench directly.
+  const [retrySignal, setRetrySignal] = useState<RetrySignal | null>(null);
+  const retrySignalNonceRef = useRef(0);
+  // Explicit abandonment is a two-step confirmation: abandoning
+  // is not a rollback, so the author confirms knowing the server
+  // may have committed the request.
+  const [abandonArmed, setAbandonArmed] = useState(false);
+  useEffect(() => {
+    setAbandonArmed(false);
+  }, [recovery]);
   const [staleHead, setStaleHead] = useState<string | null>(null);
   const [committedRevisionId, setCommittedRevisionId] = useState<string | null>(null);
   const [inspectedHead, setInspectedHead] = useState<string | null>(null);
@@ -243,13 +347,53 @@ export function Workbench() {
   const mutationTokenRef = useRef<object | null>(null);
   const [mutationHeld, setMutationHeld] = useState(false);
   const busy = mutationHeld;
-  const acquireMutation = useCallback((): object | null => {
-    if (mutationTokenRef.current !== null) return null;
+  // One admission helper for head operations: it checks BOTH the
+  // execution token and the unresolved-operation recovery,
+  // synchronously, so every normal mutation, frozen retry, reload
+  // and dirty continuation routes through the same refusal. A
+  // retry is admitted only when it is the exact retained
+  // operation; anything else is refused while an operation is
+  // unresolved. A reload is admitted while sync-required (that is
+  // its recovery path) but not while an operation is unknown.
+  const admissionRefusal = useCallback(
+    (retryOf?: HeadOperation, reload = false): string | null => {
+      if (mutationTokenRef.current !== null) {
+        return "A save, apply or restore is still in progress; wait for it to finish before starting another action.";
+      }
+      const rec = recoveryRef.current;
+      if (rec.kind === "unknown") {
+        if (retryOf && sameHeadOperation(rec.operation, retryOf)) {
+          return null;
+        }
+        if (reload) {
+          return `The ${describeHeadOperation(rec.operation)} response was lost. Retry the same ${rec.operation.kind} or abandon it before reloading the head.`;
+        }
+        return `The ${describeHeadOperation(rec.operation)} response was lost. Retry the same ${rec.operation.kind} or abandon it before starting another action.`;
+      }
+      if (rec.kind === "sync-required" && !reload) {
+        return "The head needs to be reloaded before any new head write: reload the head first.";
+      }
+      return null;
+    },
+    [],
+  );
+  const acquireMutation = useCallback(
+    (retryOf?: HeadOperation): object | null => {
+      if (admissionRefusal(retryOf) !== null) return null;
+      const token = {};
+      mutationTokenRef.current = token;
+      setMutationHeld(true);
+      return token;
+    },
+    [admissionRefusal],
+  );
+  const acquireReload = useCallback((): object | null => {
+    if (admissionRefusal(undefined, true) !== null) return null;
     const token = {};
     mutationTokenRef.current = token;
     setMutationHeld(true);
     return token;
-  }, []);
+  }, [admissionRefusal]);
   const releaseMutation = useCallback((token: object) => {
     if (mutationTokenRef.current !== token) return;
     mutationTokenRef.current = null;
@@ -262,12 +406,14 @@ export function Workbench() {
   useEffect(() => {
     bufferRef.current = buffer;
   }, [buffer]);
-  // A ref mirror of the lost save: a work switch must never
-  // silently clear it, so openWork checks this before switching.
-  const lostSaveRef = useRef<FrozenRequest | null>(null);
+  // A ref mirror of the selected proposal: a late proposal
+  // refetch (reconciliation after a lost apply/reject) is accepted
+  // only when it is the proposal still selected, so it can never
+  // replace an unrelated selection.
+  const selectedProposalRef = useRef<ProposalDetail | null>(null);
   useEffect(() => {
-    lostSaveRef.current = lostSave;
-  }, [lostSave]);
+    selectedProposalRef.current = selectedProposal;
+  }, [selectedProposal]);
   // Sequence for proposal detail loads: two openProposal requests
   // in the same work can resolve backwards, so only the latest
   // may write.
@@ -366,13 +512,16 @@ export function Workbench() {
 
   const openWork = useCallback(
     (workId: string) => {
-      // A lost save is never silently cleared by a work switch:
-      // the author must retry or explicitly discard it first (the
-      // dirty guard routes there). Refusing the switch is the
-      // backstop; the guard dialog normally prevents reaching it.
-      if (lostSaveRef.current) {
+      // An unresolved head operation is never silently cleared by
+      // a work switch: the author must retry or explicitly abandon
+      // it first (the dirty guard routes there). Refusing the
+      // switch is the backstop; the guard dialog normally prevents
+      // reaching it. A sync-required marker, by contrast, is an
+      // explicit exit: the new work re-reads its head fresh.
+      if (recoveryRef.current.kind === "unknown") {
+        const op = recoveryRef.current.operation;
         setError(
-          "The save response was lost. Retry the same save or discard it before switching works.",
+          `The ${describeHeadOperation(op)} response was lost. Retry the same ${op.kind} or abandon it before switching works.`,
         );
         return;
       }
@@ -399,6 +548,8 @@ export function Workbench() {
       setConfirm(null);
       setStaleHead(null);
       setCommittedRevisionId(null);
+      setRecoveryState({ kind: "none" });
+      setRetrySignal(null);
       setInspectedHead(null);
       setFormInvalid(false);
       setFormEpoch((epoch) => epoch + 1);
@@ -408,7 +559,7 @@ export function Workbench() {
       void loadHead(workId, gen);
       void loadProposals(workId, gen);
     },
-    [loadHead, loadProposals],
+    [loadHead, loadProposals, setRecoveryState],
   );
 
   const workingDefinition: WorkDefinition | null = useMemo(() => {
@@ -434,7 +585,11 @@ export function Workbench() {
   const operationsText = useMemo(() => serializeOperations(buffer), [buffer]);
 
   const requireClean = useCallback(
-    (proceed: GuardProceed, message: string, opts?: { allowSave?: boolean }) => {
+    (
+      proceed: GuardProceed,
+      message: string,
+      opts?: { allowSave?: boolean; headWrite?: boolean },
+    ) => {
       // The mutation gate: while a save, apply, restore or head
       // refresh is pending, no new head-dependent action may start
       // (and no guard dialog may open on top of one). The author
@@ -445,11 +600,39 @@ export function Workbench() {
         );
         return;
       }
+      // An unresolved head operation blocks every conflicting
+      // action until it is retried or explicitly abandoned: the
+      // dialog must never offer to discard the buffer and run a
+      // continuation that the recovery would refuse.
+      const rec = recoveryRef.current;
+      if (rec.kind === "unknown") {
+        const op = rec.operation;
+        setError(
+          `The ${describeHeadOperation(op)} response was lost. Retry the same ${op.kind} or abandon it before starting another action.`,
+        );
+        return;
+      }
+      // Sync-required blocks head writes: a dirty guard must not
+      // offer "Save and continue" (the save would be refused) and
+      // must not discard the buffer for a head-write continuation
+      // that would then be refused. Work exits and play are not
+      // head writes and keep the dialog.
+      if (rec.kind === "sync-required" && opts?.headWrite) {
+        setError(
+          "The head needs to be reloaded before this action: reload the head first.",
+        );
+        return;
+      }
       if (!dirty) {
         proceed(bufferBase ?? head?.revisionId ?? "");
         return;
       }
-      setConfirm({ message, proceed, allowSave: opts?.allowSave ?? true });
+      setConfirm({
+        message,
+        proceed,
+        allowSave:
+          rec.kind === "none" ? (opts?.allowSave ?? true) : false,
+      });
     },
     [dirty, bufferBase, head],
   );
@@ -457,35 +640,20 @@ export function Workbench() {
   const save = useCallback(
     async (after?: (savedRevisionId: string) => void, frozen?: FrozenRequest) => {
       if (!head || !openWorkId) return;
-      // A fresh save while a previous save's outcome is unknown
-      // would risk a duplicate revision if the lost one committed:
-      // only a retry with the frozen request may run. The toolbar
-      // and guard dialog disable the fresh path; this is the
-      // backstop.
-      if (lostSaveRef.current && !frozen) {
+      // A fresh save while any head operation's outcome is unknown
+      // would risk a conflicting write against a head the lost one
+      // may have committed: only a retry with the frozen request
+      // may run. The toolbar and guard dialog disable the fresh
+      // path; this is the backstop.
+      if (recoveryRef.current.kind === "unknown" && !frozen) {
+        const op = recoveryRef.current.operation;
         setError(
-          "The save response was lost. Retry the same save or discard it before saving again.",
+          `The ${describeHeadOperation(op)} response was lost. Retry the same ${op.kind} or abandon it before saving again.`,
         );
         return;
       }
       const gen = workGenRef.current;
       const workId = openWorkId;
-      // Exclusive admission: a second top-level head mutation
-      // cannot start while one is in flight. The toolbar disables
-      // Save while busy; this synchronous check is the backstop
-      // for programmatic callers and same-tick races.
-      const token = acquireMutation();
-      if (!token) {
-        setError(
-          "A save, apply or restore is still in progress; wait for it to finish before starting another action.",
-        );
-        return;
-      }
-      setSaving(true);
-      setError(null);
-      setLostSave(null);
-      setStaleHead(null);
-      setCommittedRevisionId(null);
       // The save is authored against the buffer's explicit base,
       // not the current head: the head may have advanced past the
       // buffer's base, and sending the head as the base would be a
@@ -493,6 +661,37 @@ export function Workbench() {
       const base = bufferBase ?? head.revisionId;
       const effective =
         frozen ?? buildSaveFrozen(workId, base, operationsText);
+      // Exclusive admission: a second top-level head mutation
+      // cannot start while one is in flight, and no head write
+      // may start while an operation is unresolved — except the
+      // exact retry of the retained operation. The toolbar disables
+      // Save while busy or unresolved; this synchronous check is
+      // the backstop for programmatic callers and same-tick races.
+      const retryOf: HeadOperation | undefined = frozen
+        ? {
+            kind: "save",
+            workId,
+            generation: gen,
+            baseRevisionId: base,
+            frozen: effective,
+          }
+        : undefined;
+      const token = acquireMutation(retryOf);
+      if (!token) {
+        setError(
+          admissionRefusal(retryOf) ??
+            "A save, apply or restore is still in progress; wait for it to finish before starting another action.",
+        );
+        return;
+      }
+      setSaving(true);
+      setError(null);
+      // A retry clears the retained operation optimistically: the
+      // token is held for its duration, so nothing else can start,
+      // and a lost response re-establishes it below.
+      if (frozen) setRecoveryState({ kind: "none" });
+      setStaleHead(null);
+      setCommittedRevisionId(null);
       // The dirty-guard continuation runs only after this save's
       // token is released, and only against a confirmed head: the
       // continuation's own operation acquires the token
@@ -567,13 +766,24 @@ export function Workbench() {
       } catch (err) {
         if (!isCurrent(gen, workId)) return;
         if (err instanceof TransportError) {
-          // Response lost: the outcome is unknown. Keep the frozen
-          // request for an explicit retry with byte-identical body
-          // and requestId; the buffer stays dirty either way. While
-          // it is unresolved, no new save may be built: a fresh
-          // requestId would risk a duplicate revision if the lost
-          // one committed.
-          setLostSave(effective);
+          // Response lost: the outcome is unknown. Retain the
+          // operation in the workbench recovery (set here, before
+          // the finally releases the token) so the exact frozen
+          // request survives for an explicit retry with
+          // byte-identical body and requestId; the buffer stays
+          // dirty either way. While it is unresolved, no new save
+          // may be built: a fresh requestId would risk a duplicate
+          // revision if the lost one committed.
+          setRecoveryState({
+            kind: "unknown",
+            operation: {
+              kind: "save",
+              workId,
+              generation: gen,
+              baseRevisionId: base,
+              frozen: effective,
+            },
+          });
           setError(
             "The save response was lost. Retry with the same request to replay the committed revision.",
           );
@@ -597,41 +807,47 @@ export function Workbench() {
         after(continuationRevisionId);
       }
     },
-    [client, openWorkId, head, bufferBase, operationsText, isCurrent, acquireMutation, releaseMutation],
+    [client, openWorkId, head, bufferBase, operationsText, isCurrent, acquireMutation, releaseMutation, admissionRefusal, setRecoveryState],
   );
 
-  const discard = useCallback(() => {
+  const discard = useCallback((): boolean => {
+    // An unresolved operation blocks discarding the buffer: the
+    // frozen request's operations are the buffered edits, so
+    // discarding them and then retrying would resurrect edits the
+    // author just threw away. Abandon the operation first (in the
+    // recovery notice), then discard.
+    if (recoveryRef.current.kind === "unknown") {
+      const op = recoveryRef.current.operation;
+      setError(
+        `The ${describeHeadOperation(op)} response was lost. Retry the same ${op.kind} or abandon it before discarding the buffer.`,
+      );
+      return false;
+    }
     setBuffer([]);
     setBufferBase(null);
     setBaseDefinition(null);
     // Remount the forms so invalid draft text is cleared too.
     setFormEpoch((epoch) => epoch + 1);
     setFormInvalid(false);
-    // Discarding the buffer also abandons a lost save: the frozen
-    // request's operations are the discarded edits, so retrying it
-    // afterwards would resurrect them. Say so explicitly instead
-    // of leaving the retry handle dangling.
-    const abandoned = lostSaveRef.current !== null;
-    setLostSave(null);
-    setNotice(
-      abandoned
-        ? "Unsaved edits discarded; the lost save request was abandoned with them."
-        : "Unsaved edits discarded.",
-    );
+    setNotice("Unsaved edits discarded.");
     setConfirm(null);
+    return true;
   }, []);
 
   const reloadHead = useCallback(async () => {
     if (!openWorkId) return;
     // Exclusive admission, like save: the reload is a head
     // operation, and a second head read resolving after the first
-    // would let an older snapshot replace a newer one. The button
-    // is disabled while busy; this synchronous check is the
-    // backstop.
-    const token = acquireMutation();
+    // would let an older snapshot replace a newer one. Reload is
+    // also the recovery path for a sync-required marker, so it is
+    // admitted there — but never while an operation is unresolved.
+    // The button is disabled while busy or unresolved; this
+    // synchronous check is the backstop.
+    const token = acquireReload();
     if (!token) {
       setError(
-        "A save, apply or restore is still in progress; wait for it to finish before starting another action.",
+        admissionRefusal(undefined, true) ??
+          "A save, apply or restore is still in progress; wait for it to finish before starting another action.",
       );
       return;
     }
@@ -661,6 +877,18 @@ export function Workbench() {
         setPreviewChoice({ kind: "revision", revisionId: detail.revisionId });
         setInspectedHead(null);
         setNotice(`Reloaded head ${detail.revisionId}.`);
+        // A successful authoritative reload is what a
+        // sync-required marker waits for: the head is now known
+        // current, so the marker clears. (An inspect-only reload
+        // with a dirty buffer does not install the head and keeps
+        // the marker.)
+        if (
+          recoveryRef.current.kind === "sync-required" &&
+          recoveryRef.current.workId === workId &&
+          recoveryRef.current.generation === gen
+        ) {
+          setRecoveryState({ kind: "none" });
+        }
       }
     } catch (err) {
       if (!isCurrent(gen, workId)) return;
@@ -668,17 +896,19 @@ export function Workbench() {
     } finally {
       releaseMutation(token);
     }
-  }, [client, openWorkId, bufferBase, head, isCurrent, acquireMutation, releaseMutation]);
+  }, [client, openWorkId, bufferBase, head, isCurrent, acquireReload, admissionRefusal, setRecoveryState, releaseMutation]);
 
   const onOperation = useCallback(
     (op: Operation) => {
-      // Edits are frozen while a head mutation is in flight: the
-      // buffer (or head) is being committed or replaced, and an
-      // edit made during the mutation would otherwise be authored
-      // against a base that no longer holds. The forms are also
-      // disabled (fieldset) while busy; this is the backstop for
-      // programmatic callers.
+      // Edits are frozen while a head mutation is in flight, and
+      // while a head operation is unresolved: the buffer (or head)
+      // is being committed or replaced, and an edit made during
+      // the mutation would otherwise be authored against a base
+      // that no longer holds. The forms are also disabled
+      // (fieldset) while busy or unresolved; this is the backstop
+      // for programmatic callers.
       if (mutationTokenRef.current !== null) return;
+      if (recoveryRef.current.kind === "unknown") return;
       // The first operation pins the buffer's base to the current
       // head: its revision id and its definition together, so the
       // working definition never mixes old-base operations with a
@@ -715,6 +945,7 @@ export function Workbench() {
   const onRemoveElement = useCallback(
     (pageId: string, elementId: string) => {
       if (mutationTokenRef.current !== null) return;
+      if (recoveryRef.current.kind === "unknown") return;
       // Removing a resource routes through the same draft guard as
       // selection and adding: an invalid form must be fixed or
       // discarded first, or the removal would unmount the form and
@@ -758,6 +989,7 @@ export function Workbench() {
   const onAdd = useCallback(
     (kind: AddKind, pageId?: string) => {
       if (!workingDefinition || mutationTokenRef.current !== null) return;
+      if (recoveryRef.current.kind === "unknown") return;
       // Adding a resource switches the selection, which unmounts
       // the current form: an invalid form must be fixed or
       // discarded first, or its invalid text is silently lost.
@@ -866,6 +1098,11 @@ export function Workbench() {
       const g = gen ?? workGenRef.current;
       const wid = workId ?? openWorkIdRef.current;
       if (!wid) return;
+      // A selection change is blocked while an operation is
+      // unresolved: the owning panel must stay mounted until the
+      // operation is retried or abandoned. (The Review buttons are
+      // disabled too; this is the backstop.)
+      if (recoveryRef.current.kind === "unknown") return;
       // Two detail loads in the same work can resolve backwards:
       // only the latest may write, so a stale detail never
       // overwrites a newer selection.
@@ -892,6 +1129,19 @@ export function Workbench() {
       // the new session.
       if (!isCurrent(gen, workId)) return;
       await loadProposals(workId, gen);
+      // A decision is active (a mutation in flight or an
+      // unresolved operation): do not yank the author out of the
+      // review panel with an automatic selection, including a
+      // creator-driven one. The new proposal waits in the list.
+      if (
+        mutationTokenRef.current !== null ||
+        recoveryRef.current.kind !== "none"
+      ) {
+        setNotice(
+          "A new proposal was saved; review it from the proposals list.",
+        );
+        return;
+      }
       await openProposal(proposalId, gen, workId);
     },
     [loadProposals, openProposal, isCurrent],
@@ -987,6 +1237,66 @@ export function Workbench() {
     [client, isCurrent, releaseMutation],
   );
 
+  // The recovery notice's handlers. A child reports a lost
+  // operation here (before its finally releases the token) and
+  // reports resolution when the outcome is established (success,
+  // terminal refetch, or a definitive error). Resolution clears
+  // only the operation it names.
+  const handleActionLost = useCallback(
+    (operation: HeadOperation) => {
+      setRecoveryState({ kind: "unknown", operation });
+    },
+    [setRecoveryState],
+  );
+  const handleActionResolved = useCallback(
+    (operation: HeadOperation) => {
+      const rec = recoveryRef.current;
+      if (
+        rec.kind === "unknown" &&
+        sameHeadOperation(rec.operation, operation)
+      ) {
+        setRecoveryState({ kind: "none" });
+      }
+    },
+    [setRecoveryState],
+  );
+
+  // Retry the retained operation from the recovery notice. A save
+  // runs here; apply/reject/restore are panel-owned, so the notice
+  // signals the owning panel, which runs its own retry in an
+  // effect when the nonce changes and the operation matches.
+  const retryRecovery = useCallback(() => {
+    const rec = recoveryRef.current;
+    if (rec.kind !== "unknown") return;
+    if (rec.operation.kind === "save") {
+      void save(undefined, rec.operation.frozen);
+      return;
+    }
+    retrySignalNonceRef.current += 1;
+    setRetrySignal({
+      operation: rec.operation,
+      nonce: retrySignalNonceRef.current,
+    });
+  }, [save]);
+
+  // Explicit abandonment is not a rollback: the server may have
+  // committed the request, so the workbench moves to
+  // sync-required (the buffer is preserved) instead of pretending
+  // nothing happened. A reload reconciles the head.
+  const abandonRecovery = useCallback(() => {
+    const rec = recoveryRef.current;
+    if (rec.kind !== "unknown") return;
+    setRecoveryState({
+      kind: "sync-required",
+      workId: rec.operation.workId,
+      generation: rec.operation.generation,
+      reason: `Abandoned the ${describeHeadOperation(rec.operation)} request. The server may have committed it; reload the head to reconcile.`,
+    });
+    setNotice(
+      "Abandoned the unresolved request. It may have committed on the server; reload the head to reconcile.",
+    );
+  }, [setRecoveryState]);
+
   // A failed session close reported by an unmounted panel: one
   // bounded manual retry here, where the author still is. The
   // session id is the retry handle; a failed retry keeps the
@@ -1026,7 +1336,7 @@ export function Workbench() {
           <select
             id="work-select"
             value={openWorkId ?? ""}
-            disabled={busy || confirm !== null}
+            disabled={busy || confirm !== null || recovery.kind === "unknown"}
             onChange={(event) => {
               const value = event.target.value;
               if (value) {
@@ -1047,7 +1357,7 @@ export function Workbench() {
           <button
             type="button"
             className="ed-button"
-            disabled={busy || confirm !== null}
+            disabled={busy || confirm !== null || recovery.kind === "unknown"}
             onClick={() =>
               requireClean(
                 () => {
@@ -1066,42 +1376,17 @@ export function Workbench() {
               <button
                 type="button"
                 className="ed-button ed-button-primary"
-                disabled={!dirty || busy || formInvalid || lostSave !== null}
+                disabled={
+                  !dirty || busy || formInvalid || recovery.kind !== "none"
+                }
                 onClick={() => void save()}
               >
                 {saving ? "Saving…" : "Save"}
               </button>
-              {lostSave ? (
-                <>
-                  <button
-                    type="button"
-                    className="ed-button"
-                    disabled={busy}
-                    onClick={() => void save(undefined, lostSave)}
-                  >
-                    Retry the same save
-                  </button>
-                  <button
-                    type="button"
-                    className="ed-button"
-                    disabled={busy}
-                    title="Abandon the lost save request. The next save builds a fresh request; if the lost one committed, the server fences the duplicate with a stale-base error."
-                    onClick={() => {
-                      setLostSave(null);
-                      setError(null);
-                      setNotice(
-                        "Lost save discarded. Save again to commit the buffered edits with a fresh request.",
-                      );
-                    }}
-                  >
-                    Discard lost save
-                  </button>
-                </>
-              ) : null}
               <button
                 type="button"
                 className="ed-button"
-                disabled={!dirty || busy}
+                disabled={!dirty || busy || recovery.kind === "unknown"}
                 onClick={() =>
                   setConfirm({
                     message: "Discard all unsaved edits?",
@@ -1121,8 +1406,10 @@ export function Workbench() {
       }
       navigation={
         head && workingDefinition ? (
-          <fieldset disabled={busy} className="ed-freeze">
-            <ResourceNav
+          <fieldset
+            disabled={busy || recovery.kind === "unknown"}
+            className="ed-freeze"
+          >  <ResourceNav
               definition={workingDefinition}
               selection={selection}
               onSelect={onSelectResource}
@@ -1146,6 +1433,7 @@ export function Workbench() {
                 requireClean(
                   proceed,
                   "Save or discard your edits before the creator works against the saved head.",
+                  { headWrite: true },
                 )
               }
               onProposalSaved={handleProposalSaved}
@@ -1156,6 +1444,7 @@ export function Workbench() {
                 <button
                   type="button"
                   className="ed-button"
+                  disabled={busy || recovery.kind === "unknown"}
                   onClick={() => setSelectedProposal(null)}
                 >
                   Back to proposals
@@ -1171,6 +1460,7 @@ export function Workbench() {
                     requireClean(
                       proceed,
                       "Save or discard your edits before rejecting a proposal.",
+                      { headWrite: true },
                     )
                   }
                   // Applying pins the proposal's base revision, so
@@ -1181,18 +1471,39 @@ export function Workbench() {
                     requireClean(
                       proceed,
                       "Applying pins this proposal's base revision. Discard your edits to apply now, or cancel and save them separately — saving first would make this proposal stale.",
-                      { allowSave: false },
+                      { allowSave: false, headWrite: true },
                     )
                   }
                   onApplied={handleApplied}
                   onRejected={handleRejected}
                   onRefreshed={(gen, wid, proposal) => {
-                    if (isCurrent(gen, wid)) setSelectedProposal(proposal);
+                    // A late refetch is accepted only when it is
+                    // the proposal still selected: a delayed P1
+                    // refetch must never replace a P2 selection.
+                    if (!isCurrent(gen, wid)) return;
+                    if (
+                      selectedProposalRef.current?.proposalId !==
+                      proposal.proposalId
+                    ) {
+                      return;
+                    }
+                    setSelectedProposal(proposal);
                   }}
                   onPreview={(proposalId) =>
                     setPreviewChoice({ kind: "proposal", proposalId })
                   }
                   busy={busy}
+                  recoveryActive={recovery.kind !== "none"}
+                  retainedOperation={
+                    recovery.kind === "unknown" &&
+                    (recovery.operation.kind === "apply" ||
+                      recovery.operation.kind === "reject")
+                      ? recovery.operation
+                      : null
+                  }
+                  onActionLost={handleActionLost}
+                  onActionResolved={handleActionResolved}
+                  retrySignal={retrySignal}
                   onAcquireMutation={acquireMutation}
                   onReleaseMutation={releaseMutation}
                 />
@@ -1212,6 +1523,7 @@ export function Workbench() {
                       <button
                         type="button"
                         className="ed-button"
+                        disabled={busy || recovery.kind === "unknown"}
                         onClick={() => void openProposal(proposal.proposalId)}
                       >
                         Review {proposal.proposalId}
@@ -1339,6 +1651,59 @@ export function Workbench() {
                 {head.revisionId}.
               </p>
             ) : null}
+            {recovery.kind === "unknown" ? (
+              <p className="ed-status ed-status-error" role="alert">
+                Unresolved {describeHeadOperation(recovery.operation)}: the
+                response was lost. The outcome is unknown — the request
+                may have committed. Retry the exact request, or abandon
+                it. Abandoning does not roll it back; reload the head
+                to reconcile.{" "}
+                <button
+                  type="button"
+                  className="ed-button"
+                  disabled={busy}
+                  onClick={() => void retryRecovery()}
+                >
+                  Retry the same {recovery.operation.kind}
+                </button>{" "}
+                {abandonArmed ? (
+                  <>
+                    <span>
+                      The server may have committed this request.
+                      Abandoning drops the retry handle.{" "}
+                    </span>
+                    <button
+                      type="button"
+                      className="ed-button"
+                      onClick={() => void abandonRecovery()}
+                    >
+                      Confirm abandon
+                    </button>{" "}
+                    <button
+                      type="button"
+                      className="ed-button"
+                      onClick={() => setAbandonArmed(false)}
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="ed-button"
+                    disabled={busy}
+                    onClick={() => setAbandonArmed(true)}
+                  >
+                    Abandon
+                  </button>
+                )}
+              </p>
+            ) : null}
+            {recovery.kind === "sync-required" ? (
+              <p className="ed-status" role="status">
+                Head sync required: {recovery.reason}
+              </p>
+            ) : null}
             {committedRevisionId ? (
               <p className="ed-status" role="status">
                 Committed revision {committedRevisionId} is saved; reload the
@@ -1359,11 +1724,11 @@ export function Workbench() {
                 </button>
               </p>
             ) : null}
-            {staleHead || committedRevisionId ? (
+            {staleHead || committedRevisionId || recovery.kind === "sync-required" ? (
               <button
                 type="button"
                 className="ed-button"
-                disabled={busy}
+                disabled={busy || recovery.kind === "unknown"}
                 onClick={() => void reloadHead()}
               >
                 Reload head{staleHead ? ` ${staleHead}` : ""}
@@ -1381,7 +1746,9 @@ export function Workbench() {
                     <button
                       type="button"
                       className="ed-button ed-button-primary"
-                      disabled={busy || formInvalid || lostSave !== null}
+                      disabled={
+                        busy || formInvalid || recovery.kind !== "none"
+                      }
                       onClick={() => {
                         const proceed = confirm.proceed;
                         // Close the dialog before the save starts:
@@ -1401,10 +1768,14 @@ export function Workbench() {
                   <button
                     type="button"
                     className="ed-button"
-                    disabled={busy}
+                    disabled={busy || recovery.kind === "unknown"}
                     onClick={() => {
                       const proceed = confirm.proceed;
-                      discard();
+                      // The discard is refused while an operation
+                      // is unresolved (the frozen request's
+                      // operations are the buffered edits); the
+                      // continuation must not run on a refusal.
+                      if (!discard()) return;
                       proceed(head.revisionId);
                     }}
                   >
@@ -1425,8 +1796,10 @@ export function Workbench() {
           <div className="ed-panel">
             <h2>Edit</h2>
             {selection ? (
-              <fieldset disabled={busy} className="ed-freeze">
-                <h3>{selectionLabel(selection)}</h3>
+              <fieldset
+                disabled={busy || recovery.kind === "unknown"}
+                className="ed-freeze"
+              >  <h3>{selectionLabel(selection)}</h3>
                 <PropertyForms
                   key={`${selectionKey(selection)}:${head.revisionId}:${formEpoch}`}
                   definition={workingDefinition}
@@ -1539,6 +1912,7 @@ export function Workbench() {
               requireClean(
                 proceed,
                 "Save or discard your edits before restoring a historical revision.",
+                { headWrite: true },
               )
             }
             onPreviewRevision={(revisionId) =>
@@ -1552,6 +1926,16 @@ export function Workbench() {
             }
             onRestored={handleRestored}
             busy={busy}
+            recoveryActive={recovery.kind !== "none"}
+            retainedOperation={
+              recovery.kind === "unknown" &&
+              recovery.operation.kind === "restore"
+                ? recovery.operation
+                : null
+            }
+            onRestoreLost={handleActionLost}
+            onRestoreResolved={handleActionResolved}
+            retrySignal={retrySignal}
             onAcquireMutation={acquireMutation}
             onReleaseMutation={releaseMutation}
           />

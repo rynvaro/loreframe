@@ -138,6 +138,8 @@ class FakeBackend {
   delaysByUrl = new Map<string, number>();
   /** Number of upcoming proposal apply/reject attempts that fail at transport level. */
   applyTransportFailures = 0;
+  /** Number of upcoming restore attempts that fail at transport level. */
+  restoreTransportFailures = 0;
   /** Number of upcoming creator session closes that fail with a 500. */
   closeCreatorFailures = 0;
   /** Creator/play session ids closed by the client. */
@@ -338,6 +340,10 @@ class FakeBackend {
         return jsonResponse(201, { workId, revisionId, parentRevisionId: head.id });
       }
       if (rest === "/restore" && method === "POST") {
+        if (this.restoreTransportFailures > 0) {
+          this.restoreTransportFailures -= 1;
+          throw new TypeError("network down");
+        }
         if (body.baseRevisionId !== work.headRevisionId) {
           return errorResponse(409, "stale_revision", "base revision is not the head", {
             currentHeadRevisionId: work.headRevisionId,
@@ -764,7 +770,9 @@ describe("workbench", () => {
 
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
-      expect(screen.getByText(/response was lost/)).toBeInTheDocument(),
+      expect(
+        screen.getByText(/Unresolved save for work work_1/),
+      ).toBeInTheDocument(),
     );
     // The buffer is kept: the edited title is still there.
     expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe(
@@ -1925,9 +1933,9 @@ describe("workbench", () => {
     );
   });
 
-  it("keeps a lost apply bound to its proposal: opening another proposal does not carry the retry", async () => {
+  it("keeps a lost apply bound to its proposal: opening another proposal is blocked until retry or abandon", async () => {
     const user = userEvent.setup();
-    const { backend } = setupBackend();
+    const { backend, calls } = setupBackend();
     render(<Workbench />);
     await createWorkThroughUi(user);
 
@@ -1957,24 +1965,101 @@ describe("workbench", () => {
     await user.click(screen.getByRole("button", { name: "Apply proposal" }));
     await waitFor(() =>
       expect(
-        screen.getByRole("button", { name: /Retry the same apply/ }),
+        screen.getByText(/Unresolved apply for proposal prop_1/),
       ).toBeInTheDocument(),
     );
-    // Opening prop_2 remounts the panel: the lost prop_1 action
-    // does not travel with it, and prop_2 can be applied normally.
+    // The unresolved action stays owned by the workbench: leaving
+    // the panel or opening another proposal is blocked, so the only
+    // retry handle cannot be unmounted away.
+    expect(
+      screen.getByRole("button", { name: "Back to proposals" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Review prop_2" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: /Retry the same apply/ }),
+    ).toBeInTheDocument();
+    // Prop_1 is still the selected proposal and its identity is
+    // preserved; retrying from the workbench notice replays the
+    // exact frozen request and the apply lands.
+    expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: /Retry the same apply/ }),
+    );
+    await waitFor(() =>
+      expect(screen.getByText(/Proposal applied as revision/)).toBeInTheDocument(),
+    );
+    // Navigation opens again: prop_2 can be reviewed now.
+    expect(
+      screen.getByRole("button", { name: "Review prop_2" }),
+    ).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "Review prop_2" }));
     await waitFor(() =>
       expect(screen.getByText(/Proposal prop_2 — status/)).toBeInTheDocument(),
     );
-    expect(
-      screen.queryByRole("button", { name: /Retry the same apply/ }),
-    ).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Apply proposal" })).toBeEnabled();
-    await user.click(screen.getByRole("button", { name: "Apply proposal" }));
-    await waitFor(() =>
-      expect(screen.getByText(/Proposal applied as revision/)).toBeInTheDocument(),
+    const applyCalls = calls.filter(
+      (c) =>
+        c.url.includes("/api/proposals/") &&
+        c.url.endsWith("/apply") &&
+        c.method === "POST",
     );
-    expect(screen.getByText(/prop_2 — base .* — applied/)).toBeInTheDocument();
+    expect(applyCalls).toHaveLength(2);
+  });
+
+  it("does not let a delayed P1 refetch replace P2", async () => {
+    const user = userEvent.setup();
+    const { backend } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // Two proposals: prop_1 and prop_2.
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "please make a proposal to add a new page",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText("Proposal review")).toBeInTheDocument(),
+    );
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "please make a proposal to add a new page",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText(/prop_2 — base .* — pending/)).toBeInTheDocument(),
+    );
+    await user.click(screen.getByRole("button", { name: "Review prop_1" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument(),
+    );
+    // Delay the authoritative refetch that reconciles a lost
+    // apply: while it is in flight the panel is still the
+    // selected one, and leaving it is blocked.
+    backend.delaysByUrl.set("GET /api/proposals/prop_1", 300);
+    backend.applyTransportFailures = 1;
+    await user.click(screen.getByRole("button", { name: "Apply proposal" }));
+    expect(
+      screen.getByRole("button", { name: "Back to proposals" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Review prop_2" }),
+    ).toBeDisabled();
+    await waitFor(() =>
+      expect(
+        screen.getByText(/Unresolved apply for proposal prop_1/),
+      ).toBeInTheDocument(),
+    );
+    // The late refetch resolved into the still-selected P1 panel;
+    // P2 was never selected and the retry handle is intact.
+    expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Review prop_2" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: /Retry the same apply/ }),
+    ).toBeInTheDocument();
   });
 
   it("retries a lost reject with the same frozen request", async () => {
@@ -2244,20 +2329,21 @@ describe("workbench", () => {
     ).toBeInTheDocument();
   });
 
-  it("does not retry a lost apply while a restore is pending", async () => {
+  it("does not start a restore while a lost apply is unresolved", async () => {
     const user = userEvent.setup();
     const { backend, calls } = setupBackend();
     render(<Workbench />);
     await createWorkThroughUi(user);
     await saveSecondRevisionAndPropose(user);
 
-    // Lose the apply response: the panel keeps the exact frozen
-    // request for an explicit retry.
+    // Lose the apply response: the workbench owns the unresolved
+    // action now; a restore is a conflicting head mutation and
+    // must not start until the apply is retried or abandoned.
     backend.applyTransportFailures = 1;
     await user.click(screen.getByRole("button", { name: "Apply proposal" }));
     await waitFor(() =>
       expect(
-        screen.getByRole("button", { name: /Retry the same apply/ }),
+        screen.getByText(/Unresolved apply for proposal prop_1/),
       ).toBeInTheDocument(),
     );
     await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
@@ -2266,18 +2352,29 @@ describe("workbench", () => {
         screen.getByRole("button", { name: "Restore as new head" }),
       ).toBeInTheDocument(),
     );
-    // Delay the restore: while it is pending, the lost-apply
-    // retry must not start — it used to bypass the gate entirely.
-    backend.delaysByUrl.set("POST /api/works/work_1/restore", 300);
+    expect(
+      screen.getByRole("button", { name: "Restore as new head" }),
+    ).toBeDisabled();
+    expect(screen.getByLabelText(/Work:/)).toBeDisabled();
+    // Retry the apply from the workbench notice: exactly one more
+    // apply, which lands; only then may the restore start.
+    await user.click(
+      screen.getByRole("button", { name: /Retry the same apply/ }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByText(/Proposal applied as revision rev_3/),
+      ).toBeInTheDocument(),
+    );
+    expect(
+      screen.getByRole("button", { name: "Restore as new head" }),
+    ).toBeEnabled();
     await user.click(
       screen.getByRole("button", { name: "Restore as new head" }),
     );
-    expect(
-      screen.getByRole("button", { name: /Retry the same apply/ }),
-    ).toBeDisabled();
     await waitFor(() =>
       expect(
-        screen.getByText(/Restored as new head revision rev_3/),
+        screen.getByText(/Restored as new head revision rev_4/),
       ).toBeInTheDocument(),
     );
     const applyCalls = () =>
@@ -2287,21 +2384,10 @@ describe("workbench", () => {
           c.url.endsWith("/apply") &&
           c.method === "POST",
       );
-    expect(applyCalls()).toHaveLength(1);
+    expect(applyCalls()).toHaveLength(2);
     expect(
       calls.filter((c) => c.url.endsWith("/restore") && c.method === "POST"),
     ).toHaveLength(1);
-    // The retry handle survived the refused attempt: retrying
-    // after the restore sends exactly one more apply, which the
-    // server rejects as stale (the restore moved the head past
-    // the proposal's base).
-    await user.click(
-      screen.getByRole("button", { name: /Retry the same apply/ }),
-    );
-    await waitFor(() =>
-      expect(screen.getByText(/Stale base/)).toBeInTheDocument(),
-    );
-    expect(applyCalls()).toHaveLength(2);
   });
 
   it("does not run a head reload while an apply is pending", async () => {
@@ -2371,5 +2457,173 @@ describe("workbench", () => {
     expect(
       screen.getByText("The Quiet Bookshop, Revised", { selector: "h2" }),
     ).toBeInTheDocument();
+  });
+
+  it("blocks restore and apply while a lost save is unresolved, then retries the save", async () => {
+    const user = userEvent.setup();
+    const { backend } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+    await saveSecondRevisionAndPropose(user);
+
+    // Lose the save response: the workbench owns the unresolved
+    // save, and no other head mutation may start meanwhile.
+    await user.click(screen.getByRole("button", { name: "Title" }));
+    const titleInput = screen.getByLabelText("Title") as HTMLInputElement;
+    await user.clear(titleInput);
+    await user.type(titleInput, "The Quiet Bookshop, Twice Revised");
+    backend.saveTransportFailures = 1;
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(
+        screen.getByText(/Unresolved save for work work_1/),
+      ).toBeInTheDocument(),
+    );
+    await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Restore as new head" }),
+      ).toBeInTheDocument(),
+    );
+    expect(
+      screen.getByRole("button", { name: "Restore as new head" }),
+    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Apply proposal" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    // Retry the same save from the workbench notice: it lands, the
+    // buffer clears, and the other actions are available again.
+    await user.click(
+      screen.getByRole("button", { name: "Retry the same save" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByText(/Saved as revision rev_/)).toBeInTheDocument(),
+    );
+    expect(
+      screen.getByRole("button", { name: "Restore as new head" }),
+    ).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Apply proposal" })).toBeEnabled();
+  });
+
+  it("retries a lost restore with the exact frozen request and blocks switching meanwhile", async () => {
+    const user = userEvent.setup();
+    const { backend, calls } = setupBackend();
+    const workBId = "work_2";
+    backend.works.set(workBId, {
+      id: workBId,
+      headRevisionId: "rev_b1",
+      revisions: [
+        { id: "rev_b1", parentId: null, source: "create", title: "Second Work", createdAt: "2026-12-05T00:00:00Z", definition: chatDefinition("Second Work", "Mira", "A patient shopkeeper.", "Welcome.") },
+      ],
+      proposals: [],
+    });
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // A second revision, so the first one is historical; then a
+    // dirty edit that the restore guard must resolve first.
+    await user.click(screen.getByRole("button", { name: "Title" }));
+    const titleInput = screen.getByLabelText("Title") as HTMLInputElement;
+    await user.clear(titleInput);
+    await user.type(titleInput, "The Quiet Bookshop, Revised");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Saved as revision rev_/)).toBeInTheDocument(),
+    );
+    // The title input remounts on save, so re-query it: typing
+    // into the pre-save element would hit a detached node.
+    await user.type(screen.getByLabelText("Title"), ", edited again");
+    await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Restore as new head" }),
+      ).toBeInTheDocument(),
+    );
+    backend.restoreTransportFailures = 1;
+    await user.click(screen.getByRole("button", { name: "Restore as new head" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument(),
+    );
+    await user.click(screen.getByRole("button", { name: "Discard and continue" }));
+    await waitFor(() =>
+      expect(
+        screen.getByText(/Unresolved restore of rev_1/),
+      ).toBeInTheDocument(),
+    );
+    // The work cannot be switched away and no edit can start
+    // while the restore is unresolved; the dirty buffer is gone
+    // (the guard discarded it) and the form shows the saved head.
+    expect(screen.getByLabelText(/Work:/)).toBeDisabled();
+    expect(screen.getByLabelText("Title")).toBeDisabled();
+    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe(
+      "The Quiet Bookshop, Revised",
+    );
+    // Retry from the workbench notice replays the exact frozen
+    // request: same URL, body and request id.
+    await user.click(
+      screen.getByRole("button", { name: /Retry the same restore/ }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByText(/Restored as new head revision rev_3/),
+      ).toBeInTheDocument(),
+    );
+    const restoreCalls = calls.filter(
+      (c) => c.url.endsWith("/restore") && c.method === "POST",
+    );
+    expect(restoreCalls).toHaveLength(2);
+    expect(restoreCalls[1].body).toBe(restoreCalls[0].body);
+    expect(screen.getByText("The Quiet Bookshop", { selector: "h2" })).toBeInTheDocument();
+  });
+
+  it("abandons a lost apply explicitly: head writes stay blocked until the head is reloaded", async () => {
+    const user = userEvent.setup();
+    const { backend, calls } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "please make a proposal to add a new page",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText("Proposal review")).toBeInTheDocument(),
+    );
+    backend.applyTransportFailures = 1;
+    await user.click(screen.getByRole("button", { name: "Apply proposal" }));
+    await waitFor(() =>
+      expect(
+        screen.getByText(/Unresolved apply for proposal prop_1/),
+      ).toBeInTheDocument(),
+    );
+    // Explicit abandonment is not a rollback: the notice warns
+    // the server may have committed, and the workbench moves to
+    // sync-required instead of pretending nothing happened.
+    await user.click(screen.getByRole("button", { name: "Abandon" }));
+    await user.click(screen.getByRole("button", { name: "Confirm abandon" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Head sync required/)).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/The server may have committed it/)).toBeInTheDocument();
+    // No new head write may start until the head is reloaded.
+    expect(screen.getByRole("button", { name: "Apply proposal" })).toBeDisabled();
+    // Reloading the authoritative head clears the marker; the
+    // proposal is still pending (the lost apply never reached the
+    // server), so it can be applied with a fresh request.
+    await user.click(screen.getByRole("button", { name: /Reload head/ }));
+    await waitFor(() =>
+      expect(screen.queryByText(/Head sync required/)).not.toBeInTheDocument(),
+    );
+    await user.click(screen.getByRole("button", { name: "Apply proposal" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Proposal applied as revision/)).toBeInTheDocument(),
+    );
+    const applyCalls = calls.filter(
+      (c) =>
+        c.url.includes("/api/proposals/") &&
+        c.url.endsWith("/apply") &&
+        c.method === "POST",
+    );
+    expect(applyCalls).toHaveLength(2);
   });
 });
