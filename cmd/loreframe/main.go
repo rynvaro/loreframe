@@ -17,11 +17,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"github.com/rynvaro/loreframe/internal/assets"
+	"github.com/rynvaro/loreframe/internal/storage"
 )
 
 // Config holds the service configuration. Values come from the environment
@@ -33,6 +33,9 @@ type Config struct {
 	Addr string
 	// DatabasePath is the SQLite file path. The file is created on first use.
 	DatabasePath string
+	// AssetCatalogPath is the approved asset catalog manifest. It is
+	// loaded and verified at startup (D7 section 5).
+	AssetCatalogPath string
 	// LLMBaseURL is the OpenAI-compatible API base URL.
 	LLMBaseURL string
 	// LLMModel is the configured model name. Empty means no live model.
@@ -45,15 +48,19 @@ type Config struct {
 // LoadConfig reads configuration from the environment using getenv.
 func LoadConfig(getenv func(string) string) Config {
 	cfg := Config{
-		Addr:         "127.0.0.1:8080",
-		DatabasePath: "./data/loreframe.db",
-		LLMBaseURL:   "https://api.openai.com/v1",
+		Addr:             "127.0.0.1:8080",
+		DatabasePath:     "./data/loreframe.db",
+		AssetCatalogPath: "./assets/catalog.json",
+		LLMBaseURL:       "https://api.openai.com/v1",
 	}
 	if v := getenv("LOREFRAME_ADDR"); v != "" {
 		cfg.Addr = v
 	}
 	if v := getenv("LOREFRAME_DB_PATH"); v != "" {
 		cfg.DatabasePath = v
+	}
+	if v := getenv("LOREFRAME_ASSET_CATALOG_PATH"); v != "" {
+		cfg.AssetCatalogPath = v
 	}
 	if v := getenv("LLM_BASE_URL"); v != "" {
 		cfg.LLMBaseURL = v
@@ -120,22 +127,16 @@ func serve(ctx context.Context, server *http.Server, listener net.Listener, shut
 }
 
 func run(ctx context.Context, cfg Config, logger *log.Logger) error {
-	if dir := filepath.Dir(cfg.DatabasePath); dir != "." && dir != "" {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("create database directory: %w", err)
-		}
-	}
-	db, err := sql.Open("sqlite", cfg.DatabasePath)
+	catalog, err := assets.Load(cfg.AssetCatalogPath)
 	if err != nil {
-		return fmt.Errorf("open database: %w", err)
+		return fmt.Errorf("load asset catalog: %w", err)
 	}
-	defer db.Close()
-	// One connection is enough for the single-user loopback service and
-	// keeps SQLite locking behavior simple.
-	db.SetMaxOpenConns(1)
-	if err := db.PingContext(ctx); err != nil {
-		return fmt.Errorf("ping database: %w", err)
+	store, err := storage.Open(ctx, cfg.DatabasePath, storage.WithCatalog(catalog))
+	if err != nil {
+		return err
 	}
+	defer store.Close()
+	db := store.DB()
 
 	listener, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
