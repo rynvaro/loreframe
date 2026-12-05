@@ -296,85 +296,27 @@ func (s *CreatorService) SendMessage(ctx context.Context, req CreatorMessageRequ
 // never happened. The caller (T10's host admission gate) retains
 // and fences the uncertain outcome by request identity; the durable
 // replay covers saved proposals only.
+// verifyTerminalPublication maps the shared terminal-publication
+// check to the creator's outcome_unavailable error: an inconsistent
+// terminal record has no safe outcome, and the caller retains the
+// exact admitted Run identity with it. The check itself lives in
+// terminal.go and is shared with the dialogue adapter.
+func verifyTerminalPublication(ref domain.RunRef, snap domain.RunSnapshot, session domain.SessionSnapshot) error {
+	if err := checkTerminalPublication(ref, snap, session); err != nil {
+		return creatorError("outcome_unavailable", "creator run outcome cannot be reconciled", ref, snap.Status)
+	}
+	return nil
+}
+
 func (s *CreatorService) reconcile(ctx context.Context, req CreatorMessageRequest, ref domain.RunRef, staging *creatorStaging, model *ContextModel) (*CreatorOutcome, error) {
 	snap, session, err := s.runtime.Reconcile(ctx, ref)
 	if err != nil {
 		return nil, creatorError("outcome_unavailable", "creator run outcome cannot be reconciled", ref, "")
 	}
 	if err := verifyTerminalPublication(ref, snap, session); err != nil {
-		return nil, err
+		return nil, creatorError("outcome_unavailable", "creator run outcome cannot be reconciled", ref, snap.Status)
 	}
 	return s.finalize(ctx, req, snap, staging, model)
-}
-
-// verifyTerminalPublication checks a terminal Run snapshot against
-// the Session snapshot that published it. D6 requires actual
-// terminal publication, not status alone: no Run may be active at
-// all while a terminal Run is reconciled (under the host gate the
-// reservation is released before reconciliation, so any active
-// reservation is inconsistent state, not just one matching this
-// ref); a Completed Run's final assistant message must be this
-// Run's message and must be published in the session history; and
-// an Isolate Failed/Cancelled Run must have published nothing of
-// itself. Inconsistent stored state is outcome_unavailable with the
-// exact ref: no save, no confirmed failure, and no new admission on
-// the caller's side.
-func verifyTerminalPublication(ref domain.RunRef, snap domain.RunSnapshot, session domain.SessionSnapshot) error {
-	unavailable := func() error {
-		return creatorError("outcome_unavailable", "creator run outcome cannot be reconciled", ref, snap.Status)
-	}
-	if snap.Ref != ref || session.ID != ref.SessionID {
-		return unavailable()
-	}
-	if !snap.Status.IsTerminal() {
-		return unavailable()
-	}
-	if session.ActiveRunID != "" {
-		return unavailable()
-	}
-	switch snap.Status {
-	case domain.RunStatusCompleted:
-		// Inconsistent stored evidence is uncertain, not a
-		// confirmed failure: a Completed Run without its final
-		// assistant message, with a final from another Run, or
-		// with the message unpublished, cannot be finalized
-		// honestly. The final message's own RunID must be this
-		// Run: a published message with the same ID from this
-		// Run does not make another Run's final ours.
-		if snap.FinalMessageID == "" {
-			return unavailable()
-		}
-		var final *domain.Message
-		for i := range snap.Transcript {
-			if snap.Transcript[i].ID == snap.FinalMessageID {
-				final = &snap.Transcript[i]
-				break
-			}
-		}
-		if final == nil || final.Role != domain.MessageRoleAssistant || final.RunID != ref.RunID {
-			return unavailable()
-		}
-		if !historyHas(session.History, final.ID, ref.RunID) {
-			return unavailable()
-		}
-		return nil
-	case domain.RunStatusFailed, domain.RunStatusCancelled:
-		// Under Isolate, a failed or cancelled Run publishes
-		// nothing: no message and no failure notice of this Run
-		// may appear in the session. Any publication is
-		// inconsistent stored state.
-		if historyHasRun(session.History, ref.RunID) {
-			return unavailable()
-		}
-		for i := range session.FailureNotices {
-			if session.FailureNotices[i].Ref == ref {
-				return unavailable()
-			}
-		}
-		return nil
-	default:
-		return unavailable()
-	}
 }
 
 // finalize turns a terminal Run snapshot into an outcome. It runs

@@ -120,6 +120,14 @@ const (
 	// CharacterMaxSteps bounds one character dialogue Run: a text
 	// only agent normally needs one model invocation.
 	CharacterMaxSteps = 1
+	// DefaultDialogueReconcileTimeout bounds the drain after an
+	// interrupted dialogue wait: the adapter requests cancellation
+	// and waits at most this long for the Run to terminate before
+	// reconciling the stored snapshots. It is at least the single
+	// invocation timeout, so a cooperative cancellation has time
+	// to land; a Run still in flight afterwards is reported
+	// uncertain rather than waited on without bound.
+	DefaultDialogueReconcileTimeout = 60 * time.Second
 	// CreatorMaxSteps bounds one creator Run, which may iterate over
 	// scoped tools.
 	CreatorMaxSteps = 16

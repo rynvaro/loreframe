@@ -1,6 +1,10 @@
 package agent
 
-import "github.com/rynvaro/axiom/domain"
+import (
+	"errors"
+
+	"github.com/rynvaro/axiom/domain"
+)
 
 // Shared terminal-reconciliation helpers, owned by T08 (#37). The
 // dialogue path (T07) and the creator path (T08) both reconcile a
@@ -64,6 +68,78 @@ const (
 	// terminalFailureStorage is a storage failure.
 	terminalFailureStorage
 )
+
+// checkTerminalPublication checks a terminal Run snapshot against
+// the Session snapshot that published it. It is the single
+// implementation both the dialogue path (T07) and the creator path
+// (T08) use, so the two callers cannot drift apart on terminal
+// identity. D6 requires actual terminal publication, not status
+// alone: no Run may be active at all while a terminal Run is
+// reconciled (under the host gate the reservation is released
+// before reconciliation, so any active reservation is inconsistent
+// state, not just one matching this ref); a Completed Run's final
+// assistant message must be this Run's message and must be
+// published in the session history; and an Isolate Failed/Cancelled
+// Run must have published nothing of itself (no message and no
+// failure notice). It returns nil when the stored evidence is
+// consistent; otherwise it returns an error naming the
+// inconsistency. Callers map any inconsistency to their own
+// uncertain outcome with the exact ref. The function is pure over
+// the snapshots and owns no state.
+func checkTerminalPublication(ref domain.RunRef, snap domain.RunSnapshot, session domain.SessionSnapshot) error {
+	if snap.Ref != ref || session.ID != ref.SessionID {
+		return errors.New("agent: terminal record is for another run or session")
+	}
+	if !snap.Status.IsTerminal() {
+		return errors.New("agent: run is not terminal")
+	}
+	if session.ActiveRunID != "" {
+		return errors.New("agent: a run is still active")
+	}
+	switch snap.Status {
+	case domain.RunStatusCompleted:
+		// Inconsistent stored evidence is uncertain, not a
+		// confirmed failure: a Completed Run without its final
+		// assistant message, with a final from another Run, or
+		// with the message unpublished, cannot be finalized
+		// honestly. The final message's own RunID must be this
+		// Run: a published message with the same ID from this
+		// Run does not make another Run's final ours.
+		if snap.FinalMessageID == "" {
+			return errors.New("agent: completed run has no final message")
+		}
+		var final *domain.Message
+		for i := range snap.Transcript {
+			if snap.Transcript[i].ID == snap.FinalMessageID {
+				final = &snap.Transcript[i]
+				break
+			}
+		}
+		if final == nil || final.Role != domain.MessageRoleAssistant || final.RunID != ref.RunID {
+			return errors.New("agent: final message is not this run's assistant message")
+		}
+		if !historyHas(session.History, final.ID, ref.RunID) {
+			return errors.New("agent: final message is not published in session history")
+		}
+		return nil
+	case domain.RunStatusFailed, domain.RunStatusCancelled:
+		// Under Isolate, a failed or cancelled Run publishes
+		// nothing: no message and no failure notice of this Run
+		// may appear in the session. Any publication is
+		// inconsistent stored state.
+		if historyHasRun(session.History, ref.RunID) {
+			return errors.New("agent: failed run published session history")
+		}
+		for i := range session.FailureNotices {
+			if session.FailureNotices[i].Ref == ref {
+				return errors.New("agent: failed run published a failure notice")
+			}
+		}
+		return nil
+	default:
+		return errors.New("agent: unknown terminal run status")
+	}
+}
 
 // classifyTerminalFailure maps a pinned Axiom terminal RunError to
 // the shared class. The pinned messages are fixed strings in the

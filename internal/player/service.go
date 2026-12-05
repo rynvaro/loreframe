@@ -281,7 +281,7 @@ func (s *Service) replayCreation(ctx context.Context, rec *creationRecord) (*Sta
 			return nil, errRequest(CodeSessionClosed, "session %q is closed for cleanup", sess.id)
 		}
 		if uncertain {
-			return nil, errRequest(CodeOutcomeUnavailable, "session %q has an unreconciled dialogue outcome", sess.id)
+			return nil, uncertainFenceError(sess.id, sess.uncertainRun())
 		}
 		return nil, errOperation(CodeBusy, "session %q has an operation in flight", sess.id)
 	}
@@ -294,7 +294,7 @@ func (s *Service) replayCreation(ctx context.Context, rec *creationRecord) (*Sta
 	}
 	defer sess.gate.Unlock()
 	if _, _, uncertain := sess.lifecycleState(); uncertain {
-		return nil, errRequest(CodeOutcomeUnavailable, "session %q has an unreconciled dialogue outcome", sess.id)
+		return nil, uncertainFenceError(sess.id, sess.uncertainRun())
 	}
 	values, err := sess.def.DefaultValues()
 	if err != nil {
@@ -491,7 +491,7 @@ func (s *Service) Inspect(ctx context.Context, sessionID string) (*SessionSnapsh
 			return nil, errRequest(CodeSessionClosed, "session %q is closed for cleanup", sessionID)
 		}
 		if uncertain {
-			return nil, errRequest(CodeOutcomeUnavailable, "session %q has an unreconciled dialogue outcome", sessionID)
+			return nil, uncertainFenceError(sessionID, sess.uncertainRun())
 		}
 		return s.snapshot(sess, true)
 	}
@@ -503,7 +503,7 @@ func (s *Service) Inspect(ctx context.Context, sessionID string) (*SessionSnapsh
 	}
 	defer sess.gate.Unlock()
 	if _, _, uncertain := sess.lifecycleState(); uncertain {
-		return nil, errRequest(CodeOutcomeUnavailable, "session %q has an unreconciled dialogue outcome", sessionID)
+		return nil, uncertainFenceError(sessionID, sess.uncertainRun())
 	}
 	return s.snapshot(sess, false)
 }
@@ -568,7 +568,7 @@ func (s *Service) Close(ctx context.Context, sessionID string) error {
 	}
 	if uncertain {
 		sess.gate.Unlock()
-		return errRequest(CodeOutcomeUnavailable, "session %q has an unreconciled dialogue outcome", sessionID)
+		return uncertainFenceError(sessionID, sess.uncertainRun())
 	}
 	return s.closeLocked(ctx, sess)
 }
