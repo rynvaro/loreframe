@@ -7,7 +7,7 @@
 // 422 no-valid-candidate, restore and play entry.
 
 import { StrictMode } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { Workbench } from "./Workbench";
@@ -686,16 +686,38 @@ class FakeBackend {
 function setupBackend() {
   const backend = new FakeBackend();
   const calls: { url: string; method: string; body: string | undefined }[] = [];
+  // Hold an individual GET response after the backend has produced it.
+  // This makes selection/mutation interleavings deterministic without sleeps.
+  const heldReads = new Map<string, () => Promise<void>>();
+  const holdNextRead = (url: string) => {
+    let release!: () => void;
+    let started!: () => void;
+    let finished!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const requested = new Promise<void>((resolve) => { started = resolve; });
+    const returned = new Promise<void>((resolve) => { finished = resolve; });
+    heldReads.set(url, async () => {
+      started();
+      await gate;
+      finished();
+    });
+    return { requested, release, returned };
+  };
   const fetchFn = vi.fn(async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
     calls.push({
       url,
-      method: init?.method ?? "GET",
+      method,
       body: typeof init?.body === "string" ? init.body : undefined,
     });
-    return backend.handle(url, init);
+    const hold = method === "GET" ? heldReads.get(url) : undefined;
+    if (hold) heldReads.delete(url);
+    const response = await backend.handle(url, init);
+    if (hold) await hold();
+    return response;
   });
   vi.stubGlobal("fetch", fetchFn);
-  return { backend, calls, fetchFn };
+  return { backend, calls, fetchFn, holdNextRead };
 }
 
 async function createWorkThroughUi(user: ReturnType<typeof userEvent.setup>) {
@@ -2060,6 +2082,113 @@ describe("workbench", () => {
     expect(
       screen.getByRole("button", { name: /Retry the same apply/ }),
     ).toBeInTheDocument();
+  });
+
+  it.each(["manual", "creator"] as const)(
+    "keeps the unresolved proposal owner when an earlier %s selection returns late",
+    async (selectionSource) => {
+      const user = userEvent.setup();
+      const { backend, calls, holdNextRead } = setupBackend();
+      render(<Workbench />);
+      await createWorkThroughUi(user);
+      const propose = async () => {
+        await user.type(
+          screen.getByLabelText("Message to the creator"),
+          "please make a proposal to add a new page",
+        );
+        await user.click(screen.getByRole("button", { name: "Send" }));
+      };
+      await propose();
+      await waitFor(() =>
+        expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument(),
+      );
+
+      if (selectionSource === "manual") {
+        await propose();
+        await waitFor(() =>
+          expect(screen.getByText(/Proposal prop_2 — status/)).toBeInTheDocument(),
+        );
+        await user.click(screen.getByRole("button", { name: "Review prop_1" }));
+        await waitFor(() =>
+          expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument(),
+        );
+      }
+
+      const held = holdNextRead("/api/proposals/prop_2");
+      try {
+        if (selectionSource === "manual") {
+          await user.click(screen.getByRole("button", { name: "Review prop_2" }));
+        } else {
+          await propose();
+        }
+        await held.requested;
+        expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument();
+
+        backend.applyTransportFailures = 1;
+        await user.click(screen.getByRole("button", { name: "Apply proposal" }));
+        await waitFor(() =>
+          expect(screen.getByText(/Unresolved apply for proposal prop_1/)).toBeInTheDocument(),
+        );
+
+        // The earlier P2 read is now stale, despite being the most recent
+        // selection request before P1 acquired the exclusive token.
+        await act(async () => {
+          held.release();
+          await held.returned;
+        });
+        expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument();
+        expect(screen.queryByText(/Proposal prop_2 — status/)).not.toBeInTheDocument();
+        await user.click(screen.getByRole("button", { name: /Retry the same apply/ }));
+        await waitFor(() =>
+          expect(screen.getByText(/Proposal applied as revision/)).toBeInTheDocument(),
+        );
+        expect(screen.queryByText(/Unresolved apply for proposal/)).not.toBeInTheDocument();
+        const decisions = calls.filter(
+          (c) => c.method === "POST" && /\/api\/proposals\/[^/]+\/(apply|reject)$/.test(c.url),
+        );
+        expect(decisions).toHaveLength(2);
+        expect(decisions[0].url).toBe("/api/proposals/prop_1/apply");
+        expect(decisions[1]).toEqual(decisions[0]);
+      } finally {
+        held.release();
+      }
+    },
+  );
+
+  it("invalidates a pending proposal selection when returning to the list", async () => {
+    const user = userEvent.setup();
+    const { holdNextRead } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+    for (const id of ["prop_1", "prop_2"]) {
+      await user.type(
+        screen.getByLabelText("Message to the creator"),
+        "please make a proposal to add a new page",
+      );
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() =>
+        expect(screen.getByText(new RegExp("Proposal " + id + " — status"))).toBeInTheDocument(),
+      );
+    }
+    const held = holdNextRead("/api/proposals/prop_1");
+    try {
+      await user.click(screen.getByRole("button", { name: "Review prop_1" }));
+      await held.requested;
+      await user.click(screen.getByRole("button", { name: "Back to proposals" }));
+      expect(screen.queryByText("Proposal review")).not.toBeInTheDocument();
+      await act(async () => {
+        held.release();
+        await held.returned;
+      });
+      expect(screen.queryByText("Proposal review")).not.toBeInTheDocument();
+      // The fence does not block a subsequent explicit selection.
+      await user.click(screen.getByRole("button", { name: "Review prop_1" }));
+      await waitFor(() =>
+        expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument(),
+      );
+    } finally {
+      held.release();
+    }
   });
 
   it("retries a lost reject with the same frozen request", async () => {
