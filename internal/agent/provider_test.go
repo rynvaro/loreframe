@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -110,5 +111,18 @@ func TestNewRuntimeRequiresSessionDeleter(t *testing.T) {
 func TestNewRuntimeRejectsUnconfiguredProvider(t *testing.T) {
 	if _, err := NewRuntime(ProviderConfig{BaseURL: "https://api.openai.com/v1"}); err == nil {
 		t.Error("NewRuntime() = nil, want a configuration error")
+	}
+}
+
+// TestProviderHTTPClientNilTransport covers the nil base transport
+// path: a configured or default client without a Transport still
+// gets a working client, with NewTraceTransport substituting
+// http.DefaultTransport for the nil base.
+func TestProviderHTTPClientNilTransport(t *testing.T) {
+	for _, client := range []*http.Client{nil, {}} {
+		got := providerHTTPClient(ProviderConfig{HTTPClient: client}, nil)
+		if got == nil || got.Transport == nil {
+			t.Errorf("providerHTTPClient(%v) = Transport nil, want a non-nil transport", client)
+		}
 	}
 }
