@@ -1,4 +1,4 @@
-import type { FeedEntry, FeedPage } from "./contracts";
+import type { FeedEntry, FeedPage } from "../api";
 
 export async function readPages<T extends { nextCursor?: string }>(
   load: (cursor?: string) => Promise<T>,

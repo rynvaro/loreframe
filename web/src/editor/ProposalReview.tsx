@@ -20,7 +20,7 @@ import {
   TransportError,
   type FrozenRequest,
   type ProposalDetail,
-} from "./api";
+} from "../api";
 import type { HeadOperation, RetrySignal } from "./Workbench";
 
 export interface ProposalReviewProps {

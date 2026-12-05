@@ -13,7 +13,7 @@ import {
   LoreFrameClient,
   TransportError,
   type AssetSummary,
-} from "./api";
+} from "../api";
 
 export interface CreateWorkProps {
   client: LoreFrameClient;

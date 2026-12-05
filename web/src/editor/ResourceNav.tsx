@@ -5,7 +5,7 @@
 // Adding a resource emits its upsert operation into the edit buffer
 // immediately; nothing is saved until the author saves.
 
-import type { WorkDefinition } from "./api";
+import type { WorkDefinition } from "../api";
 import type { ResourceSelection } from "./PropertyForms";
 
 export type AddKind =

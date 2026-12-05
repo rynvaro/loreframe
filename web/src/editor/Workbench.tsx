@@ -46,7 +46,7 @@ import {
   type RevisionDetail,
   type WorkDefinition,
   type WorkSummary,
-} from "./api";
+} from "../api";
 import {
   applyOperations,
   buildManualSaveBody,

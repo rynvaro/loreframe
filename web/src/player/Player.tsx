@@ -1,8 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { describeApiError, type PlayStartResult } from "../editor/api";
+import { describeApiError, type FeedEntry, type PlayStartResult, type TracePage } from "../api";
 import { createViewAssetResolver, PageRenderer } from "../renderer";
 import { awaitsCommitFeed, PlayerController, type PlayerAPI } from "./controller";
-import type { FeedEntry, TracePage } from "./contracts";
 import "./player.css";
 
 function eventFeedback(entry: Extract<FeedEntry, { kind: "action" }>) {

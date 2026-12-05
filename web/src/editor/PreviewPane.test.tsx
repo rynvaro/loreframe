@@ -7,7 +7,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import { LoreFrameClient, type WorkDefinition } from "./api";
+import { LoreFrameClient, type WorkDefinition } from "../api";
 import { PreviewPane, validatePreviewIdentity, type PreviewChoice } from "./PreviewPane";
 
 function twoPageDefinition(): WorkDefinition {

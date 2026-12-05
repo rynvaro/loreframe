@@ -35,7 +35,7 @@ import type {
   WorkDefinition,
   WorkElement,
   WorldbookEntry,
-} from "./api";
+} from "../api";
 import {
   isRawNumber,
   literalText,

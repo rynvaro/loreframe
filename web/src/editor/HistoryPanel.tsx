@@ -22,7 +22,7 @@ import {
   type FrozenRequest,
   type RevisionDetail,
   type RevisionSummary,
-} from "./api";
+} from "../api";
 import type { HeadOperation, RetrySignal } from "./Workbench";
 
 export interface HistoryPanelProps {
