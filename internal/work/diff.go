@@ -62,6 +62,16 @@ type Diff struct {
 	ElementOrder []ElementOrderChange `json:"elementOrder"`
 }
 
+// MaxDiffBytes bounds the canonical serialized Diff between two
+// definitions that are each within MaxWorkBytes (D7 section 9:
+// candidate/diff storage must be bounded). Every ResourceChange carries
+// full before/after values, so the worst case (every resource replaced)
+// holds the whole base plus the whole candidate; the 64 KiB margin
+// covers change envelopes, field paths and element order lists.
+// It is derived from MaxWorkBytes rather than configured separately,
+// so raising the candidate limit cannot make valid diffs unstorable.
+const MaxDiffBytes = 2*MaxWorkBytes + 64<<10
+
 // Empty reports whether the candidate is identical to the base.
 func (d *Diff) Empty() bool { return len(d.Changes) == 0 && len(d.ElementOrder) == 0 }
 

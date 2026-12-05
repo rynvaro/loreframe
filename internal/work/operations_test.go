@@ -74,7 +74,7 @@ func TestDecodeOperationsRejects(t *testing.T) {
 		src  string
 		code string
 	}{
-		"not array":     {`{"op":"set_title","title":"x"}`, CodeInvalidInput},
+		"not array":     {`{"op":"set_title","title":"x"}`, CodeMalformedRequest},
 		"empty":         {`[]`, CodeInvalidInput},
 		"unknown op":    {`[{"op":"delete_page","id":"p"}]`, CodeInvalidInput},
 		"missing op":    {`[{"title":"x"}]`, CodeInvalidInput},
@@ -83,9 +83,9 @@ func TestDecodeOperationsRejects(t *testing.T) {
 		"unknown field": {`[{"op":"set_title","title":"x","bogus":1}]`, CodeInvalidInput},
 		"null field":    {`[{"op":"set_title","title":null}]`, CodeInvalidInput},
 		"duplicate key": {`[{"op":"set_title","title":"a","title":"b"}]`, CodeDuplicateKey},
-		"trailing data": {`[{"op":"set_title","title":"x"}] []`, CodeInvalidInput},
+		"trailing data": {`[{"op":"set_title","title":"x"}] []`, CodeMalformedRequest},
 		"page elements": {`[{"op":"upsert_page","id":"p","page":{"title":"t","layout":{"kind":"chat"},"elements":[]}}]`, CodeInvalidInput},
-		"malformed":     {`[{"op":`, CodeInvalidInput},
+		"malformed":     {`[{"op":`, CodeMalformedRequest},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -135,6 +135,34 @@ func TestDecodeOperationsBatchLimit(t *testing.T) {
 	}
 	if !strings.Contains(d.Message, "65") || !strings.Contains(d.Message, "64") {
 		t.Fatalf("message %q should name count and limit", d.Message)
+	}
+}
+
+// paddedBatch returns a valid one-operation batch of exactly n bytes,
+// padded with trailing whitespace inside the array.
+func paddedBatch(t *testing.T, n int) []byte {
+	t.Helper()
+	const head = `[{"op":"set_title","title":"x"}`
+	if n < len(head)+1 {
+		t.Fatalf("paddedBatch: n = %d too small", n)
+	}
+	return []byte(head + strings.Repeat(" ", n-len(head)-1) + "]")
+}
+
+func TestDecodeOperationsByteLimit(t *testing.T) {
+	if MaxOperationBatchBytes != 1<<20-4<<10 {
+		t.Fatalf("MaxOperationBatchBytes = %d, want 1 MiB - 4 KiB (D7 section 9)", MaxOperationBatchBytes)
+	}
+	if _, err := DecodeOperations(paddedBatch(t, MaxOperationBatchBytes)); err != nil {
+		t.Fatalf("batch at byte limit: %v", err)
+	}
+	_, err := DecodeOperations(paddedBatch(t, MaxOperationBatchBytes+1))
+	if err == nil {
+		t.Fatal("want byte limit error")
+	}
+	d := firstDetail(t, err)
+	if d.Code != CodeRequestTooLarge || d.Path != "operations" {
+		t.Fatalf("detail = %+v, want request_too_large at operations", d)
 	}
 }
 

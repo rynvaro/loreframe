@@ -29,6 +29,12 @@ const (
 // value is the initial "Operations per batch" limit in D7 section 9.
 const MaxOperations = 64
 
+// MaxOperationBatchBytes bounds the encoded operations array. It stays
+// below the 1 MiB JSON request body limit in D7 section 9, leaving
+// 4 KiB for the enclosing request fields (requestId, baseRevisionId).
+// The resulting candidate is separately bounded by MaxWorkBytes.
+const MaxOperationBatchBytes = 1<<20 - 4<<10
+
 // opFields lists, per operation, the exact set of fields besides
 // "op" that must be present. Any other field is rejected.
 var opFields = map[OpName][]string{
@@ -93,18 +99,20 @@ func opPath(i int) string { return fmt.Sprintf("operations[%d]", i) }
 // fields that are missing or not allowed for the operation. All
 // operation problems are reported at once.
 func DecodeOperations(data []byte) ([]Operation, error) {
-	fail := func(path, msg string) error {
-		return &ValidationError{Details: []FieldError{{Path: path, Code: CodeInvalidInput, Message: msg}}}
+	failCode := func(code, path, msg string) error {
+		return &ValidationError{Details: []FieldError{{Path: path, Code: code, Message: msg}}}
 	}
-	if len(data) > MaxWorkBytes {
-		return nil, fail("operations", fmt.Sprintf("operation batch is %d bytes, over the %d byte limit", len(data), MaxWorkBytes))
+	fail := func(path, msg string) error { return failCode(CodeInvalidInput, path, msg) }
+	malformed := func(msg string) error { return failCode(CodeMalformedRequest, "operations", msg) }
+	if len(data) > MaxOperationBatchBytes {
+		return nil, failCode(CodeRequestTooLarge, "operations", fmt.Sprintf("operation batch is %d bytes, over the %d byte limit", len(data), MaxOperationBatchBytes))
 	}
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || trimmed[0] != '[' {
-		return nil, fail("operations", "operations must be a JSON array")
+		return nil, malformed("operations must be a JSON array")
 	}
 	if !json.Valid(trimmed) {
-		return nil, fail("operations", "malformed operations: invalid JSON")
+		return nil, malformed("malformed operations: invalid JSON")
 	}
 	if err := CheckDuplicateKeys(trimmed); err != nil {
 		return nil, &ValidationError{Details: []FieldError{{Path: "operations", Code: CodeDuplicateKey, Message: err.Error()}}}
@@ -112,10 +120,10 @@ func DecodeOperations(data []byte) ([]Operation, error) {
 	var raws []json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	if err := dec.Decode(&raws); err != nil {
-		return nil, fail("operations", fmt.Sprintf("malformed operations: %v", err))
+		return nil, malformed(fmt.Sprintf("malformed operations: %v", err))
 	}
 	if dec.More() {
-		return nil, fail("operations", "unexpected trailing data")
+		return nil, malformed("unexpected trailing data")
 	}
 	if len(raws) == 0 {
 		return nil, fail("operations", "operation batch must not be empty")

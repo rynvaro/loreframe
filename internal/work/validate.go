@@ -10,8 +10,20 @@ import (
 // Validation error codes. They mirror the D7 error envelope: a code,
 // a human-readable message and field details with JSON paths.
 const (
-	// CodeInvalidInput covers malformed input, unknown kinds, empty
-	// required values, invalid IDs and exceeded limits.
+	// CodeRequestTooLarge covers an input document or operation batch
+	// over its byte limit, before any decoding (D7 413).
+	CodeRequestTooLarge = "request_too_large"
+	// CodeMalformedRequest covers input that is not well-formed JSON
+	// of the expected top-level shape, including trailing data (D7 400).
+	CodeMalformedRequest = "malformed_request"
+	// CodeCandidateTooLarge covers a decoded or operation-produced
+	// candidate whose canonical serialized form exceeds MaxWorkBytes.
+	// The request itself was acceptable; the resulting content is not
+	// (D7 422), so it is distinct from CodeRequestTooLarge.
+	CodeCandidateTooLarge = "candidate_too_large"
+	// CodeInvalidInput covers well-formed input with invalid values:
+	// unknown kinds or operations, missing or disallowed fields, empty
+	// required values, invalid IDs and exceeded count limits.
 	CodeInvalidInput = "invalid_input"
 	// CodeInvalidWork covers definition-level problems.
 	CodeInvalidWork = "invalid_work"
@@ -88,7 +100,8 @@ type Catalog interface {
 //
 // Validate also enforces the canonical serialized work bound: a
 // definition whose marshaled JSON exceeds MaxWorkBytes is rejected
-// with a single size error before any other semantic validation runs,
+// with a single candidate_too_large error before any other semantic
+// validation runs,
 // so an over-limit candidate cannot be reported as a pile of
 // unrelated problems.
 //
@@ -111,7 +124,7 @@ func Validate(def *WorkDefinition, catalog Catalog) error {
 		if len(data) > MaxWorkBytes {
 			return &ValidationError{Details: []FieldError{{
 				Path:    "$",
-				Code:    CodeInvalidInput,
+				Code:    CodeCandidateTooLarge,
 				Message: fmt.Sprintf("work definition is %d bytes, over the %d byte limit", len(data), MaxWorkBytes),
 			}}}
 		}
