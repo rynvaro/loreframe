@@ -584,6 +584,10 @@ export function Workbench() {
   }, [head, buffer, baseDefinition]);
 
   const operationsText = useMemo(() => serializeOperations(buffer), [buffer]);
+  const staleDraft = buffer.length > 0 && bufferBase !== null &&
+    (bufferBase !== head?.revisionId ||
+      (inspectedHead !== null && inspectedHead !== bufferBase));
+  const editsBlocked = busy || recovery.kind !== "none";
 
   const requireClean = useCallback(
     (
@@ -632,15 +636,19 @@ export function Workbench() {
         message,
         proceed,
         allowSave:
-          rec.kind === "none" ? (opts?.allowSave ?? true) : false,
+          rec.kind === "none" && !staleDraft ? (opts?.allowSave ?? true) : false,
       });
     },
-    [dirty, bufferBase, head],
+    [dirty, bufferBase, head, staleDraft],
   );
 
   const save = useCallback(
     async (after?: (savedRevisionId: string) => void, frozen?: FrozenRequest) => {
       if (!head || !openWorkId) return;
+      if (!frozen && (formInvalid || staleDraft)) {
+        setError("Correct invalid input or discard the stale draft before saving.");
+        return;
+      }
       // A fresh save while any head operation's outcome is unknown
       // would risk a conflicting write against a head the lost one
       // may have committed: only a retry with the frozen request
@@ -753,6 +761,11 @@ export function Workbench() {
           // to run it against.
           if (!isCurrent(gen, workId)) return;
           setCommittedRevisionId(result.revisionId);
+          setRecoveryState({
+            kind: "sync-required", workId, generation: gen,
+            committedRevisionId: result.revisionId,
+            reason: "The save committed, but the current head could not be read.",
+          });
           if (frozenOperationsText(effective) === operationsText) {
             setBuffer([]);
             setBufferBase(null);
@@ -794,6 +807,10 @@ export function Workbench() {
               .currentHeadRevisionId ?? "",
           );
           setStaleHead(current);
+          setRecoveryState({
+            kind: "sync-required", workId, generation: gen,
+            reason: "The save base is stale; reload the authoritative head.",
+          });
           setError(
             `Stale base: ${describeApiError(err)} The head moved${current ? ` to ${current}` : ""}. Reload the head and reconcile explicitly; the buffer is kept and never auto-rebased.`,
           );
@@ -808,7 +825,7 @@ export function Workbench() {
         after(continuationRevisionId);
       }
     },
-    [client, openWorkId, head, bufferBase, operationsText, isCurrent, acquireMutation, releaseMutation, admissionRefusal, setRecoveryState],
+    [client, openWorkId, head, bufferBase, operationsText, isCurrent, acquireMutation, releaseMutation, admissionRefusal, setRecoveryState, formInvalid, staleDraft],
   );
 
   const discard = useCallback((): boolean => {
@@ -827,6 +844,7 @@ export function Workbench() {
     setBuffer([]);
     setBufferBase(null);
     setBaseDefinition(null);
+    setInspectedHead(null);
     // Remount the forms so invalid draft text is cleared too.
     setFormEpoch((epoch) => epoch + 1);
     setFormInvalid(false);
@@ -837,6 +855,10 @@ export function Workbench() {
 
   const reloadHead = useCallback(async () => {
     if (!openWorkId) return;
+    if (formInvalid) {
+      setError("Correct or explicitly discard invalid input before reloading the head.");
+      return;
+    }
     // Exclusive admission, like save: the reload is a head
     // operation, and a second head read resolving after the first
     // would let an older snapshot replace a newer one. Reload is
@@ -858,38 +880,34 @@ export function Workbench() {
       const work = await client.getWork(workId);
       const detail = await client.getRevision(workId, work.headRevisionId);
       if (!isCurrent(gen, workId)) return;
-      // The buffer state is read at completion time, never the
-      // length captured at invocation: an edit started during the
-      // read (before the gate existed, or via a programmatic
-      // caller) must not be silently rebased by installing the
-      // new head under it. The gate freezes edits during the read;
-      // the ref check is the second guard.
-      if (bufferRef.current.length > 0) {
-        // Inspect only: the buffer stays tied to its original base.
-        // Installing the new head here would silently rebase the
-        // buffer onto it, so the next save would commit against a
-        // base the author never reconciled.
+      // Install the authoritative head independently of the pinned draft.
+      // A dirty draft still renders and previews against its original base.
+      // If the base is stale, Save is disabled until explicit discard.
+      const proposal = selectedProposalRef.current;
+      const refreshed = proposal
+        ? await client.getProposal(proposal.proposalId)
+        : null;
+      if (!isCurrent(gen, workId)) return;
+      setHead(detail);
+      setStaleHead(null);
+      setCommittedRevisionId(null);
+      setError(null);
+      if (bufferRef.current.length > 0 && bufferBase !== detail.revisionId) {
         setInspectedHead(detail.revisionId);
         setNotice(
           `The current head is ${detail.revisionId}; your edits are still based on ${bufferBase ?? head?.revisionId}. Discard the buffer to work from the new head.`,
         );
       } else {
-        setHead(detail);
         setPreviewChoice({ kind: "revision", revisionId: detail.revisionId });
         setInspectedHead(null);
         setNotice(`Reloaded head ${detail.revisionId}.`);
-        // A successful authoritative reload is what a
-        // sync-required marker waits for: the head is now known
-        // current, so the marker clears. (An inspect-only reload
-        // with a dirty buffer does not install the head and keeps
-        // the marker.)
-        if (
-          recoveryRef.current.kind === "sync-required" &&
-          recoveryRef.current.workId === workId &&
-          recoveryRef.current.generation === gen
-        ) {
-          setRecoveryState({ kind: "none" });
-        }
+      }
+      // Abandoned proposal decisions may already be terminal on the server.
+      if (refreshed) setSelectedProposal(refreshed);
+      await loadProposals(workId, gen);
+      if (!isCurrent(gen, workId)) return;
+      if (recoveryRef.current.kind === "sync-required") {
+        setRecoveryState({ kind: "none" });
       }
     } catch (err) {
       if (!isCurrent(gen, workId)) return;
@@ -897,7 +915,7 @@ export function Workbench() {
     } finally {
       releaseMutation(token);
     }
-  }, [client, openWorkId, bufferBase, head, isCurrent, acquireReload, admissionRefusal, setRecoveryState, releaseMutation]);
+  }, [client, openWorkId, bufferBase, head, isCurrent, acquireReload, admissionRefusal, setRecoveryState, releaseMutation, formInvalid, loadProposals]);
 
   const onOperation = useCallback(
     (op: Operation) => {
@@ -909,12 +927,12 @@ export function Workbench() {
       // (fieldset) while busy or unresolved; this is the backstop
       // for programmatic callers.
       if (mutationTokenRef.current !== null) return;
-      if (recoveryRef.current.kind === "unknown") return;
+      if (recoveryRef.current.kind !== "none") return;
       // The first operation pins the buffer's base to the current
       // head: its revision id and its definition together, so the
       // working definition never mixes old-base operations with a
       // newer head.
-      if (bufferBase === null) {
+      if (buffer.length === 0) {
         setBufferBase(head?.revisionId ?? null);
         setBaseDefinition(head?.definition ?? null);
       }
@@ -940,13 +958,13 @@ export function Workbench() {
       });
       setNotice(null);
     },
-    [head, bufferBase, workingDefinition],
+    [head, buffer.length, workingDefinition],
   );
 
   const onRemoveElement = useCallback(
     (pageId: string, elementId: string) => {
       if (mutationTokenRef.current !== null) return;
-      if (recoveryRef.current.kind === "unknown") return;
+      if (recoveryRef.current.kind !== "none") return;
       // Removing a resource routes through the same draft guard as
       // selection and adding: an invalid form must be fixed or
       // discarded first, or the removal would unmount the form and
@@ -965,9 +983,13 @@ export function Workbench() {
       // reject the save (the element does not exist in the base).
       // An element that exists in the base keeps its remove.
       const inBase =
-        head?.definition.pages[pageId]?.elements.some(
+        (buffer.length > 0 ? baseDefinition : head?.definition)?.pages[pageId]?.elements.some(
           (element) => element.id === elementId,
         ) ?? false;
+      if (buffer.length === 0 && inBase) {
+        setBufferBase(head?.revisionId ?? null);
+        setBaseDefinition(head?.definition ?? null);
+      }
       setBuffer((prev) => {
         const without = prev.filter(
           (op) =>
@@ -984,13 +1006,13 @@ export function Workbench() {
         prev && prev.kind === "element" && prev.id === elementId ? null : prev,
       );
     },
-    [head, formInvalid],
+    [head, formInvalid, baseDefinition, buffer.length],
   );
 
   const onAdd = useCallback(
     (kind: AddKind, pageId?: string) => {
       if (!workingDefinition || mutationTokenRef.current !== null) return;
-      if (recoveryRef.current.kind === "unknown") return;
+      if (recoveryRef.current.kind !== "none") return;
       // Adding a resource switches the selection, which unmounts
       // the current form: an invalid form must be fixed or
       // discarded first, or its invalid text is silently lost.
@@ -1069,6 +1091,7 @@ export function Workbench() {
 
   const onSelectResource = useCallback(
     (next: ResourceSelection) => {
+      if (mutationTokenRef.current !== null || recoveryRef.current.kind !== "none") return;
       if (formInvalid) {
         setError(
           "Fix the invalid field value, or discard the form, before switching resources.",
@@ -1189,6 +1212,11 @@ export function Workbench() {
         } catch (readErr) {
           if (!isCurrent(gen, workId)) return;
           setCommittedRevisionId(appliedRevisionId);
+          setRecoveryState({
+            kind: "sync-required", workId, generation: gen,
+            committedRevisionId: appliedRevisionId,
+            reason: "The proposal committed, but the current head could not be read.",
+          });
           setError(
             `Proposal applied as revision ${appliedRevisionId}, but the head could not be reloaded: ${describeApiError(readErr)}. The revision is committed; reload the head to see it.`,
           );
@@ -1199,7 +1227,7 @@ export function Workbench() {
         releaseMutation(token);
       }
     },
-    [client, loadProposals, isCurrent, releaseMutation],
+    [client, loadProposals, isCurrent, releaseMutation, setRecoveryState],
   );
 
   const handleRejected = useCallback(
@@ -1240,6 +1268,11 @@ export function Workbench() {
         } catch (readErr) {
           if (!isCurrent(gen, workId)) return;
           setCommittedRevisionId(revisionId);
+          setRecoveryState({
+            kind: "sync-required", workId, generation: gen,
+            committedRevisionId: revisionId,
+            reason: "The restore committed, but the current head could not be read.",
+          });
           setError(
             `Restored as new head revision ${revisionId}, but the head could not be reloaded: ${describeApiError(readErr)}. The revision is committed; reload the head to see it.`,
           );
@@ -1248,7 +1281,7 @@ export function Workbench() {
         releaseMutation(token);
       }
     },
-    [client, isCurrent, releaseMutation],
+    [client, isCurrent, releaseMutation, setRecoveryState],
   );
 
   // The recovery notice's handlers. A child reports a lost
@@ -1391,7 +1424,7 @@ export function Workbench() {
                 type="button"
                 className="ed-button ed-button-primary"
                 disabled={
-                  !dirty || busy || formInvalid || recovery.kind !== "none"
+                  !dirty || busy || formInvalid || staleDraft || recovery.kind !== "none"
                 }
                 onClick={() => void save()}
               >
@@ -1421,7 +1454,7 @@ export function Workbench() {
       navigation={
         head && workingDefinition ? (
           <fieldset
-            disabled={busy || recovery.kind === "unknown"}
+            disabled={editsBlocked}
             className="ed-freeze"
           >  <ResourceNav
               definition={workingDefinition}
@@ -1443,6 +1476,7 @@ export function Workbench() {
               headRevisionId={head.revisionId}
               selection={selection}
               dirty={dirty}
+              headBlocked={editsBlocked}
               onDirtyGuard={(proceed) =>
                 requireClean(
                   proceed,
@@ -1643,7 +1677,7 @@ export function Workbench() {
           <div className="ed-panel">
             <h2>{head.title}</h2>
             <p className="ed-status">
-              Head revision {head.revisionId} ({head.source});{" "}
+              {recovery.kind === "sync-required" ? "Last loaded revision" : "Head revision"} {head.revisionId} ({head.source});{" "}
               {buffer.length} buffered operation(s).
               {buffer.length > 0 && bufferBase && bufferBase !== head.revisionId
                 ? ` Buffer is based on ${bufferBase}; the head has advanced.`
@@ -1662,7 +1696,7 @@ export function Workbench() {
             {inspectedHead ? (
               <p className="ed-status" role="status">
                 Current head is {inspectedHead}; your edits are based on{" "}
-                {head.revisionId}.
+                {bufferBase ?? head.revisionId}.
               </p>
             ) : null}
             {recovery.kind === "unknown" ? (
@@ -1742,7 +1776,7 @@ export function Workbench() {
               <button
                 type="button"
                 className="ed-button"
-                disabled={busy || recovery.kind === "unknown"}
+                disabled={busy || recovery.kind === "unknown" || formInvalid}
                 onClick={() => void reloadHead()}
               >
                 Reload head{staleHead ? ` ${staleHead}` : ""}
@@ -1761,7 +1795,7 @@ export function Workbench() {
                       type="button"
                       className="ed-button ed-button-primary"
                       disabled={
-                        busy || formInvalid || recovery.kind !== "none"
+                        busy || formInvalid || staleDraft || recovery.kind !== "none"
                       }
                       onClick={() => {
                         const proceed = confirm.proceed;
@@ -1811,11 +1845,11 @@ export function Workbench() {
             <h2>Edit</h2>
             {selection ? (
               <fieldset
-                disabled={busy || recovery.kind === "unknown"}
+                disabled={editsBlocked}
                 className="ed-freeze"
               >  <h3>{selectionLabel(selection)}</h3>
                 <PropertyForms
-                  key={`${selectionKey(selection)}:${head.revisionId}:${formEpoch}`}
+                  key={`${selectionKey(selection)}:${buffer.length > 0 ? bufferBase ?? head.revisionId : head.revisionId}:${formEpoch}`}
                   definition={workingDefinition}
                   selection={selection}
                   assets={assets}
