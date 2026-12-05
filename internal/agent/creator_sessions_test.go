@@ -1506,6 +1506,27 @@ func TestCreatorRequestOutcomeRecordBytes(t *testing.T) {
 	}
 }
 
+// A no-valid-candidate record keeps only ref/status/diagnostic:
+// the wire carries a 422 error envelope with the diagnostic, so
+// the model's reply text is not retained, however large.
+func TestCreatorRequestOutcomeNoValidCandidateDropsReply(t *testing.T) {
+	ref := domain.RunRef{SessionID: "creator-s", RunID: "run-r"}
+	rec := newCreatorRequestOutcome("fp-nvc",
+		&CreatorOutcome{Ref: ref, RunStatus: domain.RunStatusCompleted, Kind: CreatorOutcomeNoValidCandidate, Reply: strings.Repeat("x", 900*1024), Diagnostic: "the final proposal attempt did not match the staged candidate"}, nil)
+	if rec.reply != "" {
+		t.Fatalf("no-valid-candidate record reply = %d bytes, want empty", len(rec.reply))
+	}
+	if rec.diagnostic == "" {
+		t.Fatal("no-valid-candidate record diagnostic is empty, want the safe reason retained")
+	}
+	if rec.kind != CreatorOutcomeNoValidCandidate {
+		t.Fatalf("record kind = %q, want no_valid_candidate", rec.kind)
+	}
+	if got := rec.recordBytes(); got > 1024 {
+		t.Fatalf("no-valid-candidate record = %d bytes, want at most 1024 (no reply text)", got)
+	}
+}
+
 // Get rechecks the closed flag after acquiring the session gate:
 // a close that won the race after Get's map lookup must report
 // session_not_found, not the state of a closed session.

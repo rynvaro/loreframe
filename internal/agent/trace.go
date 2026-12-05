@@ -540,26 +540,45 @@ func redactJSONValue(value any, secrets []string, depth int) (any, bool, error) 
 		// the last value, so an escaped secret in a discarded
 		// first value would survive — and fails closed before
 		// the nested decode.
+		//
+		// The nested field is inspected with the same
+		// single-value UseNumber decoder as the outer payload:
+		// a plain Unmarshal into any fails on a number outside
+		// float64 range (1e400), and the literal-replacement
+		// fallback below would miss an escaped secret key in
+		// that field. A string that is not a single JSON value
+		// is ordinary text and falls through to the replacement
+		// below; a string that is syntactically valid JSON the
+		// inspection decoder could not read cannot be proven
+		// secret-free, so the trace is unavailable rather than
+		// retaining the unchecked original.
 		var nested any
-		if err := json.Unmarshal([]byte(v), &nested); err == nil {
-			switch nested.(type) {
-			case map[string]any, []any:
-				if err := work.CheckDuplicateKeys([]byte(v)); err != nil {
-					return nil, false, errUnsafeRedaction
-				}
-				if depth >= maxSerializedRedactDepth {
-					return nil, false, errUnsafeRedaction
-				}
-				redacted, nestedChanged, err := redactJSONValue(nested, secrets, depth+1)
-				if err != nil {
-					return nil, false, err
-				}
-				if nestedChanged {
-					if raw, err := json.Marshal(redacted); err == nil {
-						return string(raw), true, nil
+		dec := json.NewDecoder(strings.NewReader(v))
+		dec.UseNumber()
+		if err := dec.Decode(&nested); err == nil {
+			var extra any
+			if err := dec.Decode(&extra); err == io.EOF {
+				switch nested.(type) {
+				case map[string]any, []any:
+					if err := work.CheckDuplicateKeys([]byte(v)); err != nil {
+						return nil, false, errUnsafeRedaction
+					}
+					if depth >= maxSerializedRedactDepth {
+						return nil, false, errUnsafeRedaction
+					}
+					redacted, nestedChanged, err := redactJSONValue(nested, secrets, depth+1)
+					if err != nil {
+						return nil, false, err
+					}
+					if nestedChanged {
+						if raw, err := json.Marshal(redacted); err == nil {
+							return string(raw), true, nil
+						}
 					}
 				}
 			}
+		} else if json.Valid([]byte(v)) {
+			return nil, false, errUnsafeRedaction
 		}
 		changed := false
 		for _, secret := range secrets {

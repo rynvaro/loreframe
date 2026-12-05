@@ -46,12 +46,15 @@ const characterInstructions = "You are a character in an interactive story. Spea
 // session keeps admission fenced.
 // maxPendingDialogueDiagnostics bounds the adapter's retained
 // owned pending diagnostics (one per Run whose terminal outcome
-// has not been decided yet). The oldest entry is evicted when the
-// bound is reached; a missing entry degrades to the turn trace
-// copy. The bound is generous against the shared gate's
-// concurrent-Run limit: entries are released on terminal decision,
-// so only fenced (uncertain) turns accumulate, at most one per
-// dialogue session.
+// has not been decided yet). The bound is never reached by
+// evicting a live entry: entries are released on terminal
+// decision or session close, so only fenced (uncertain) turns
+// accumulate, at most one per dialogue session, and the shared
+// gate caps concurrent unresolved Runs at four and retained
+// sessions at thirty-two. When the bound is nevertheless full,
+// the new wrapper is not retained — the turn trace copy is the
+// fallback — rather than silently dropping another turn's live
+// diagnostic to make room.
 const maxPendingDialogueDiagnostics = 32
 
 type DialogueAdapter struct {
@@ -67,18 +70,19 @@ type DialogueAdapter struct {
 	// set its diagnostic after the turn trace copy was taken but
 	// before terminal publication, so a delayed reconciliation
 	// reads the live wrapper, not the trace copy. An entry is
-	// released once the Run's outcome is terminal, and the trace
-	// copy is refreshed from the live diagnostic at that point.
-	// The trace copy is only the fallback, never the authority
-	// while the entry is retained.
+	// released once the Run's outcome is terminal or its session
+	// is closed, and the trace copy is refreshed from the live
+	// diagnostic at that point. The trace copy is only the
+	// fallback, never the authority while the entry is retained.
 	pendingDiagnostics map[domain.RunRef]*ContextModel
 	pendingOrder       []domain.RunRef
 }
 
 // retainPendingDiagnostic retains one owned Run's wrapper as the
 // pending diagnostic source until its outcome is terminal. The
-// registry is bounded: the oldest entry is evicted when the bound
-// is reached.
+// registry is bounded, but the bound never evicts a live entry:
+// when it is full the new wrapper is not retained and the turn
+// trace copy stays the fallback for that Run.
 func (a *DialogueAdapter) retainPendingDiagnostic(ref domain.RunRef, wrapper *ContextModel) {
 	if wrapper == nil {
 		return
@@ -90,9 +94,7 @@ func (a *DialogueAdapter) retainPendingDiagnostic(ref domain.RunRef, wrapper *Co
 	}
 	if _, ok := a.pendingDiagnostics[ref]; !ok {
 		if len(a.pendingOrder) >= maxPendingDialogueDiagnostics {
-			oldest := a.pendingOrder[0]
-			a.pendingOrder = a.pendingOrder[1:]
-			delete(a.pendingDiagnostics, oldest)
+			return
 		}
 		a.pendingOrder = append(a.pendingOrder, ref)
 	}
@@ -100,18 +102,22 @@ func (a *DialogueAdapter) retainPendingDiagnostic(ref domain.RunRef, wrapper *Co
 }
 
 // pendingDiagnostic returns the live diagnostic of an owned Run
-// whose terminal outcome has not been decided yet, or nil when no
-// entry is retained for it (released, evicted, or never owned) or
-// the most recent invocation built successfully. It reads the
-// actual wrapper, not the turn trace copy.
-func (a *DialogueAdapter) pendingDiagnostic(ref domain.RunRef) *BuildDiagnostic {
+// whose terminal outcome has not been decided yet, and whether an
+// entry is retained for it. The two cases are distinct: an entry
+// whose most recent invocation built successfully carries a nil
+// diagnostic, and that nil is authoritative — a stale turn trace
+// copy must not override it. Only an absent entry (released,
+// never owned, or not retained when the bound was full) falls
+// back to the trace copy. It reads the actual wrapper, not the
+// turn trace copy.
+func (a *DialogueAdapter) pendingDiagnostic(ref domain.RunRef) (*BuildDiagnostic, bool) {
 	a.pendingMu.Lock()
 	defer a.pendingMu.Unlock()
-	wrapper := a.pendingDiagnostics[ref]
-	if wrapper == nil {
-		return nil
+	wrapper, ok := a.pendingDiagnostics[ref]
+	if !ok {
+		return nil, false
 	}
-	return lastDiagnostic(wrapper)
+	return lastDiagnostic(wrapper), true
 }
 
 // releasePendingDiagnostic releases one owned Run's pending
@@ -129,6 +135,25 @@ func (a *DialogueAdapter) releasePendingDiagnostic(ref domain.RunRef) {
 			break
 		}
 	}
+}
+
+// releasePendingDiagnosticsForSession releases every retained
+// pending diagnostic of one dialogue session. It is used when
+// the session is closed: the session is gone, so any retained
+// entry is for a terminal-but-unreconciled outcome that is now
+// unrecoverable, and its wrapper must not linger.
+func (a *DialogueAdapter) releasePendingDiagnosticsForSession(sessionID string) {
+	a.pendingMu.Lock()
+	defer a.pendingMu.Unlock()
+	kept := a.pendingOrder[:0]
+	for _, r := range a.pendingOrder {
+		if r.SessionID == sessionID {
+			delete(a.pendingDiagnostics, r)
+			continue
+		}
+		kept = append(kept, r)
+	}
+	a.pendingOrder = kept
 }
 
 // NewDialogueAdapter builds the adapter over rt with revisions
@@ -306,10 +331,11 @@ func (a *DialogueAdapter) SendTurn(ctx context.Context, snap *player.TurnSnapsho
 		// The outcome is terminal, so the diagnostic is final:
 		// refresh the trace copy from the live wrapper (the
 		// copy taken after the drain may be stale), then
-		// release the pending diagnostic.
-		if diag := lastDiagnostic(wrapper); diag != nil {
-			a.rt.Traces().AttachTurnDiagnostic(snap.DialogueSessionID, handle.Ref().RunID, diag)
-		}
+		// release the pending diagnostic. The refresh is
+		// unconditional: a nil live diagnostic clears a stale
+		// copy, so a later reconciliation reads the same value
+		// this decision used.
+		a.rt.Traces().AttachTurnDiagnostic(snap.DialogueSessionID, handle.Ref().RunID, lastDiagnostic(wrapper))
 		a.releasePendingDiagnostic(handle.Ref())
 	}
 	return reply, rerr
@@ -487,9 +513,16 @@ func outcomeUnavailableForeignError(ref domain.RunRef) *player.RuntimeError {
 // dialogue identity. A missing session is idempotent success; a
 // session with an active Run reports session_busy and the caller
 // must keep admission fenced and retry after terminal
-// reconciliation, never force-abort the Run.
+// reconciliation, never force-abort the Run. A successful close
+// releases the session's retained pending diagnostics: the
+// session is gone, so a terminal-but-unreconciled outcome is
+// unrecoverable and its wrapper must not linger.
 func (a *DialogueAdapter) CloseSession(ctx context.Context, dialogueSessionID string) error {
-	return a.rt.DeleteIdleSession(ctx, dialogueSessionID)
+	if err := a.rt.DeleteIdleSession(ctx, dialogueSessionID); err != nil {
+		return err
+	}
+	a.releasePendingDiagnosticsForSession(dialogueSessionID)
+	return nil
 }
 
 // History returns the committed dialogue history of one dialogue
@@ -552,6 +585,7 @@ func (a *DialogueAdapter) History(ctx context.Context, dialogueSessionID string)
 // reconciliation reports the same typed failure the immediate
 // path would have.
 func (a *DialogueAdapter) ReconcileTurn(ctx context.Context, sessionID, runID string, own bool) (*player.ReconciledTurn, error) {
+	ref := domain.RunRef{SessionID: sessionID, RunID: runID}
 	session, err := a.rt.LoadSession(ctx, sessionID)
 	if err != nil {
 		if isNotFound(err) {
@@ -559,7 +593,11 @@ func (a *DialogueAdapter) ReconcileTurn(ctx context.Context, sessionID, runID st
 				// The session is gone, so the Run can never
 				// publish — terminal, but the outcome is
 				// unrecoverable, not a model failure: no
-				// terminal record was ever verified.
+				// terminal record was ever verified. The
+				// owned wrapper is released on this terminal
+				// exit, like every other confirmed terminal
+				// exit below.
+				a.releasePendingDiagnostic(ref)
 				return &player.ReconciledTurn{Terminal: true, Err: &player.RuntimeError{Code: player.CodeOutcomeUnavailable, Phase: work.PhaseOperation, Message: "dialogue turn outcome is unrecoverable", RunID: runID, SessionID: sessionID}}, nil
 			}
 			return &player.ReconciledTurn{Terminal: true}, nil
@@ -569,7 +607,6 @@ func (a *DialogueAdapter) ReconcileTurn(ctx context.Context, sessionID, runID st
 	if runID == "" {
 		return &player.ReconciledTurn{Terminal: session.ActiveRunID == ""}, nil
 	}
-	ref := domain.RunRef{SessionID: sessionID, RunID: runID}
 	runSnap, err := a.rt.GetRun(ctx, ref)
 	if err != nil {
 		if isNotFound(err) {
@@ -590,6 +627,10 @@ func (a *DialogueAdapter) ReconcileTurn(ctx context.Context, sessionID, runID st
 				if session.ActiveRunID != "" {
 					return &player.ReconciledTurn{Terminal: false}, nil
 				}
+				// Verified idle with no Run record: the
+				// outcome is unrecoverable, and the owned
+				// wrapper is released on this terminal exit.
+				a.releasePendingDiagnostic(ref)
 				return &player.ReconciledTurn{Terminal: true, Err: &player.RuntimeError{Code: player.CodeOutcomeUnavailable, Phase: work.PhaseOperation, Message: "dialogue turn outcome is unrecoverable", RunID: runID, SessionID: sessionID}}, nil
 			}
 			return &player.ReconciledTurn{Terminal: session.ActiveRunID == ""}, nil
@@ -605,15 +646,18 @@ func (a *DialogueAdapter) ReconcileTurn(ctx context.Context, sessionID, runID st
 		return &player.ReconciledTurn{Terminal: runSnap.Status.IsTerminal()}, nil
 	}
 	// The typed diagnostic for this Run: the live owned pending
-	// diagnostic when one is retained, else the turn trace copy.
-	// The invocation may set its diagnostic after the trace copy
-	// was taken but before terminal publication, so the live
-	// wrapper is the authority while retained; the trace copy is
-	// only the fallback. A missing or evicted entry degrades to
-	// the trace copy, and a missing trace degrades to the generic
-	// failure, as before.
-	diag := a.pendingDiagnostic(ref)
-	if diag == nil {
+	// diagnostic when an entry is retained, else the turn trace
+	// copy. A retained entry with a nil diagnostic is not the
+	// same as no entry: the most recent invocation built
+	// successfully, so the nil is authoritative and a stale
+	// trace copy must not override it. The invocation may set
+	// its diagnostic after the trace copy was taken but before
+	// terminal publication, so the live wrapper is the authority
+	// while retained; the trace copy is only the fallback when
+	// no entry is retained. A missing trace degrades to the
+	// generic failure, as before.
+	diag, present := a.pendingDiagnostic(ref)
+	if !present {
 		diag = a.rt.Traces().TurnDiagnostic(sessionID, runID)
 	}
 	reply, err := classifyStoredTurn(ref, runSnap, session, diag)
@@ -626,24 +670,28 @@ func (a *DialogueAdapter) ReconcileTurn(ctx context.Context, sessionID, runID st
 			// the trace copy from the live pending diagnostic
 			// (the copy taken after the drain may be stale),
 			// then release the pending diagnostic.
-			a.refreshTraceDiagnostic(sessionID, runID, diag)
+			a.refreshTraceDiagnostic(sessionID, runID, diag, present)
 			a.releasePendingDiagnostic(ref)
 			return &player.ReconciledTurn{Terminal: true, Err: re}, nil
 		}
 		return &player.ReconciledTurn{Terminal: false}, nil
 	}
-	a.refreshTraceDiagnostic(sessionID, runID, diag)
+	a.refreshTraceDiagnostic(sessionID, runID, diag, present)
 	a.releasePendingDiagnostic(ref)
 	return &player.ReconciledTurn{Terminal: true, Reply: reply}, nil
 }
 
 // refreshTraceDiagnostic refreshes one turn trace's retained
-// diagnostic from the live diagnostic, when there is one. The
-// trace copy is only the fallback after the pending diagnostic is
-// released, so it must hold the final value, not the copy taken
-// after the drain.
-func (a *DialogueAdapter) refreshTraceDiagnostic(sessionID, runID string, diag *BuildDiagnostic) {
-	if diag == nil {
+// diagnostic from the live diagnostic, when an entry is retained
+// for the Run. The trace copy is only the fallback after the
+// pending diagnostic is released, so it must hold the final
+// value, not the copy taken after the drain: a nil live
+// diagnostic clears a stale copy, so a later reconciliation
+// after release reads the same value as this one. When no entry
+// is retained the trace copy is already the authority and is
+// left alone.
+func (a *DialogueAdapter) refreshTraceDiagnostic(sessionID, runID string, diag *BuildDiagnostic, present bool) {
+	if !present {
 		return
 	}
 	a.rt.Traces().AttachTurnDiagnostic(sessionID, runID, diag)

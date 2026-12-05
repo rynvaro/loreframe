@@ -2213,8 +2213,8 @@ func TestDialogueReconcileTurnLateDiagnosticUsesPending(t *testing.T) {
 	}
 	// Terminal: the pending entry is released and the trace copy
 	// is refreshed from the live diagnostic.
-	if got := adapter.pendingDiagnostic(ref); got != nil {
-		t.Fatalf("pending diagnostic after terminal = %+v, want nil (released)", got)
+	if _, present := adapter.pendingDiagnostic(ref); present {
+		t.Fatalf("pending diagnostic after terminal = retained, want released")
 	}
 	if got := s.rt.Traces().TurnDiagnostic(started.DialogueSessionID, runID); got == nil || got.Code != "context_too_large" {
 		t.Fatalf("trace diagnostic after terminal = %+v, want context_too_large (refreshed)", got)
@@ -2226,6 +2226,172 @@ func TestDialogueReconcileTurnLateDiagnosticUsesPending(t *testing.T) {
 	}
 	if !rec2.Terminal || rec2.Err == nil || player.ErrorCode(rec2.Err) != player.CodeContextTooLarge {
 		t.Fatalf("ReconcileTurn again = %+v, want terminal context_too_large", rec2)
+	}
+}
+
+// pendingDiagnosticRetained reports whether the adapter still
+// retains the owned pending diagnostic entry for ref.
+func pendingDiagnosticRetained(a *DialogueAdapter, ref domain.RunRef) bool {
+	a.pendingMu.Lock()
+	defer a.pendingMu.Unlock()
+	_, ok := a.pendingDiagnostics[ref]
+	return ok
+}
+
+// A terminal reconciliation of a missing own session or a
+// missing own Run with a verified idle session releases the
+// owned pending diagnostic wrapper: the Run can never publish,
+// so the ContextModel and its Enrich closure (pinned
+// definition/snapshot/lore) must not linger in the registry.
+// A missing Run with a different active reservation keeps the
+// entry: the Run may still publish. Closing the session and
+// admitting a later turn still work after the release.
+func TestDialogueReconcileTurnMissingOwnReleasesPendingDiagnostic(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	adapter, err := NewDialogueAdapter(s.rt, s.reader)
+	if err != nil {
+		t.Fatalf("NewDialogueAdapter: %v", err)
+	}
+	ctx := context.Background()
+
+	// Session gone: terminal, unrecoverable — the wrapper is released.
+	gone := domain.RunRef{SessionID: "no-such-session", RunID: "run-1"}
+	adapter.retainPendingDiagnostic(gone, &ContextModel{})
+	rec, err := adapter.ReconcileTurn(ctx, "no-such-session", "run-1", true)
+	if err != nil {
+		t.Fatalf("ReconcileTurn(session gone): %v", err)
+	}
+	if !rec.Terminal {
+		t.Fatal("ReconcileTurn(session gone): Terminal = false, want true")
+	}
+	if pendingDiagnosticRetained(adapter, gone) {
+		t.Fatal("pending diagnostic retained after terminal session-gone reconciliation, want released")
+	}
+
+	// Missing own Run, session verified idle: terminal — released.
+	started := s.start(t)
+	s.send(t, started.SessionID, "req-1", 0, "hello")
+	idle := domain.RunRef{SessionID: started.DialogueSessionID, RunID: "bogus-run"}
+	adapter.retainPendingDiagnostic(idle, &ContextModel{})
+	rec, err = adapter.ReconcileTurn(ctx, started.DialogueSessionID, "bogus-run", true)
+	if err != nil {
+		t.Fatalf("ReconcileTurn(missing own Run, idle): %v", err)
+	}
+	if !rec.Terminal {
+		t.Fatal("ReconcileTurn(missing own Run, idle): Terminal = false, want true")
+	}
+	if pendingDiagnosticRetained(adapter, idle) {
+		t.Fatal("pending diagnostic retained after terminal missing-own-Run reconciliation, want released")
+	}
+
+	// Close the idle session, then admit a later turn: the
+	// release left nothing wedged.
+	if err := adapter.CloseSession(ctx, started.DialogueSessionID); err != nil {
+		t.Fatalf("CloseSession: %v", err)
+	}
+	started2, err := s.svc.Start(ctx, player.StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "start-2"})
+	if err != nil {
+		t.Fatalf("Start again: %v", err)
+	}
+	s.send(t, started2.SessionID, "req-2", 0, "hello again")
+
+	// Missing own Run with a different active reservation: the
+	// fence stays raised and the entry is kept. A message turn
+	// does not advance the state sequence, so the blocked turn
+	// still expects sequence 0.
+	blockCtx, blockCancel := context.WithCancel(context.Background())
+	defer blockCancel()
+	done := make(chan error, 1)
+	before := s.fx.count()
+	go func() {
+		done <- s.sendErrCtx(t, blockCtx, started2.SessionID, "req-block", 0, "block please")
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for s.fx.count() == before && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if s.fx.count() == before {
+		t.Fatal("provider request did not arrive")
+	}
+	active := domain.RunRef{SessionID: started2.DialogueSessionID, RunID: "bogus-run-2"}
+	adapter.retainPendingDiagnostic(active, &ContextModel{})
+	rec, err = adapter.ReconcileTurn(ctx, started2.DialogueSessionID, "bogus-run-2", true)
+	if err != nil {
+		t.Fatalf("ReconcileTurn(missing own Run, active): %v", err)
+	}
+	if rec.Terminal {
+		t.Fatal("ReconcileTurn(missing own Run, active reservation): Terminal = true, want false")
+	}
+	if !pendingDiagnosticRetained(adapter, active) {
+		t.Fatal("pending diagnostic released for a missing own Run with an active reservation, want kept")
+	}
+	blockCancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("blocked turn did not complete after cancel")
+	}
+}
+
+// A live owned wrapper with a nil diagnostic is authoritative
+// over the turn trace copy: the most recent invocation built
+// successfully, so a stale diagnostic retained on the trace
+// must not select a typed failure for the terminal Run.
+func TestDialogueReconcileTurnLiveNilDiagnosticBeatsStaleTrace(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	if err := s.sendErr(t, started.SessionID, "req-1", 0, "fail please"); err == nil {
+		t.Fatal("SendMessage(fail please) = nil, want a failure")
+	}
+	turns := s.rt.Traces().ListTurns(started.DialogueSessionID)
+	if len(turns) != 1 {
+		t.Fatalf("turn traces = %d, want 1", len(turns))
+	}
+	runID := turns[0].RunID
+	// The trace copy holds a stale typed diagnostic from an
+	// earlier invocation; the live wrapper's most recent
+	// invocation built successfully, so its diagnostic is nil.
+	s.rt.Traces().AttachTurnDiagnostic(started.DialogueSessionID, runID, &BuildDiagnostic{Code: "context_too_large", Message: "stale"})
+	adapter, err := NewDialogueAdapter(s.rt, s.reader)
+	if err != nil {
+		t.Fatalf("NewDialogueAdapter: %v", err)
+	}
+	ref := domain.RunRef{SessionID: started.DialogueSessionID, RunID: runID}
+	adapter.retainPendingDiagnostic(ref, &ContextModel{})
+	rec, err := adapter.ReconcileTurn(context.Background(), started.DialogueSessionID, runID, true)
+	if err != nil {
+		t.Fatalf("ReconcileTurn: %v", err)
+	}
+	if !rec.Terminal {
+		t.Fatal("ReconcileTurn: Terminal = false, want true")
+	}
+	if rec.Err == nil || player.ErrorCode(rec.Err) != player.CodeModelFailed {
+		t.Fatalf("ReconcileTurn err = %v, want generic model_failed (the live nil diagnostic beats the stale trace copy)", rec.Err)
+	}
+}
+
+// Closing an idle dialogue session releases its retained pending
+// diagnostics: the session is gone, so a terminal-but-unreconciled
+// outcome is unrecoverable and its wrapper must not linger.
+func TestDialogueCloseSessionReleasesPendingDiagnostic(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	s.send(t, started.SessionID, "req-1", 0, "hello")
+	turns := s.rt.Traces().ListTurns(started.DialogueSessionID)
+	if len(turns) != 1 {
+		t.Fatalf("turn traces = %d, want 1", len(turns))
+	}
+	adapter, err := NewDialogueAdapter(s.rt, s.reader)
+	if err != nil {
+		t.Fatalf("NewDialogueAdapter: %v", err)
+	}
+	ref := domain.RunRef{SessionID: started.DialogueSessionID, RunID: turns[0].RunID}
+	adapter.retainPendingDiagnostic(ref, &ContextModel{})
+	if err := adapter.CloseSession(context.Background(), started.DialogueSessionID); err != nil {
+		t.Fatalf("CloseSession: %v", err)
+	}
+	if pendingDiagnosticRetained(adapter, ref) {
+		t.Fatal("pending diagnostic retained after closing the session, want released")
 	}
 }
 

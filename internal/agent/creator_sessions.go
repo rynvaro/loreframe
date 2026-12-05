@@ -171,7 +171,12 @@ func newCreatorRequestOutcome(fingerprint string, outcome *CreatorOutcome, err e
 			if outcome.Proposal != nil {
 				rec.proposalID = outcome.Proposal.ID
 			}
-		} else {
+		} else if outcome.Kind == CreatorOutcomeAnswer {
+			// Only a completed answer is replayed with its
+			// reply text. A no-valid-candidate outcome is a 422
+			// error envelope with the diagnostic only, so its
+			// record keeps ref/status/diagnostic and no reply,
+			// however large the model's text was.
 			rec.reply = outcome.Reply
 		}
 	} else if cerr, ok := err.(*CreatorError); ok {
