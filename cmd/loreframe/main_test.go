@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -416,6 +417,29 @@ func TestRunRejectsUnsupportedBindWithoutListening(t *testing.T) {
 	_ = ln.Close()
 }
 
+// lockedBuffer is a bytes.Buffer safe for concurrent use by the
+// run goroutine (writing through log.Logger) and the test goroutine
+// (polling for the startup line). log.Logger's own mutex serializes
+// its writes but does not protect direct reads of the buffer, so
+// both sides go through this lock.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+// String returns a snapshot of the buffered log.
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // TestRunRealSocketHostEnforcement is the re-review regression for
 // PR #38 finding 2 (and finding 1 over a real socket): run derives
 // the final Host allowlist from the bound listener's actual port, so
@@ -430,25 +454,41 @@ func TestRunRealSocketHostEnforcement(t *testing.T) {
 		AssetCatalogPath: filepath.Join("..", "..", "assets", "catalog.json"),
 		LLMBaseURL:       "https://api.openai.com/v1",
 	}
-	var logBuf bytes.Buffer
-	logger := log.New(&logBuf, "", log.LstdFlags)
+	logBuf := &lockedBuffer{}
+	logger := log.New(logBuf, "", log.LstdFlags)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, cfg, logger) }()
+
+	// stopRun cancels the run context and waits for the run
+	// goroutine to return, so no goroutine writes to the log
+	// buffer after the test stops reading it. The wait is
+	// bounded: a run that does not shut down fails the test
+	// instead of hanging it.
+	stopRun := func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+		}
+	}
 
 	// The startup log names the actual bound port (never :0).
 	var port int
 	deadline := time.Now().Add(10 * time.Second)
 	for port == 0 {
 		if time.Now().After(deadline) {
-			cancel()
+			stopRun()
 			t.Fatalf("run did not log a bound address; log = %q", logBuf.String())
 		}
-		if idx := strings.Index(logBuf.String(), "loreframe listening on 127.0.0.1:"); idx >= 0 {
-			rest := logBuf.String()[idx+len("loreframe listening on 127.0.0.1:"):]
-			if _, err := fmt.Sscanf(rest, "%d", &port); err != nil {
-				t.Fatalf("parse bound port from %q: %v", rest, err)
+		if s := logBuf.String(); s != "" {
+			if idx := strings.Index(s, "loreframe listening on 127.0.0.1:"); idx >= 0 {
+				rest := s[idx+len("loreframe listening on 127.0.0.1:"):]
+				if _, err := fmt.Sscanf(rest, "%d", &port); err != nil {
+					stopRun()
+					t.Fatalf("parse bound port from %q: %v", rest, err)
+				}
 			}
 		}
 		if port == 0 {
@@ -458,14 +498,16 @@ func TestRunRealSocketHostEnforcement(t *testing.T) {
 
 	client := &http.Client{Timeout: 5 * time.Second}
 	doReq := func(method, path, host, body string) (int, []byte) {
-		var reader io.Reader
-		if body != "" {
-			reader = strings.NewReader(body)
-		}
 		// Retry until the server accepts connections: the log line
 		// is printed just before Serve starts.
 		var lastErr error
 		for end := time.Now().Add(5 * time.Second); ; {
+			var reader io.Reader
+			if body != "" {
+				// A fresh reader per attempt: the previous
+				// transport attempt may have consumed it.
+				reader = strings.NewReader(body)
+			}
 			req, err := http.NewRequestWithContext(ctx, method, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), reader)
 			if err != nil {
 				t.Fatalf("new request: %v", err)
