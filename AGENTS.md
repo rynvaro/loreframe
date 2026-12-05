@@ -18,3 +18,13 @@ These rules apply to all human and AI contributions across the Loreframe reposit
 - Store manually laid-out SVG diagrams under docs/assets/diagrams/ and reference them with relative Markdown image links. Use English labels, explicit colors, readable text, and routed connectors. Avoid Mermaid rendering dependencies and external resources in SVGs.
 - Verify changes locally using the applicable Makefile targets and record actual commands, results and untested paths in each PR. Do not add or depend on GitHub Actions, hosted CI workflows or required Actions status checks. Paid-provider tests are explicit opt-in checks, separate from the deterministic local verification suite.
 - Do not commit credentials, private assessment materials, or generated build artifacts.
+
+## Parallel development and documentation
+
+- Keep implementation pull requests focused on code, tests, and task-specific contracts.
+- Do not update shared README files, roadmap progress, or implementation status as part of an individual implementation task.
+- Consolidate shared documentation and progress updates into separate documentation pull requests based on merged implementations.
+- Record implementation details, actual verification results, and outstanding checks in the implementation pull request description.
+- Keep accepted design contracts unchanged unless a concrete implementation issue requires a coordinated contract change. Review necessary contract changes before dependent implementations proceed; keep affected contract documentation and implementation consistent.
+- Include task-specific interface contracts and verification fixtures in the implementation pull request when downstream tasks depend on them.
+- Avoid modifying shared files outside the task's ownership boundary without coordination.
