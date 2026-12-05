@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "revisionId": "rev_1",
+  "stateSequence": 0,
+  "page": {
+    "id": "chat",
+    "title": "Messages",
+    "layout": {
+      "kind": "chat",
+      "characterId": "keeper"
+    },
+    "elements": [
+      {
+        "id": "visit",
+        "kind": "button",
+        "label": "Visit the shop",
+        "visible": true,
+        "enabled": true
+      }
+    ]
+  },
+  "character": {
+    "id": "keeper",
+    "name": "Avery"
+  }
+}
