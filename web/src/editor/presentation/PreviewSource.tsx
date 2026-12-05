@@ -1,3 +1,4 @@
+import { useStudioText } from "../studio-copy";
 import type { PreviewChoice } from "../domain/editor-contracts";
 
 export function PreviewSource({ choice, revisionId, proposalId, manualBlocked, onChoice }: {
@@ -7,9 +8,10 @@ export function PreviewSource({ choice, revisionId, proposalId, manualBlocked, o
   manualBlocked: boolean;
   onChoice: (choice: PreviewChoice) => void;
 }) {
+  const t = useStudioText();
   return (
     <div className="ed-panel">
-      <h2>Preview source</h2>
+      <h2>{t("Preview source")}</h2>
       <div className="ed-actions">
         <button
           type="button"
@@ -22,8 +24,7 @@ export function PreviewSource({ choice, revisionId, proposalId, manualBlocked, o
             })
           }
         >
-          Saved revision
-        </button>
+          {t("Saved revision")}</button>
         <button
           type="button"
           className="ed-button"
@@ -35,8 +36,7 @@ export function PreviewSource({ choice, revisionId, proposalId, manualBlocked, o
           disabled={manualBlocked}
           onClick={() => onChoice({ kind: "manual" })}
         >
-          Unsaved edits
-        </button>
+          {t("Unsaved edits")}</button>
         <button
           type="button"
           className="ed-button"
@@ -50,8 +50,7 @@ export function PreviewSource({ choice, revisionId, proposalId, manualBlocked, o
             })
           }
         >
-          Proposal
-          {proposalId ? ` ${proposalId}` : ""}
+          {t("Proposal")}{proposalId ? ` ${proposalId}` : ""}
         </button>
       </div>
     </div>

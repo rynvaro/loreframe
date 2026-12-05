@@ -1,3 +1,4 @@
+import { useStudioText } from "../studio-copy";
 import type { Action, AssetRef, AssetSummary, Character, ElementKind, Layout, Variable, WorkDefinition, WorkElement } from "../../api";
 import { isRawNumber, type RawNumber } from "../operations";
 import { Field, AssetKeySelect, NumberField, type ValidityReport } from "./fields";
@@ -18,6 +19,7 @@ export function PageForm({
   onChange: (next: WorkDefinition["pages"][string]) => void;
   onValidityChange?: ValidityReport;
 }) {
+  const t = useStudioText();
   const layout = page.layout;
   const setLayout = (next: Layout) =>
     onChange({ ...page, layout: next });
@@ -29,14 +31,14 @@ export function PageForm({
       : 1.5;
   return (
     <>
-      <Field label="Page title">
+      <Field label={t("Page title")}>
         <input
           type="text"
           value={page.title}
           onChange={(event) => onChange({ ...page, title: event.target.value })}
         />
       </Field>
-      <Field label="Layout kind">
+      <Field label={t("Layout kind")}>
         <select
           value={layout.kind}
           onChange={(event) => {
@@ -56,12 +58,12 @@ export function PageForm({
             );
           }}
         >
-          <option value="chat">chat</option>
-          <option value="scene">scene</option>
+          <option value="chat">{t("chat")}</option>
+          <option value="scene">{t("scene")}</option>
         </select>
       </Field>
       {layout.kind === "chat" ? (
-        <Field label="Character">
+        <Field label={t("Character")}>
           <select
             value={layout.characterId ?? ""}
             onChange={(event) =>
@@ -80,23 +82,23 @@ export function PageForm({
       ) : (
         <>
           <AssetKeySelect
-            label="Background asset"
+            label={t("Background asset")}
             value={layout.backgroundAssetId}
             assetRefs={assetRefs}
             catalog={assets}
             allowEmpty
-            emptyLabel="Select an approved asset"
+            emptyLabel={t("Select an approved asset")}
             onChange={(value) =>
               setLayout({ ...layout, backgroundAssetId: value })
             }
           />
           <NumberField
-            label="Aspect ratio (width / height)"
+            label={t("Aspect ratio (width / height)")}
             value={aspectRatio}
             onChange={(value) =>
               setLayout({ ...layout, aspectRatio: value as unknown as number })
             }
-            hint="Must match the background asset's intrinsic ratio."
+            hint={t("Must match the background asset's intrinsic ratio.")}
             validityKey="page:aspectRatio"
             onValidityChange={onValidityChange}
           />
@@ -127,6 +129,7 @@ export function ElementForm({
   onRemove: () => void;
   onValidityChange?: ValidityReport;
 }) {
+  const t = useStudioText();
   const setRect = (patch: Partial<Record<"x" | "y" | "width" | "height", RawNumber>>) => {
     const current = element.rect ?? { x: 0, y: 0, width: 0.1, height: 0.1 };
     const next = { ...current, ...patch } as unknown as WorkElement["rect"];
@@ -178,22 +181,22 @@ export function ElementForm({
   };
   return (
     <>
-      <Field label="Element kind">
+      <Field label={t("Element kind")}>
         <select
           value={element.kind}
           onChange={(event) => {
             switchKind(event.target.value as ElementKind);
           }}
         >
-          <option value="button">button</option>
-          <option value="hotspot">hotspot</option>
-          <option value="image">image</option>
-          <option value="text">text</option>
+          <option value="button">{t("button")}</option>
+          <option value="hotspot">{t("hotspot")}</option>
+          <option value="image">{t("image")}</option>
+          <option value="text">{t("text")}</option>
         </select>
       </Field>
       {(element.kind === "button" || element.kind === "hotspot") && (
         <>
-          <Field label="Label">
+          <Field label={t("Label")}>
             <input
               type="text"
               value={element.label ?? ""}
@@ -202,14 +205,14 @@ export function ElementForm({
               }
             />
           </Field>
-          <Field label="Action">
+          <Field label={t("Action")}>
             <select
               value={element.actionId ?? ""}
               onChange={(event) =>
                 onChange({ ...element, actionId: event.target.value })
               }
             >
-              <option value="">Select an action</option>
+              <option value="">{t("Select an action")}</option>
               {Object.keys(actions)
                 .sort()
                 .map((id) => (
@@ -224,15 +227,15 @@ export function ElementForm({
       {element.kind === "image" && (
         <>
           <AssetKeySelect
-            label="Asset"
+            label={t("Asset")}
             value={element.assetId}
             assetRefs={assetRefs}
             catalog={assets}
             allowEmpty
-            emptyLabel="Select an approved asset"
+            emptyLabel={t("Select an approved asset")}
             onChange={(value) => onChange({ ...element, assetId: value })}
           />
-          <Field label="Alt text (empty for decorative images)">
+          <Field label={t("Alt text (empty for decorative images)")}>
             <input
               type="text"
               value={element.alt ?? ""}
@@ -244,7 +247,7 @@ export function ElementForm({
         </>
       )}
       {element.kind === "text" && (
-        <Field label="Text">
+        <Field label={t("Text")}>
           <textarea
             rows={3}
             value={element.text ?? ""}
@@ -257,11 +260,9 @@ export function ElementForm({
       {element.rect ? (
         <div>
           <div className="ed-field">
-            <span>Rectangle (normalized, 0–1)</span>
+            <span>{t("Rectangle (normalized, 0–1)")}</span>
             <span className="ed-field-hint">
-              x/y nonnegative, width/height positive, x+width and y+height
-              at most 1.
-              {pageLayout === "chat"
+              {t("x/y nonnegative, width/height positive, x+width and y+height at most 1.")}{pageLayout === "chat"
                 ? " Chat layout does not use rectangles; remove it to convert."
                 : ""}
             </span>
@@ -284,8 +285,7 @@ export function ElementForm({
               className="ed-button"
               onClick={() => onChange({ ...element, rect: undefined })}
             >
-              Remove rectangle
-            </button>
+              {t("Remove rectangle")}</button>
           </div>
         </div>
       ) : pageLayout === "scene" ? (
@@ -300,12 +300,11 @@ export function ElementForm({
               })
             }
           >
-            Add rectangle
-          </button>
+            {t("Add rectangle")}</button>
         </div>
       ) : null}
       <ConditionEditor
-        label="Visible when"
+        label={t("Visible when")}
         condition={element.visibleWhen}
         variables={variables}
         validityPrefix="element:visibleWhen"
@@ -316,8 +315,7 @@ export function ElementForm({
       />
       <div className="ed-actions">
         <button type="button" className="ed-button ed-button-danger" onClick={onRemove}>
-          Remove element
-        </button>
+          {t("Remove element")}</button>
       </div>
     </>
   );

@@ -1,3 +1,4 @@
+import { englishStudioText, studioStatus, useStudioText, type StudioText } from "./studio-copy";
 // Shared preview controller (D5 section 8, D7 section 7). Preview
 // reuses the T11 PageRenderer in editor mode and never creates a
 // play session or writes a revision. The source identity is
@@ -41,14 +42,14 @@ import {
 import type { PreviewChoice } from "./domain/editor-contracts";
 export type { PreviewChoice } from "./domain/editor-contracts";
 
-export function previewChoiceLabel(choice: PreviewChoice): string {
+export function previewChoiceLabel(choice: PreviewChoice, t: StudioText = englishStudioText): string {
   switch (choice.kind) {
     case "revision":
-      return `saved revision ${choice.revisionId}`;
+      return t("saved revision {id}", { id: choice.revisionId });
     case "manual":
-      return "unsaved manual candidate";
+      return t("unsaved manual candidate");
     case "proposal":
-      return `proposal ${choice.proposalId}`;
+      return t("proposal {id}", { id: choice.proposalId });
   }
 }
 
@@ -187,6 +188,7 @@ export function PreviewPane({
   onSelectElement,
   manualBlocked,
 }: PreviewPaneProps) {
+  const t = useStudioText();
   const [pageId, setPageId] = useState<string>(definition.entryPageId);
   const [sourceDefinition, setSourceDefinition] =
     useState<WorkDefinition | null>(null);
@@ -323,18 +325,16 @@ export function PreviewPane({
 
   return (
     <div className="ed-panel">
-      <h2>Preview</h2>
+      <h2>{t("Preview")}</h2>
       <p className="ed-preview-source">
-        Source: <strong>{previewChoiceLabel(choice)}</strong>
+        {t("Source:") + " "}<strong>{previewChoiceLabel(choice, t)}</strong>
         {preview?.source.proposalStatus
-          ? ` (status: ${preview.source.proposalStatus})`
+          ? " " + t("(status: {status})", { status: t(preview.source.proposalStatus) })
           : ""}
-        {" — "}chat input disabled; clicks select elements for editing.
-      </p>
+        {" — "}{t("chat input disabled; clicks select elements for editing.")}</p>
       <div className="ed-field">
         <label>
-          Page
-          <select
+          {t("Page")}<select
             value={pageId}
             onChange={(event) => setPageId(event.target.value)}
           >
@@ -346,17 +346,15 @@ export function PreviewPane({
           </select>
         </label>
       </div>
-      {loading ? <p className="ed-status">Loading preview…</p> : null}
+      {loading ? <p className="ed-status">{t("Loading preview…")}</p> : null}
       {error ? (
         <p className="ed-status ed-status-error" role="alert">
-          Preview failed: {error}
+          {t("Preview failed:") + " "}{studioStatus(t, error)}
         </p>
       ) : null}
       {choice.kind === "manual" && manualBlocked ? (
         <p className="ed-status" role="status">
-          Fix the invalid field value to preview unsaved edits: the manual
-          candidate would omit the invalid text.
-        </p>
+          {t("Fix the invalid field value to preview unsaved edits: the manual candidate would omit the invalid text.")}</p>
       ) : null}
       {preview && view && assetResolver ? (
         <PageRenderer

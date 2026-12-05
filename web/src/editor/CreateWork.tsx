@@ -1,3 +1,4 @@
+import { studioStatus, useStudioText } from "./studio-copy";
 // Create-work form (D5 section 3): a generic form collecting a
 // title, initial character name/persona and authored opening text
 // (and an optional approved avatar). The server constructs the valid
@@ -23,6 +24,7 @@ export interface CreateWorkProps {
 }
 
 export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkProps) {
+  const t = useStudioText();
   const [title, setTitle] = useState("");
   const [characterName, setCharacterName] = useState("");
   const [persona, setPersona] = useState("");
@@ -85,11 +87,10 @@ export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkPr
 
   return (
     <div className="ed-panel">
-      <h2>Create a work</h2>
+      <h2>{t("Create a work")}</h2>
       <div className="ed-field">
         <label>
-          Title
-          <input
+          {t("Title")}<input
             type="text"
             value={title}
             onChange={(event) => setTitle(event.target.value)}
@@ -98,8 +99,7 @@ export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkPr
       </div>
       <div className="ed-field">
         <label>
-          Character name
-          <input
+          {t("Character name")}<input
             type="text"
             value={characterName}
             onChange={(event) => setCharacterName(event.target.value)}
@@ -108,8 +108,7 @@ export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkPr
       </div>
       <div className="ed-field">
         <label>
-          Character persona
-          <textarea
+          {t("Character persona")}<textarea
             rows={3}
             value={persona}
             onChange={(event) => setPersona(event.target.value)}
@@ -118,8 +117,7 @@ export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkPr
       </div>
       <div className="ed-field">
         <label>
-          Opening text
-          <textarea
+          {t("Opening text")}<textarea
             rows={3}
             value={opening}
             onChange={(event) => setOpening(event.target.value)}
@@ -128,12 +126,11 @@ export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkPr
       </div>
       <div className="ed-field">
         <label>
-          Avatar (optional)
-          <select
+          {t("Avatar (optional)")}<select
             value={avatarCatalogId}
             onChange={(event) => setAvatarCatalogId(event.target.value)}
           >
-            <option value="">No avatar</option>
+            <option value="">{t("No avatar")}</option>
             {assets.map((a) => (
               <option key={a.catalogId} value={a.catalogId}>
                 {a.catalogId} ({a.width}x{a.height})
@@ -144,7 +141,7 @@ export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkPr
       </div>
       {error ? (
         <p className="ed-status ed-status-error" role="alert">
-          {error}
+          {studioStatus(t, error)}
         </p>
       ) : null}
       <div className="ed-actions">
@@ -154,7 +151,7 @@ export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkPr
           disabled={pending || lostFrozen !== null || !title || !characterName || !persona || !opening}
           onClick={() => void submit()}
         >
-          {pending ? "Creating…" : "Create work"}
+          {pending ? t("Creating…") : t("Create work")}
         </button>
         {lostFrozen ? (
           <>
@@ -164,8 +161,7 @@ export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkPr
               disabled={pending}
               onClick={() => void submit(lostFrozen)}
             >
-              Retry with the same request
-            </button>
+              {t("Retry with the same request")}</button>
             <button
               type="button"
               className="ed-button"
@@ -190,8 +186,7 @@ export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkPr
           disabled={pending || lostFrozen !== null}
           onClick={onCancel}
         >
-          Cancel
-        </button>
+          {t("Cancel")}</button>
       </div>
     </div>
   );

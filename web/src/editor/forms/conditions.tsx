@@ -1,3 +1,4 @@
+import { studioStatus, useStudioText } from "../studio-copy";
 import { useEffect, useState } from "react";
 import type { Condition, Predicate, Variable } from "../../api";
 import { literalText, parseLiteral } from "../operations";
@@ -18,6 +19,7 @@ export function ConditionEditor({
   validityPrefix?: string;
   onValidityChange?: ValidityReport;
 }) {
+  const t = useStudioText();
   const variableIds = Object.keys(variables).sort();
   const predicates = condition?.all ?? [];
   const replace = (next: Predicate[]) => {
@@ -29,8 +31,8 @@ export function ConditionEditor({
         <span>{label}</span>
         <span className="ed-field-hint">
           {predicates.length === 0
-            ? "No condition: always true."
-            : `${predicates.length} predicate(s); all must match.`}
+            ? t("No condition: always true.")
+            : t("{count} predicate(s); all must match.", { count: predicates.length })}
         </span>
       </div>
       {predicates.map((predicate, index) => (
@@ -59,8 +61,7 @@ export function ConditionEditor({
           ])
         }
       >
-        Add predicate
-      </button>
+        {t("Add predicate")}</button>
     </div>
   );
 }
@@ -82,6 +83,7 @@ function PredicateRow({
   validityKey?: string;
   onValidityChange?: ValidityReport;
 }) {
+  const t = useStudioText();
   const initialText = literalText(predicate.equals);
   const [text, setText] = useState(initialText);
   const [error, setError] = useState<string | null>(null);
@@ -105,24 +107,22 @@ function PredicateRow({
   return (
     <div className="ed-field">
       <label>
-        Variable
-        <select
+        {t("Variable")}<select
           value={predicate.variable}
           onChange={(event) =>
             onChange({ ...predicate, variable: event.target.value })
           }
         >
-          <option value="">Select a variable</option>
+          <option value="">{t("Select a variable")}</option>
           {variableIds.map((id) => (
             <option key={id} value={id}>
-              {id} ({variables[id].type})
+              {id} ({t(variables[id].type)})
             </option>
           ))}
         </select>
       </label>
       <label>
-        Equals (JSON literal)
-        <input
+        {t("Equals (JSON literal)")}<input
           type="text"
           value={text}
           aria-invalid={error !== null}
@@ -137,10 +137,9 @@ function PredicateRow({
           }}
         />
       </label>
-      {error ? <span className="ed-field-error">{error}</span> : null}
+      {error ? <span className="ed-field-error">{studioStatus(t, error)}</span> : null}
       <button type="button" className="ed-button" onClick={onRemove}>
-        Remove predicate
-      </button>
+        {t("Remove predicate")}</button>
     </div>
   );
 }

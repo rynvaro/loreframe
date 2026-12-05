@@ -1,15 +1,16 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { LoreFrameClient } from "./api";
 import { ApplicationToolbar, RouteControls } from "./application/chrome";
 import { Gallery } from "./application/Gallery";
 import { LocaleProvider, useLocale } from "./application/locale";
 import { createNavigation } from "./application/navigation";
 import { SavedWorkEntry } from "./application/SavedWorkEntry";
-import { Workbench } from "./editor/Workbench";
 import { AppearanceProvider, AppShell } from "./editor/shell";
 import RendererHarness from "./renderer/RendererHarness";
 import { createSessionCleanup } from "./sessions/cleanup";
 import "./application/application.css";
+
+const Workbench = lazy(() => import("./editor/Workbench").then(module => ({ default: module.Workbench })));
 
 function Product() {
   const [client] = useState(() => new LoreFrameClient());
@@ -21,7 +22,11 @@ function Product() {
   useEffect(navigation.attach, [navigation]);
 
   return <ApplicationToolbar.Provider value={<RouteControls navigation={navigation} route={route} />}>
-    {route.kind === "studio" ? <Workbench navigation={navigation} sessionCleanup={cleanup} /> :
+    {route.kind === "studio" ? <Suspense fallback={<AppShell title="LoreFrame" wide>
+      <p role="status">{copy.studio}…</p>
+    </AppShell>}>
+      <Workbench navigation={navigation} sessionCleanup={cleanup} />
+    </Suspense> :
       <AppShell title="LoreFrame" wide>
         {failure ? <div role="alert" className="ed-panel">
           <p>{copy.cleanupFailed} {failure.sessionId}: {failure.message}</p>

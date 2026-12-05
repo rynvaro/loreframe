@@ -81,16 +81,19 @@ export interface AppShellProps {
   navigation?: ReactNode;
   /** Single-column public routes fill the available shell body. */
   wide?: boolean;
+  studio?: boolean;
+  navigationLabel?: string;
+  sideLabel?: string;
   /** Main editing or play region. */
   children: ReactNode;
   /** Assistant, review or debug side region. */
   side?: ReactNode;
 }
 
-export function AppShell({ title, toolbar, navigation, children, side, wide }: AppShellProps) {
+export function AppShell({ title, toolbar, navigation, children, side, wide, studio, navigationLabel, sideLabel }: AppShellProps) {
   const applicationToolbar = useApplicationToolbar();
   return (
-    <div className="ed-shell">
+    <div className={studio ? "ed-shell ed-studio" : "ed-shell"}>
       <header className="ed-toolbar">
         <h1>{title}</h1>
         {applicationToolbar}
@@ -99,9 +102,9 @@ export function AppShell({ title, toolbar, navigation, children, side, wide }: A
         <ThemeControl />
       </header>
       <div className={wide ? "ed-body ed-body-single" : "ed-body"}>
-        {navigation ? <nav aria-label="Resources">{navigation}</nav> : null}
+        {navigation ? <nav aria-label={navigationLabel ?? "Resources"}>{navigation}</nav> : null}
         <main>{children}</main>
-        {side ? <aside aria-label="Assistant and review">{side}</aside> : null}
+        {side ? <aside aria-label={sideLabel ?? "Assistant and review"}>{side}</aside> : null}
       </div>
     </div>
   );

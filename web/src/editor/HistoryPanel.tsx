@@ -1,19 +1,21 @@
+import { studioStatus, useStudioText } from "./studio-copy";
 import { useRevisionHistory, type HistoryPanelProps } from "./use-revision-history";
 
 export type { HistoryPanelProps } from "./use-revision-history";
 
 export function HistoryPanel(props: HistoryPanelProps) {
+  const t = useStudioText();
   const { headRevisionId, onPreviewRevision, onPlayRevision, busy, recoveryActive, retainedOperation } = props;
   const { revisions, revisionsHasMore, selected, error, pending, loading, loadMoreRevisions, inspect, requestRestore } = useRevisionHistory(props);
   return (
     <div className="ed-panel">
-      <h2>History</h2>
-      {loading ? <p className="ed-status">Loading revisions…</p> : null}
+      <h2>{t("History")}</h2>
+      {loading ? <p className="ed-status">{t("Loading revisions…")}</p> : null}
       <ul className="ed-list">
         {revisions.map((revision) => (
           <li key={revision.revisionId}>
             <span>
-              {revision.title} — {revision.source}
+              {revision.title} — {t(revision.source)}
               {revision.revisionId === headRevisionId ? " (head)" : ""}
               <br />
               <span className="ed-status">{revision.createdAt}</span>
@@ -24,8 +26,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
               className="ed-button"
               onClick={() => void inspect(revision.revisionId)}
             >
-              Inspect
-            </button>
+              {t("Inspect")}</button>
           </li>
         ))}
       </ul>
@@ -36,8 +37,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
           disabled={loading}
           onClick={() => void loadMoreRevisions()}
         >
-          Load more revisions
-        </button>
+          {t("Load more revisions")}</button>
       ) : null}
       {selected ? (
         <div>
@@ -45,20 +45,18 @@ export function HistoryPanel(props: HistoryPanelProps) {
             {selected.title} ({selected.revisionId})
           </h3>
           <p className="ed-status">
-            Source {selected.source}; parent{" "}
-            {selected.parentRevisionId ?? "none"}; created{" "}
+            {t("Source") + " "}{t(selected.source)}{t("; parent")}{" "}
+            {selected.parentRevisionId ?? "none"}{t("; created")}{" "}
             {selected.createdAt}.
           </p>
           <p className="ed-status">
-            {Object.keys(selected.definition.characters).length} character(s),{" "}
-            {Object.keys(selected.definition.pages).length} page(s),{" "}
-            {Object.keys(selected.definition.actions).length} action(s),{" "}
-            {Object.keys(selected.definition.worldbook).length} worldbook
-            entries.
-          </p>
+            {Object.keys(selected.definition.characters).length} {" " + t("character(s),")}{" "}
+            {Object.keys(selected.definition.pages).length} {" " + t("page(s),")}{" "}
+            {Object.keys(selected.definition.actions).length} {" " + t("action(s),")}{" "}
+            {Object.keys(selected.definition.worldbook).length} {" " + t("worldbook entries.")}</p>
           {error ? (
             <p className="ed-status ed-status-error" role="alert">
-              {error}
+              {studioStatus(t, error)}
             </p>
           ) : null}
           <div className="ed-actions">
@@ -67,15 +65,13 @@ export function HistoryPanel(props: HistoryPanelProps) {
               className="ed-button"
               onClick={() => onPreviewRevision(selected.revisionId)}
             >
-              Preview this revision
-            </button>
+              {t("Preview this revision")}</button>
             <button
               type="button"
               className="ed-button"
               onClick={() => onPlayRevision(selected.revisionId)}
             >
-              Play this revision
-            </button>
+              {t("Play this revision")}</button>
             <button
               type="button"
               className="ed-button ed-button-primary"
@@ -88,13 +84,11 @@ export function HistoryPanel(props: HistoryPanelProps) {
               }
               onClick={requestRestore}
             >
-              {pending ? "Restoring…" : "Restore as new head"}
+              {pending ? t("Restoring…") : t("Restore as new head")}
             </button>
             {retainedOperation ? (
               <p className="ed-status">
-                The restore response was lost. Retry it from the
-                notice above, or abandon it there.
-              </p>
+                {t("The restore response was lost. Retry it from the notice above, or abandon it there.")}</p>
             ) : null}
           </div>
         </div>

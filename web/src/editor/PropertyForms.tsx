@@ -1,3 +1,4 @@
+import { useStudioText } from "./studio-copy";
 // Typed property forms for every authored resource form in D5/FR-02:
 // work title, characters, opening, entry page, pages, elements,
 // actions (with conditions and effects), variables, worldbook entries
@@ -54,6 +55,7 @@ export function PropertyForms({
   onRemoveElement,
   onValidityChange,
 }: PropertyFormsProps) {
+  const t = useStudioText();
   const effectKinds: EffectKind[] =
     capabilities?.effects.map((e) => e.kind as EffectKind) ??
     FALLBACK_EFFECT_KINDS;
@@ -96,7 +98,7 @@ export function PropertyForms({
     }
     case "character": {
       const character = definition.characters[selection.id];
-      if (!character) return <p>No such character.</p>;
+      if (!character) return <p>{t("No such character.")}</p>;
       return (
         <CharacterForm
           character={character}
@@ -128,7 +130,7 @@ export function PropertyForms({
     }
     case "page": {
       const page = definition.pages[selection.id];
-      if (!page) return <p>No such page.</p>;
+      if (!page) return <p>{t("No such page.")}</p>;
       return (
         <PageForm
           page={page}
@@ -147,7 +149,7 @@ export function PropertyForms({
     case "element": {
       const page = definition.pages[selection.pageId];
       const element = page?.elements.find((e) => e.id === selection.id);
-      if (!element) return <p>No such element.</p>;
+      if (!element) return <p>{t("No such element.")}</p>;
       return (
         <ElementForm
           element={element}
@@ -166,7 +168,7 @@ export function PropertyForms({
     }
     case "action": {
       const action = definition.actions[selection.id];
-      if (!action) return <p>No such action.</p>;
+      if (!action) return <p>{t("No such action.")}</p>;
       return (
         <ActionForm
           action={action}
@@ -180,7 +182,7 @@ export function PropertyForms({
     }
     case "variable": {
       const variable = definition.variables[selection.id];
-      if (!variable) return <p>No such variable.</p>;
+      if (!variable) return <p>{t("No such variable.")}</p>;
       return (
         <VariableForm
           variable={variable}
@@ -194,7 +196,7 @@ export function PropertyForms({
     }
     case "worldbook": {
       const entry = definition.worldbook[selection.id];
-      if (!entry) return <p>No such worldbook entry.</p>;
+      if (!entry) return <p>{t("No such worldbook entry.")}</p>;
       return (
         <WorldbookForm
           entry={entry}
@@ -208,7 +210,7 @@ export function PropertyForms({
     }
     case "asset": {
       const asset = definition.assets[selection.id];
-      if (!asset) return <p>No such asset.</p>;
+      if (!asset) return <p>{t("No such asset.")}</p>;
       return (
         <AssetForm
           asset={asset}

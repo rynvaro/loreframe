@@ -1,3 +1,4 @@
+import { useStudioText } from "../studio-copy";
 import { useEffect, useState } from "react";
 import type { AssetRef, AssetSummary, Variable, VariableType, WorldbookEntry } from "../../api";
 import { literalText, parseLiteral } from "../operations";
@@ -15,6 +16,7 @@ export function VariableForm({
   onChange: (next: Variable) => void;
   onValidityChange?: ValidityReport;
 }) {
+  const t = useStudioText();
   const initial =
     variable.default === undefined ? "" : literalText(variable.default);
   const [text, setText] = useState(initial);
@@ -28,7 +30,7 @@ export function VariableForm({
   }, [variable.type]);
   return (
     <>
-      <Field label="Type">
+      <Field label={t("Type")}>
         <select
           value={variable.type}
           onChange={(event) =>
@@ -46,9 +48,9 @@ export function VariableForm({
         </select>
       </Field>
       <Field
-        label="Default (JSON literal)"
+        label={t("Default (JSON literal)")}
         error={error}
-        hint="Numeric literals keep their exact form (1e3 stays 1e3)."
+        hint={t("Numeric literals keep their exact form (1e3 stays 1e3).")}
       >
         <input
           type="text"
@@ -80,6 +82,7 @@ export function WorldbookForm({
   onChange: (next: WorldbookEntry) => void;
   onValidityChange?: ValidityReport;
 }) {
+  const t = useStudioText();
   // Keywords stay editable text until the author deliberately
   // finishes the field: parsing on every keystroke rejoins the
   // list and eats the trailing comma, so a second keyword can
@@ -103,7 +106,7 @@ export function WorldbookForm({
   };
   return (
     <>
-      <Field label="Enabled">
+      <Field label={t("Enabled")}>
         <input
           type="checkbox"
           checked={entry.enabled}
@@ -112,7 +115,7 @@ export function WorldbookForm({
           }
         />
       </Field>
-      <Field label="Keywords (comma-separated)">
+      <Field label={t("Keywords (comma-separated)")}>
         <input
           type="text"
           value={keywordText}
@@ -121,7 +124,7 @@ export function WorldbookForm({
           onBlur={commitKeywords}
         />
       </Field>
-      <Field label="Content">
+      <Field label={t("Content")}>
         <textarea
           rows={4}
           value={entry.content}
@@ -131,7 +134,7 @@ export function WorldbookForm({
         />
       </Field>
       <ConditionEditor
-        label="Applies when"
+        label={t("Applies when")}
         condition={entry.when}
         variables={variables}
         validityPrefix="worldbook:when"
@@ -151,17 +154,18 @@ export function AssetForm({
   catalog: AssetSummary[];
   onChange: (next: AssetRef) => void;
 }) {
+  const t = useStudioText();
   return (
     <>
-      <Field label="Kind">
+      <Field label={t("Kind")}>
         <select
           value={asset.kind}
           onChange={(event) => onChange({ ...asset, kind: event.target.value })}
         >
-          <option value="image">image</option>
+          <option value="image">{t("image")}</option>
         </select>
       </Field>
-      <Field label="Catalog asset">
+      <Field label={t("Catalog asset")}>
         <select
           value={asset.catalogId}
           onChange={(event) =>
