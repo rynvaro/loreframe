@@ -1,3 +1,5 @@
+import type { FeedPage, PlayActionResult, PlayMessageResult, TracePage } from "../player/contracts";
+
 // Thin shared typed API client (T12, D7 sections 6-7). The client
 // speaks the merged T09/T10 wire contracts exactly and invents no
 // second schema: DTO shapes below mirror internal/httpapi/dto.go and
@@ -617,8 +619,8 @@ export class LoreFrameClient {
       );
     }
     if (!response.ok) {
-      // A typed envelope came from the server itself, so the
-      // mutation did not commit: it stays a definitive ApiError.
+      // Preserve the typed server outcome; callers decide whether it
+      // represents a known failure, committed effect, or fenced request.
       // An untyped error body (a proxy 502, a truncated envelope)
       // cannot prove the mutation did not commit, so for a
       // mutation it is uncertain and keeps the frozen request.
@@ -941,7 +943,7 @@ export class LoreFrameClient {
     );
   }
 
-  // -- play sessions (entry contract; the player controller is T13) -------
+  // -- play sessions ------------------------------------------------------
 
   createPlaySession(frozen: FrozenRequest): Promise<PlayStartResult> {
     return this.send<PlayStartResult>(
@@ -959,12 +961,41 @@ export class LoreFrameClient {
     );
   }
 
-  closePlaySession(sessionId: string): Promise<void> {
-    return this.send<void>(
-      null,
-      "DELETE",
-      `/api/play-sessions/${encodeURIComponent(sessionId)}`,
-    );
+  activatePlay(frozen: FrozenRequest): Promise<PlayActionResult> {
+    return this.send(frozen, frozen.method, frozen.url, frozen.body, {
+      validate: (value) => isRecord(value) && hasString(value, "playSessionId") &&
+        value.requestId === frozen.requestId && Number.isSafeInteger(value.sequence),
+    });
+  }
+
+  sendPlayMessage(frozen: FrozenRequest): Promise<PlayMessageResult> {
+    return this.send(frozen, frozen.method, frozen.url, frozen.body, {
+      validate: (value) => isRecord(value) && isRecord(value.reply) &&
+        hasString(value.reply, "text") && Number.isSafeInteger(value.stateSequence),
+    });
+  }
+
+  getPlayFeed(sessionId: string, cursor?: string): Promise<FeedPage> {
+    return this.get(`/api/play-sessions/${encodeURIComponent(sessionId)}/feed` +
+      (cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""));
+  }
+
+  getPlayTraces(sessionId: string, cursor?: string): Promise<TracePage> {
+    return this.get(`/api/play-sessions/${encodeURIComponent(sessionId)}/traces` +
+      (cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""));
+  }
+
+  async closePlaySession(sessionId: string): Promise<void> {
+    try {
+      await this.send<void>(null, "DELETE",
+        `/api/play-sessions/${encodeURIComponent(sessionId)}`);
+    } catch (error) {
+      // A typed absence is the desired cleanup outcome, including when
+      // the original DELETE committed but its response was lost.
+      if (error instanceof ApiError && error.status === 404 &&
+        (error.code === "session_not_found" || error.code === "session_expired")) return;
+      throw error;
+    }
   }
 
   // -- capabilities and assets ---------------------------------------------

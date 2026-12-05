@@ -1,11 +1,5 @@
-// Play entry (D5 section 8). Starting real play pins an already
-// saved revision to a fresh play session through the real T10
-// route; the entry contract is the session's committed initial
-// view. The entry view is read-only here: the interactive player
-// controller (actions, dialogue, feed) arrives with T13, which
-// reuses the same session DTOs and this entry. Closing the session
-// fences it; a lost creation response is retried with the same
-// frozen request, never recreated silently.
+// Keep session creation and departure at the editor boundary. The player
+// owns gameplay only after a saved revision has been pinned successfully.
 //
 // One stable creation request per explicit entry (review fix):
 // StrictMode replays the mount effect in development, and the
@@ -28,7 +22,7 @@ import {
   type FrozenRequest,
   type PlayStartResult,
 } from "./api";
-import { createViewAssetResolver, PageRenderer, type PageView } from "../renderer";
+import { Player } from "../player/Player";
 
 export interface PlayEntryProps {
   client: LoreFrameClient;
@@ -81,6 +75,9 @@ export function PlayEntry({ client, workId, revisionId, onClose, onCleanupFailed
         sessionIdRef.current = created.sessionId;
         creationRiskRef.current = null;
         onCreationRisk?.(null);
+        if (created.workId !== workId || created.revisionId !== revisionId) {
+          throw new Error("The returned play session does not match the requested work and saved revision.");
+        }
         return created;
       })();
       startPromiseRef.current = attempt;
@@ -180,21 +177,11 @@ export function PlayEntry({ client, workId, revisionId, onClose, onCleanupFailed
     }
   };
 
-  const view = result?.view as PageView | undefined;
-  const assetResolver = view
-    ? createViewAssetResolver(
-        view,
-        (catalogId) => `/api/assets/${catalogId}`,
-      )
-    : undefined;
-
   return (
     <div className="ed-panel">
       <h2>Play entry</h2>
       <p className="ed-status">
-        Saved revision {revisionId}. Interactive play (actions, dialogue,
-        feed) arrives with T13; this entry starts the real session and
-        shows its committed initial view.
+        Saved revision {revisionId}.
       </p>
       {pending && !result ? <p className="ed-status">Starting play session…</p> : null}
       {error ? (
@@ -212,17 +199,13 @@ export function PlayEntry({ client, workId, revisionId, onClose, onCleanupFailed
           Retry the same request
         </button>
       ) : null}
-      {result && view && assetResolver ? (
+      {result ? (
         <>
           <p className="ed-status">
             Play session {result.sessionId}; dialogue session{" "}
             {result.dialogueSessionId}.
           </p>
-          <PageRenderer
-            view={result.view}
-            mode="player"
-            assetResolver={assetResolver}
-          />
+          <Player key={result.sessionId} client={client} initial={result} />
         </>
       ) : null}
       <div className="ed-actions">

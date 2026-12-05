@@ -52,6 +52,14 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(length) if length else b""
         body = raw.decode("utf-8", "replace")
+        request = json.loads(body)
+        last_message = request.get("messages", [{}])[-1]
+        if last_message.get("role") == "user" and str(last_message.get("content", "")).split("\n\n", 1)[0] == "Please fail this reply.":
+            self.send_response(500)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"error":{"message":"Synthetic model failure"}}')
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
