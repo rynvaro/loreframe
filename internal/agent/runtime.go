@@ -85,6 +85,13 @@ func (r *Runtime) CharacterModel(enrich Enricher) *ContextModel {
 	return &ContextModel{Inner: r.model, Enrich: enrich}
 }
 
+// CreatorModel returns a fresh per-Run ContextModel wrapping the
+// provider model. enrich derives the invocation request; nil means
+// transparent pass-through. The wrapper is never shared across Runs.
+func (r *Runtime) CreatorModel(enrich Enricher) *ContextModel {
+	return &ContextModel{Inner: r.model, Enrich: enrich}
+}
+
 // CharacterAgent returns the agent definition for one character
 // dialogue Run: text only, one model invocation, Isolate failure
 // history. instructions are host-authored; the character persona and

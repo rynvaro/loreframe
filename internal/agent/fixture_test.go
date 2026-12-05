@@ -257,7 +257,7 @@ func answerRequest(raw []byte, n int) string {
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return "data: {not json\n\n" + sseDoneFrame
 	}
-	switch req.lastUserText() {
+	switch scriptKey(req.lastUserText()) {
 	case "hello":
 		return sseTextAnswer("Hello there.")
 	case "My favorite color is blue.":
@@ -296,9 +296,69 @@ func answerRequest(raw []byte, n int) string {
 		return "data: {not json\n\n" + sseDoneFrame
 	case "block please":
 		return "BLOCK"
+	case "creator list":
+		if req.hasToolMessage() {
+			return sseTextAnswer("Listed pages.")
+		}
+		return sseToolCallAnswer(fmt.Sprintf("call_list_%d", n), "list_resources", `{"kind":"page"}`)
+	case "creator read":
+		if req.hasToolMessage() {
+			return sseTextAnswer("Read it.")
+		}
+		return sseToolCallAnswer(fmt.Sprintf("call_read_%d", n), "read_resource", `{"kind":"page","id":"chat"}`)
+	case "creator propose":
+		if req.hasToolResultSinceLastUser("candidateId") {
+			return sseTextAnswer("Proposed.")
+		}
+		return sseToolCallAnswer(fmt.Sprintf("call_prop_%d", n), "propose_changes", `{"operations":[{"op":"set_title","title":"New Title"}]}`)
+	case "creator propose invalid then fix":
+		if req.hasToolResultSinceLastUser("candidateId") {
+			return sseTextAnswer("Fixed.")
+		}
+		if req.hasToolResultSinceLastUser("proposal rejected") {
+			return sseToolCallAnswer(fmt.Sprintf("call_prop_fix_%d", n), "propose_changes", `{"operations":[{"op":"set_title","title":"Fixed Title"}]}`)
+		}
+		return sseToolCallAnswer(fmt.Sprintf("call_prop_bad_%d", n), "propose_changes", `{"operations":[{"op":"upsert_element","pageId":"chat","element":{"id":"bad","kind":"button","label":"Bad","actionId":"missing-action"}}]}`)
+	case "creator propose bad schema":
+		if req.hasToolResultSinceLastUser("candidateId") {
+			return sseTextAnswer("Schema fixed.")
+		}
+		if req.hasToolResultSinceLastUser("tool_rejected") {
+			return sseToolCallAnswer(fmt.Sprintf("call_prop_fix_%d", n), "propose_changes", `{"operations":[{"op":"set_title","title":"Schema Fixed"}]}`)
+		}
+		return sseToolCallAnswer(fmt.Sprintf("call_prop_schema_%d", n), "propose_changes", `{}`)
+	case "creator propose then break":
+		if req.hasToolResultSinceLastUser("candidateId") {
+			return "data: {not json\n\n" + sseDoneFrame
+		}
+		return sseToolCallAnswer(fmt.Sprintf("call_prop_%d", n), "propose_changes", `{"operations":[{"op":"set_title","title":"Break Title"}]}`)
+	case "creator no proposal":
+		return sseTextAnswer("Just chatting.")
+	case "creator repeat ids":
+		if req.hasToolResultSinceLastUser("cand-2") {
+			return sseTextAnswer("Done.")
+		}
+		if req.hasToolResultSinceLastUser("candidateId") {
+			return sseToolCallAnswer("call-repeat", "propose_changes", `{"operations":[{"op":"set_title","title":"Second"}]}`)
+		}
+		return sseToolCallAnswer("call-repeat", "propose_changes", `{"operations":[{"op":"set_title","title":"First"}]}`)
+	case "creator block":
+		return "BLOCK"
 	default:
 		return sseTextAnswer("Hi there.")
 	}
+}
+
+// scriptKey is the fixture script selector: the first line of the last
+// user message. Creator inputs carry an appended host-data block after
+// a blank line, so the script key is the first line, not the whole
+// text; character inputs are single-line, so their behavior is
+// unchanged.
+func scriptKey(text string) string {
+	if i := strings.IndexByte(text, '\n'); i >= 0 {
+		return text[:i]
+	}
+	return text
 }
 
 // --- Representative tools ---
