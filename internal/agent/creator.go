@@ -11,6 +11,7 @@ import (
 	"github.com/rynvaro/axiom/model"
 
 	"github.com/rynvaro/loreframe/internal/assets"
+	"github.com/rynvaro/loreframe/internal/player"
 	"github.com/rynvaro/loreframe/internal/work"
 )
 
@@ -29,6 +30,33 @@ import (
 // session admission, owned by T10; this service bounds one Run
 // (CreatorMaxSteps, input, derived request, serialized request, list
 // and result sizes) and retains nothing after the Run ends.
+//
+// T10 integration obligations (this service provides the pieces; T10
+// owns the gate):
+//
+//   - Single host admission gate: T10 must serialize the whole
+//     creator admission — durable replay lookup, Run admission and
+//     finalization — for one creator session. Axiom's Run busy guard
+//     releases when the Run terminates, before SaveProposal runs,
+//     so it does not serialize the lookup-through-finalization
+//     interval; a concurrent duplicate admission in that interval
+//     could start a second Run for the same request.
+//   - Uncertain outcomes: an outcome_unavailable error carries the
+//     exact RunRef of the admitted Run. T10 must retain and fence
+//     it by request identity and must not admit a fresh Run for the
+//     same request until the Run is terminally reconciled. The
+//     durable replay covers saved proposals only.
+//   - Work-scoped session ownership: a creator session belongs to
+//     one work. T10 must bind the creator session to its path work
+//     ID and reject messages for any other work.
+//   - Cumulative retention: one creator Run retains at most
+//     MaxCreatorRunRetainedBytes in the shared store (input,
+//     model output, tool results, framing). T10 must cap the Runs
+//     retained per session and report capacity_exceeded past the
+//     session budget, and must delete idle sessions to release
+//     retention. Nothing is silently trimmed.
+//   - Creator traces are never captured (the creator model is built
+//     without a trace store) until T10 redaction safety lands.
 type CreatorService struct {
 	runtime *Runtime
 	works   *work.WorkService
@@ -124,10 +152,23 @@ func isCreatorError(err error, code string) bool {
 
 // SendMessage runs one creator message to its outcome. It returns a
 // *CreatorError for every failure the caller must distinguish
-// (invalid input, not found, idempotency conflict, storage, model
-// failure, timeout, unavailable outcome); a completed Run that
-// produced no valid candidate is an outcome, not an error.
+// (invalid input, stale base, not found, idempotency conflict,
+// storage, model failure, timeout, unavailable outcome); a completed
+// Run that produced no valid candidate is an outcome, not an error.
+// A caller context that already ended returns its error
+// (context.Canceled or context.DeadlineExceeded) before any
+// admission: no Run is started and no store write happens.
+//
+// Admission order is deliberate: durable replay first (an identical
+// retry replays the saved proposal even after the head advances),
+// then the current-head check and selection scope against the pinned
+// base, and only then the Run. The base is never rebased: a message
+// naming a base that is not the current saved head is rejected with
+// stale_revision.
 func (s *CreatorService) SendMessage(ctx context.Context, req CreatorMessageRequest) (*CreatorOutcome, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := validateCreatorMessageRequest(req); err != nil {
 		return nil, err
 	}
@@ -140,8 +181,13 @@ func (s *CreatorService) SendMessage(ctx context.Context, req CreatorMessageRequ
 	// the original session is missing: the store is the authority,
 	// not the process-local session. An identical retry returns the
 	// already-saved proposal with its original Run identity and
-	// makes no model call.
+	// makes no model call. The check stays first even when the
+	// head has advanced: the fingerprint pins the original base,
+	// so the replay is exact, not a rebase.
 	if prop, err := s.repo.ProposalByRequest(ctx, req.SessionID, req.RequestID, hash); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if !isProposalNotFound(err) {
 			return nil, mapRepositoryError(err, domain.RunRef{}, "")
 		}
@@ -154,9 +200,42 @@ func (s *CreatorService) SendMessage(ctx context.Context, req CreatorMessageRequ
 		}, nil
 	}
 
+	// The named base must be the current saved head (D7 §7). A
+	// historical revision is loadable but never editable: admitting
+	// it would spend a paid Run on a base the host will refuse to
+	// apply.
+	head, err := s.works.Work(ctx, req.WorkID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, mapRepositoryError(err, domain.RunRef{}, "")
+	}
+	if head.HeadRevisionID != req.BaseRevisionID {
+		return nil, creatorError("stale_revision", "base revision is not the current head", domain.RunRef{}, "")
+	}
 	rev, err := s.works.Revision(ctx, req.WorkID, req.BaseRevisionID)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, mapRepositoryError(err, domain.RunRef{}, "")
+	}
+
+	// The selection must name a real resource of the pinned base
+	// before a paid Run is admitted: shape was checked above,
+	// scope is checked here, against the exact base.
+	if err := validateSelectionScope(rev.Definition, s.catalog, req.Selection); err != nil {
+		return nil, err
+	}
+
+	// Admission-time context check: never start a managed Run on a
+	// caller context that already ended. The Run starts on a
+	// managed context precisely so that cancelling the wait does
+	// not kill it; that only holds when admission itself was
+	// wanted.
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	staging := newCreatorStaging(rev.Definition, s.catalog)
@@ -183,46 +262,130 @@ func (s *CreatorService) SendMessage(ctx context.Context, req CreatorMessageRequ
 	// Wait is authoritative. It waits with the caller's context:
 	// it governs only the wait. A nil error returns the terminal
 	// result; any error means the wait was interrupted, not that
-	// the Run ended.
+	// the Run ended. Either way the outcome is decided by the
+	// single bounded reconciliation path below, never by the wait
+	// error alone.
 	if _, err := WaitTerminal(ctx, handle); err != nil {
 		// Request cancellation, then drain for a bounded time
-		// so the Run has a chance to terminate. The outcome is
-		// decided by the stored snapshots below, never by the
-		// wait error alone.
+		// so the Run has a chance to terminate.
 		handle.Cancel()
 		drainCtx, cancel := context.WithTimeout(context.Background(), DefaultCreatorReconcileTimeout)
 		_, _ = handle.Wait(drainCtx)
 		cancel()
-		return s.reconcile(context.Background(), req, ref, staging, model)
 	}
-	snap, err := s.runtime.GetRun(ctx, ref)
+	reconcileCtx, cancel := context.WithTimeout(context.Background(), DefaultCreatorReconcileTimeout)
+	defer cancel()
+	return s.reconcile(reconcileCtx, req, ref, staging, model)
+}
+
+// reconcile is the single bounded reconciliation path from a
+// waited-for Run to its outcome. It runs on a fresh bounded context,
+// never the caller's: the caller may have cancelled the wait, and
+// reconciliation is a local store read that must still complete so
+// the outcome is decided from stored state. Both the normal Wait
+// path and the interrupted path end here: a terminal snapshot is
+// never trusted on status alone. The Session snapshot is the
+// authority for publication: a Run whose reservation is still held
+// or whose terminal history is not published is outcome_unavailable
+// with its exact ref, never a confirmed outcome and never a save.
+// The staged candidate is discarded on uncertainty: it was never
+// durable, and an identical retry must not treat the Run as if it
+// never happened. The caller (T10's host admission gate) retains
+// and fences the uncertain outcome by request identity; the durable
+// replay covers saved proposals only.
+func (s *CreatorService) reconcile(ctx context.Context, req CreatorMessageRequest, ref domain.RunRef, staging *creatorStaging, model *ContextModel) (*CreatorOutcome, error) {
+	snap, session, err := s.runtime.Reconcile(ctx, ref)
 	if err != nil {
 		return nil, creatorError("outcome_unavailable", "creator run outcome cannot be reconciled", ref, "")
+	}
+	if err := verifyTerminalPublication(ref, snap, session); err != nil {
+		return nil, err
 	}
 	return s.finalize(ctx, req, snap, staging, model)
 }
 
-// reconcile drains an interrupted wait to the stored terminal
-// snapshot. It must run on a fresh context, not the caller's: the
-// caller may have cancelled the wait, and reconciliation is a local
-// store read that must still complete so the outcome is decided
-// from stored state. A Run that is still nonterminal cannot be
-// finalized honestly: the outcome is unavailable and the staged
-// candidate is discarded, so a later identical retry starts fresh.
-func (s *CreatorService) reconcile(ctx context.Context, req CreatorMessageRequest, ref domain.RunRef, staging *creatorStaging, model *ContextModel) (*CreatorOutcome, error) {
-	snap, _, err := s.runtime.Reconcile(ctx, ref)
-	if err != nil {
-		return nil, creatorError("outcome_unavailable", "creator run outcome cannot be reconciled", ref, "")
+// verifyTerminalPublication checks a terminal Run snapshot against
+// the Session snapshot that published it. D6 requires actual
+// terminal publication, not status alone: the reservation must be
+// released, a Completed Run's final assistant message must be
+// published in the session history, and an Isolate Failed/Cancelled
+// Run must have published nothing of itself. Inconsistent stored
+// state is outcome_unavailable with the exact ref: no save, no
+// confirmed failure, and no new admission on the caller's side.
+func verifyTerminalPublication(ref domain.RunRef, snap domain.RunSnapshot, session domain.SessionSnapshot) error {
+	unavailable := func() error {
+		return creatorError("outcome_unavailable", "creator run outcome cannot be reconciled", ref, snap.Status)
+	}
+	if snap.Ref != ref || session.ID != ref.SessionID {
+		return unavailable()
 	}
 	if !snap.Status.IsTerminal() {
-		return nil, creatorError("outcome_unavailable", "creator run outcome cannot be reconciled", ref, snap.Status)
+		return unavailable()
 	}
-	return s.finalize(ctx, req, snap, staging, model)
+	if session.ActiveRunID == ref.RunID {
+		return unavailable()
+	}
+	switch snap.Status {
+	case domain.RunStatusCompleted:
+		// Inconsistent stored evidence is uncertain, not a
+		// confirmed failure: a Completed Run without its final
+		// assistant message, or with the message unpublished,
+		// cannot be finalized honestly.
+		if snap.FinalMessageID == "" {
+			return unavailable()
+		}
+		var final *domain.Message
+		for i := range snap.Transcript {
+			if snap.Transcript[i].ID == snap.FinalMessageID {
+				final = &snap.Transcript[i]
+				break
+			}
+		}
+		if final == nil || final.Role != domain.MessageRoleAssistant {
+			return unavailable()
+		}
+		if !historyHas(session.History, final.ID, ref.RunID) {
+			return unavailable()
+		}
+		return nil
+	case domain.RunStatusFailed, domain.RunStatusCancelled:
+		// Under Isolate, a failed or cancelled Run publishes
+		// nothing: no message and no failure notice of this Run
+		// may appear in the session. Any publication is
+		// inconsistent stored state.
+		for i := range session.History {
+			if session.History[i].RunID == ref.RunID {
+				return unavailable()
+			}
+		}
+		for i := range session.FailureNotices {
+			if session.FailureNotices[i].Ref == ref {
+				return unavailable()
+			}
+		}
+		return nil
+	default:
+		return unavailable()
+	}
 }
 
-// finalize turns a terminal Run snapshot into an outcome. Only a
-// completed Run can save a proposal, and only the exact last staged
-// candidate correlated with the last successful propose_changes
+// historyHas reports whether the session history contains the
+// message with the given ID from the given Run.
+func historyHas(history []domain.Message, id, runID string) bool {
+	for i := range history {
+		if history[i].ID == id && history[i].RunID == runID {
+			return true
+		}
+	}
+	return false
+}
+
+// finalize turns a terminal Run snapshot into an outcome. It runs
+// only after verifyTerminalPublication: the snapshot's status,
+// reservation release and publication have already been checked
+// against the Session snapshot, so finalize trusts the snapshot
+// here. Only a completed Run can save a proposal, and only the exact
+// last staged candidate correlated with the last propose_changes
 // result. Every other path discards the staged candidate.
 func (s *CreatorService) finalize(ctx context.Context, req CreatorMessageRequest, snap domain.RunSnapshot, staging *creatorStaging, model *ContextModel) (*CreatorOutcome, error) {
 	switch snap.Status {
@@ -265,8 +428,13 @@ func (s *CreatorService) finalize(ctx context.Context, req CreatorMessageRequest
 
 // validateCreatorMessageRequest enforces the admission bounds: all
 // identities present, request ID bounded, input nonempty and within
-// the creator input bound, selection kind and ID bounded when
-// present. A rejected request admits no Run and makes no model call.
+// the creator input bound, and a complete selection shape when one
+// is present. A selection is either absent or complete: a known
+// kind, a valid stable ID, a parent page exactly when the kind is
+// element (and a valid one). Scope (the resource exists in the
+// pinned base) is checked separately by validateSelectionScope,
+// after the base is loaded. A rejected request admits no Run and
+// makes no model call.
 func validateCreatorMessageRequest(req CreatorMessageRequest) error {
 	empty := domain.RunRef{}
 	switch {
@@ -284,12 +452,35 @@ func validateCreatorMessageRequest(req CreatorMessageRequest) error {
 		return creatorError("invalid_input", "creator input is required", empty, "")
 	case len(req.Input) > work.MaxCreatorInputBytes:
 		return creatorError("invalid_input", "creator input is too large", empty, "")
-	case req.Selection != nil && req.Selection.Kind != "" && !creatorKnownKind(req.Selection.Kind):
+	case req.Selection != nil && req.Selection.Kind == "":
+		return creatorError("invalid_input", "selection kind is required", empty, "")
+	case req.Selection != nil && req.Selection.ID == "":
+		return creatorError("invalid_input", "selection id is required", empty, "")
+	case req.Selection != nil && !creatorKnownKind(req.Selection.Kind):
 		return creatorError("invalid_input", "selection kind is unknown", empty, "")
-	case req.Selection != nil && len(req.Selection.ID) > work.MaxIDLength:
-		return creatorError("invalid_input", "selection ID is too long", empty, "")
-	case req.Selection != nil && len(req.Selection.ParentPageID) > work.MaxIDLength:
-		return creatorError("invalid_input", "selection parent page ID is too long", empty, "")
+	case req.Selection != nil && !work.ValidID(req.Selection.ID):
+		return creatorError("invalid_input", "selection id is invalid", empty, "")
+	case req.Selection != nil && req.Selection.Kind == "element" && req.Selection.ParentPageID == "":
+		return creatorError("invalid_input", "element selection requires a parent page", empty, "")
+	case req.Selection != nil && req.Selection.Kind != "element" && req.Selection.ParentPageID != "":
+		return creatorError("invalid_input", "selection parent page applies to elements only", empty, "")
+	case req.Selection != nil && req.Selection.ParentPageID != "" && !work.ValidID(req.Selection.ParentPageID):
+		return creatorError("invalid_input", "selection parent page id is invalid", empty, "")
+	}
+	return nil
+}
+
+// validateSelectionScope verifies a shaped selection names a real
+// resource of the pinned base: the selection scope must exist before
+// a paid Run is admitted. It reuses the tool's own resource lookup,
+// so admission and the tools agree on what exists. A nil selection
+// needs no scope.
+func validateSelectionScope(base *work.WorkDefinition, catalog *assets.Catalog, sel *work.CreatorSelection) error {
+	if sel == nil {
+		return nil
+	}
+	if _, ok := readResource(base, catalog, sel.Kind, sel.ID, sel.ParentPageID); !ok {
+		return creatorError("invalid_input", "selection does not name a resource of the base revision", domain.RunRef{}, "")
 	}
 	return nil
 }
@@ -304,7 +495,7 @@ func creatorInstructions(workID, baseRevisionID string, selection *work.CreatorS
 	b.WriteString("You may only propose changes; you cannot apply, approve or commit anything. ")
 	b.WriteString("Use list_resources to discover resources and read_resource to read one resource definition, ")
 	b.WriteString("then call propose_changes with a complete operation batch. ")
-	b.WriteString("Each propose_changes call replaces the previous staged candidate; only the last successful call is persisted. ")
+	b.WriteString("Each propose_changes call replaces the previous staged candidate; a failed attempt leaves nothing staged, so only the last attempt's candidate can be persisted when that attempt succeeded. ")
 	b.WriteString("If a proposal is rejected, read the reason, correct the batch and try again. ")
 	fmt.Fprintf(&b, "You are editing work %s from base revision %s.", workID, baseRevisionID)
 	if selection != nil && selection.Kind != "" {
@@ -441,29 +632,54 @@ func finalReply(snap domain.RunSnapshot) string {
 	return ""
 }
 
-// modelFailureError classifies a failed Run: a deadline failure is a
-// timeout, a step-budget exhaustion or any other engine failure is a
-// model failure, preferring the safe retained build diagnostic when
-// the Run failed while deriving a request. Internal engine failures
-// are execution failures, not model failures.
+// modelFailureError classifies a failed Run, preserving the safe
+// typed diagnostic when one exists. Precedence is fixed: a Run
+// deadline is a timeout, cancellation is a model failure, an
+// internal engine failure is an execution failure and a storage
+// failure is a storage failure; those take precedence over any
+// retained diagnostic. Any other engine failure (model, protocol)
+// reports the retained build/output diagnostic when one exists —
+// the wrapper clears it on every successful build, so a retained
+// diagnostic belongs to the invocation that failed the Run — with
+// its typed code (context_too_large, context_build_failed or
+// capacity_exceeded), never flattened into model_failed.
 func modelFailureError(snap domain.RunSnapshot, model *ContextModel) error {
 	if snap.Failure != nil {
 		switch snap.Failure.Code {
 		case domain.ErrorLimitExceeded:
 			if snap.Failure.Message == "run deadline exceeded" {
-				return creatorError("model_timeout", "creator run exceeded its deadline", snap.Ref, snap.Status)
+				return creatorError(player.CodeModelTimeout, "creator run exceeded its deadline", snap.Ref, snap.Status)
 			}
 			return creatorError("model_failed", "creator run exhausted its step budget", snap.Ref, snap.Status)
 		case domain.ErrorCancelled:
 			return creatorError("model_failed", "creator run was cancelled", snap.Ref, snap.Status)
 		case domain.ErrorInternal:
 			return creatorError("execution_failed", "creator run failed internally", snap.Ref, snap.Status)
+		case domain.ErrorStorage:
+			return creatorError("storage_failed", "creator run failed on storage", snap.Ref, snap.Status)
 		}
 	}
-	if diag := model.LastDiagnostic(); diag != nil {
-		return creatorError("model_failed", diag.Message, snap.Ref, snap.Status)
+	if model != nil {
+		if diag := model.LastDiagnostic(); diag != nil {
+			return creatorError(typedDiagnosticCode(diag.Code), diag.Message, snap.Ref, snap.Status)
+		}
 	}
 	return creatorError("model_failed", "creator run failed", snap.Ref, snap.Status)
+}
+
+// typedDiagnosticCode maps a retained build/output diagnostic code
+// to the creator error code, using the shared player codes. Only
+// the codes the wrapper itself produces are preserved; anything
+// else is a host-side build failure.
+func typedDiagnosticCode(code string) string {
+	switch code {
+	case player.CodeContextTooLarge:
+		return player.CodeContextTooLarge
+	case player.CodeCapacityExceeded:
+		return player.CodeCapacityExceeded
+	default:
+		return player.CodeContextBuildFailed
+	}
 }
 
 // mapRepositoryError maps a work/store error to a creator error,

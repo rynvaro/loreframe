@@ -780,3 +780,531 @@ func TestCreatorNewServiceValidation(t *testing.T) {
 		})
 	}
 }
+
+// newCreatorTestEnvTraced builds a creator test env whose runtime was
+// built with DebugTrace enabled.
+func newCreatorTestEnvTraced(t *testing.T) *creatorTestEnv {
+	t.Helper()
+	fixture := newFixtureServer(t)
+	rt := testRuntime(t, fixture, true)
+	cat := testCreatorCatalog(t)
+	dbPath := filepath.Join(t.TempDir(), "creator.db")
+	store, err := storage.Open(context.Background(), dbPath, storage.WithCatalog(cat))
+	if err != nil {
+		t.Fatalf("storage.Open = %v, want nil", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	works, err := work.NewWorkService(store, cat)
+	if err != nil {
+		t.Fatalf("NewWorkService = %v, want nil", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	w, rev, err := works.CreateWork(ctx, work.CreateWorkInput{
+		RequestID:        "req-create-1",
+		Title:            "The Quiet Bookshop",
+		CharacterName:    "Mara",
+		CharacterPersona: "A patient bookseller.",
+		OpeningText:      "Welcome to the bookshop.",
+	})
+	if err != nil {
+		t.Fatalf("CreateWork = %v, want nil", err)
+	}
+	svc, err := NewCreatorService(rt, works, store, cat)
+	if err != nil {
+		t.Fatalf("NewCreatorService = %v, want nil", err)
+	}
+	return &creatorTestEnv{
+		fixture: fixture, rt: rt, store: store, works: works, svc: svc,
+		workID: w.ID, baseRev: rev, dbPath: dbPath,
+	}
+}
+
+// --- Review fixes (PR #37, maintainer review 2026-12-05) ---
+
+// TestCreatorStaleBaseRejected verifies a creator message naming a
+// base that is no longer the current saved head is rejected before
+// any Run is admitted: no model call, stale_revision.
+func TestCreatorStaleBaseRejected(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	if _, err := env.works.SaveManual(ctx, work.SaveManualInput{
+		WorkID: env.workID, BaseRevisionID: env.baseRev.ID,
+		Operations: []work.Operation{{Op: work.OpSetTitle, Title: "Advanced"}},
+		RequestID:  "req-advance-1",
+	}); err != nil {
+		t.Fatalf("SaveManual = %v, want nil", err)
+	}
+	before := env.fixture.count()
+	err := env.sendErr(t, "sess-stale", "req-stale-1", "creator propose")
+	if !isCreatorError(err, "stale_revision") {
+		t.Fatalf("SendMessage = %v, want creator stale_revision", err)
+	}
+	if got := env.fixture.count(); got != before {
+		t.Fatalf("provider requests = %d, want %d (no Run admitted)", got, before)
+	}
+}
+
+// TestCreatorDurableReplayAfterHeadAdvances verifies the durable
+// replay stays first: an identical retry after the head advances
+// replays the saved proposal with its original Run identity and
+// makes no model call, instead of being rejected as stale.
+func TestCreatorDurableReplayAfterHeadAdvances(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	out := env.send(t, "sess-replay-head", "req-replay-head-1", "creator propose")
+	if out.Kind != CreatorOutcomeProposalSaved {
+		t.Fatalf("first Kind = %q, want proposal_saved", out.Kind)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	if _, err := env.works.SaveManual(ctx, work.SaveManualInput{
+		WorkID: env.workID, BaseRevisionID: env.baseRev.ID,
+		Operations: []work.Operation{{Op: work.OpSetTitle, Title: "Advanced"}},
+		RequestID:  "req-advance-2",
+	}); err != nil {
+		t.Fatalf("SaveManual = %v, want nil", err)
+	}
+	before := env.fixture.count()
+	replayed := env.send(t, "sess-replay-head", "req-replay-head-1", "creator propose")
+	if replayed.Kind != CreatorOutcomeProposalSaved {
+		t.Fatalf("replay Kind = %q, want proposal_saved", replayed.Kind)
+	}
+	if replayed.Proposal.ID != out.Proposal.ID {
+		t.Fatalf("replay proposal = %s, want %s", replayed.Proposal.ID, out.Proposal.ID)
+	}
+	if replayed.Ref != out.Ref {
+		t.Fatalf("replay RunRef = %+v, want %+v (the original Run identity)", replayed.Ref, out.Ref)
+	}
+	if got := env.fixture.count(); got != before {
+		t.Fatalf("provider requests after replay = %d, want %d (no model call on replay)", got, before)
+	}
+}
+
+// TestCreatorMalformedSelectionRejected verifies incomplete or
+// mismatched selections are rejected before any Run is admitted:
+// an empty selection, a kind without an id, an element without its
+// parent page, a parent page on a non-element kind, an element on
+// the wrong page and a nonexistent resource.
+func TestCreatorMalformedSelectionRejected(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	cases := []struct {
+		name string
+		sel  *work.CreatorSelection
+	}{
+		{"empty selection", &work.CreatorSelection{}},
+		{"kind without id", &work.CreatorSelection{Kind: "page"}},
+		{"element without parent", &work.CreatorSelection{Kind: "element", ID: "visit"}},
+		{"non-element with parent", &work.CreatorSelection{Kind: "page", ID: "chat", ParentPageID: "chat"}},
+		{"element on wrong page", &work.CreatorSelection{Kind: "element", ID: "visit", ParentPageID: "shop"}},
+		{"nonexistent resource", &work.CreatorSelection{Kind: "page", ID: "nope"}},
+		{"invalid id", &work.CreatorSelection{Kind: "page", ID: "bad id!"}},
+		{"unknown kind", &work.CreatorSelection{Kind: "scene", ID: "chat"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+			defer cancel()
+			before := env.fixture.count()
+			_, err := env.svc.SendMessage(ctx, CreatorMessageRequest{
+				SessionID: "sess-sel", WorkID: env.workID, BaseRevisionID: env.baseRev.ID,
+				RequestID: "req-sel-" + strings.ReplaceAll(tc.name, " ", "-"), Input: "creator list",
+				Selection: tc.sel,
+			})
+			if !isCreatorError(err, "invalid_input") {
+				t.Fatalf("SendMessage = %v, want creator invalid_input", err)
+			}
+			if got := env.fixture.count(); got != before {
+				t.Fatalf("provider requests = %d, want %d (no Run admitted)", got, before)
+			}
+		})
+	}
+}
+
+// TestCreatorValidSelectionAdmitted verifies a selection that names
+// a real resource of the pinned base is admitted: a page selection
+// and an element selection on its owning page both run.
+func TestCreatorValidSelectionAdmitted(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	_, err := env.svc.SendMessage(ctx, CreatorMessageRequest{
+		SessionID: "sess-validsel", WorkID: env.workID, BaseRevisionID: env.baseRev.ID,
+		RequestID: "req-validsel-1", Input: "creator list",
+		Selection: &work.CreatorSelection{Kind: "page", ID: "chat"},
+	})
+	if err != nil {
+		t.Fatalf("page selection SendMessage = %v, want nil", err)
+	}
+
+	// Add an element to the chat page, then select it on its
+	// owning page. The new head is the base for the second send.
+	rev, err := env.works.SaveManual(ctx, work.SaveManualInput{
+		WorkID: env.workID, BaseRevisionID: env.baseRev.ID,
+		Operations: []work.Operation{{
+			Op: work.OpUpsertElement, PageID: "chat",
+			Element: &work.Element{ID: "note", Kind: work.ElementText, Text: "A note."},
+		}},
+		RequestID: "req-add-element-1",
+	})
+	if err != nil {
+		t.Fatalf("SaveManual = %v, want nil", err)
+	}
+	_, err = env.svc.SendMessage(ctx, CreatorMessageRequest{
+		SessionID: "sess-validsel", WorkID: env.workID, BaseRevisionID: rev.ID,
+		RequestID: "req-validsel-2", Input: "creator list",
+		Selection: &work.CreatorSelection{Kind: "element", ID: "note", ParentPageID: "chat"},
+	})
+	if err != nil {
+		t.Fatalf("element selection SendMessage = %v, want nil", err)
+	}
+}
+
+// TestCreatorCancelledAdmission verifies a caller context that
+// already ended returns its own error before any admission: no Run
+// is started, no store write happens, and the error is the
+// cancellation, not a misleading storage failure.
+func TestCreatorCancelledAdmission(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	before := env.fixture.count()
+	_, err := env.svc.SendMessage(ctx, CreatorMessageRequest{
+		SessionID: "sess-cancel", WorkID: env.workID, BaseRevisionID: env.baseRev.ID,
+		RequestID: "req-cancel-1", Input: "creator propose",
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("SendMessage = %v, want context.Canceled", err)
+	}
+	if got := env.fixture.count(); got != before {
+		t.Fatalf("provider requests = %d, want %d (no Run admitted)", got, before)
+	}
+}
+
+// TestVerifyTerminalPublication verifies the Session-authority check
+// for terminal reconciliation: exact ref, released reservation and
+// the publication the Run's status requires. Inconsistent stored
+// state is outcome_unavailable with the exact ref, never a confirmed
+// outcome.
+func TestVerifyTerminalPublication(t *testing.T) {
+	ref := domain.RunRef{SessionID: "s1", RunID: "r1"}
+	finalMsg := domain.Message{ID: "m-final", RunID: "r1", Role: domain.MessageRoleAssistant, Text: "Done."}
+	inputMsg := domain.Message{ID: "m-in", RunID: "r1", Role: domain.MessageRoleUser, Text: "hi"}
+	completed := domain.RunSnapshot{
+		Ref: ref, Status: domain.RunStatusCompleted, FinalMessageID: "m-final",
+		Transcript: []domain.Message{inputMsg, finalMsg},
+	}
+	published := domain.SessionSnapshot{ID: "s1", History: []domain.Message{inputMsg, finalMsg}}
+	failed := domain.RunSnapshot{
+		Ref: ref, Status: domain.RunStatusFailed,
+		Failure:    &domain.RunError{Code: domain.ErrorModel, Message: "model invocation failed"},
+		Transcript: []domain.Message{inputMsg},
+	}
+	cancelled := domain.RunSnapshot{
+		Ref: ref, Status: domain.RunStatusCancelled,
+		Failure:    &domain.RunError{Code: domain.ErrorCancelled, Message: "run cancelled"},
+		Transcript: []domain.Message{inputMsg},
+	}
+	empty := domain.SessionSnapshot{ID: "s1"}
+	cases := []struct {
+		name    string
+		snap    domain.RunSnapshot
+		session domain.SessionSnapshot
+		wantOK  bool
+	}{
+		{"completed published", completed, published, true},
+		{"nonterminal run", domain.RunSnapshot{Ref: ref, Status: domain.RunStatusRunning}, published, false},
+		{"reservation held", completed, domain.SessionSnapshot{ID: "s1", ActiveRunID: "r1", History: published.History}, false},
+		{"wrong run ref", domain.RunSnapshot{Ref: domain.RunRef{SessionID: "s1", RunID: "r2"}, Status: domain.RunStatusCompleted, FinalMessageID: "m-final", Transcript: completed.Transcript}, published, false},
+		{"wrong session", completed, domain.SessionSnapshot{ID: "s2", History: published.History}, false},
+		{"completed without final id", domain.RunSnapshot{Ref: ref, Status: domain.RunStatusCompleted, Transcript: completed.Transcript}, published, false},
+		{"completed final not in transcript", domain.RunSnapshot{Ref: ref, Status: domain.RunStatusCompleted, FinalMessageID: "m-missing", Transcript: []domain.Message{inputMsg}}, published, false},
+		{"completed final not published", completed, domain.SessionSnapshot{ID: "s1", History: []domain.Message{inputMsg}}, false},
+		{"failed clean", failed, empty, true},
+		{"failed with published history", failed, domain.SessionSnapshot{ID: "s1", History: []domain.Message{inputMsg}}, false},
+		{"failed with notice", failed, domain.SessionSnapshot{ID: "s1", FailureNotices: []domain.RunFailureNotice{{Ref: ref, Status: domain.RunStatusFailed}}}, false},
+		{"cancelled clean", cancelled, empty, true},
+		{"cancelled with published history", cancelled, domain.SessionSnapshot{ID: "s1", History: []domain.Message{inputMsg}}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := verifyTerminalPublication(ref, tc.snap, tc.session)
+			if tc.wantOK {
+				if err != nil {
+					t.Fatalf("verifyTerminalPublication = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("verifyTerminalPublication = nil, want outcome_unavailable")
+			}
+			var cerr *CreatorError
+			if !errors.As(err, &cerr) || cerr.Code != "outcome_unavailable" {
+				t.Fatalf("verifyTerminalPublication = %v, want creator outcome_unavailable", err)
+			}
+			if cerr.RunRef != ref {
+				t.Fatalf("outcome_unavailable RunRef = %+v, want %+v (the exact admitted Run)", cerr.RunRef, ref)
+			}
+		})
+	}
+}
+
+// TestCreatorReconcileNonterminalIsUncertain verifies the single
+// reconciliation path reports a still-running Run as unavailable
+// with its exact ref, and persists nothing.
+func TestCreatorReconcileNonterminalIsUncertain(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := env.svc.SendMessage(ctx, CreatorMessageRequest{
+			SessionID: "sess-recon", WorkID: env.workID, BaseRevisionID: env.baseRev.ID,
+			RequestID: "req-recon-1", Input: "creator block",
+		})
+		done <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for env.fixture.count() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if env.fixture.count() == 0 {
+		cancel()
+		t.Fatal("provider request never started")
+	}
+	sessCtx, sessCancel := context.WithTimeout(context.Background(), testTimeout)
+	defer sessCancel()
+	sess, err := env.rt.LoadSession(sessCtx, "sess-recon")
+	if err != nil {
+		cancel()
+		t.Fatalf("LoadSession = %v, want nil", err)
+	}
+	if sess.ActiveRunID == "" {
+		cancel()
+		t.Fatal("no active Run; want the blocked Run to hold the reservation")
+	}
+	ref := domain.RunRef{SessionID: "sess-recon", RunID: sess.ActiveRunID}
+	recCtx, recCancel := context.WithTimeout(context.Background(), testTimeout)
+	defer recCancel()
+	_, err = env.svc.reconcile(recCtx, CreatorMessageRequest{
+		SessionID: "sess-recon", WorkID: env.workID, BaseRevisionID: env.baseRev.ID,
+		RequestID: "req-recon-1", Input: "creator block",
+	}, ref, newCreatorStaging(env.baseRev.Definition, testCreatorCatalog(t)), nil)
+	if !isCreatorError(err, "outcome_unavailable") {
+		t.Fatalf("reconcile(active) = %v, want creator outcome_unavailable", err)
+	}
+	var cerr *CreatorError
+	if !errors.As(err, &cerr) || cerr.RunRef != ref {
+		t.Fatalf("reconcile(active) RunRef = %+v, want %+v (the exact admitted Run)", cerr.RunRef, ref)
+	}
+	propCtx, propCancel := context.WithTimeout(context.Background(), testTimeout)
+	defer propCancel()
+	if _, err := env.store.ProposalByRequest(propCtx, "sess-recon", "req-recon-1", env.requestHash(t, "creator block")); !isProposalNotFound(err) {
+		t.Fatalf("ProposalByRequest = %v, want proposal_not_found (nothing persisted on uncertainty)", err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !isCreatorError(err, "model_failed") {
+			t.Fatalf("blocked SendMessage = %v, want creator model_failed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("blocked SendMessage did not return after cancel")
+	}
+}
+
+// TestCreatorModelFailurePreservesTypedDiagnostic verifies a failed
+// Run reports its retained build/output diagnostic with the typed
+// code, not a flattened model_failed. Timeout, cancellation and
+// storage keep precedence over the diagnostic.
+func TestCreatorModelFailurePreservesTypedDiagnostic(t *testing.T) {
+	ref := domain.RunRef{SessionID: "s1", RunID: "r1"}
+	failed := func(code domain.ErrorCode, message string) domain.RunSnapshot {
+		return domain.RunSnapshot{
+			Ref: ref, Status: domain.RunStatusFailed,
+			Failure: &domain.RunError{Code: code, Message: message},
+		}
+	}
+	cases := []struct {
+		name     string
+		snap     domain.RunSnapshot
+		diagCode string
+		want     string
+	}{
+		{"context_too_large diagnostic", failed(domain.ErrorModel, "model invocation failed"), "context_too_large", "context_too_large"},
+		{"context_build_failed diagnostic", failed(domain.ErrorModel, "model invocation failed"), "context_build_failed", "context_build_failed"},
+		{"capacity_exceeded diagnostic", failed(domain.ErrorModel, "model invocation failed"), "capacity_exceeded", "capacity_exceeded"},
+		{"unknown diagnostic", failed(domain.ErrorModel, "model invocation failed"), "something_else", "context_build_failed"},
+		{"no diagnostic", failed(domain.ErrorModel, "model invocation failed"), "", "model_failed"},
+		{"deadline beats diagnostic", failed(domain.ErrorLimitExceeded, "run deadline exceeded"), "context_too_large", "model_timeout"},
+		{"step budget", failed(domain.ErrorLimitExceeded, "run step budget exhausted"), "", "model_failed"},
+		{"cancelled beats diagnostic", failed(domain.ErrorCancelled, "run cancelled"), "context_too_large", "model_failed"},
+		{"internal", failed(domain.ErrorInternal, "fatal"), "", "execution_failed"},
+		{"storage", failed(domain.ErrorStorage, "run failed: storage error"), "", "storage_failed"},
+		{"protocol without diagnostic", failed(domain.ErrorProtocol, "model protocol violation"), "", "model_failed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var m *ContextModel
+			if tc.diagCode != "" {
+				m = &ContextModel{}
+				m.setDiagnostic(BuildDiagnostic{Code: tc.diagCode, Message: "diagnostic message"})
+			}
+			err := modelFailureError(tc.snap, m)
+			if !isCreatorError(err, tc.want) {
+				t.Fatalf("modelFailureError = %v, want creator %s", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestCreatorToolResultBudget verifies the cumulative tool-result
+// budget: many small results eventually trip it, the rejecting call
+// is a PublicError the model can act on, and a few calls do not
+// trip it.
+func TestCreatorToolResultBudget(t *testing.T) {
+	cat := testCreatorCatalog(t)
+	base := &work.WorkDefinition{
+		SchemaVersion: work.CurrentSchemaVersion,
+		Title:         "Many Pages",
+		Pages:         map[string]work.Page{},
+	}
+	for i := 0; i < MaxCreatorListResults+10; i++ {
+		id := "page-" + strings.Repeat("a", 10) + "-" + string(rune('a'+i%26)) + string(rune('0'+i%10))
+		base.Pages[id] = work.Page{Title: "Page", Layout: work.Layout{Kind: work.LayoutChat, CharacterID: "c"}}
+	}
+	staging := newCreatorStaging(base, cat)
+	executor := listResourcesExecutor{staging: staging}
+	call := func() (string, error) {
+		return executor.Execute(context.Background(), domain.ToolCall{
+			ID: "call-list", Name: ToolListResources, Arguments: `{"kind":"page"}`,
+		})
+	}
+	if _, err := call(); err != nil {
+		t.Fatalf("first list_resources = %v, want nil (the budget must not trip immediately)", err)
+	}
+	rejected := false
+	for i := 0; i < 1000 && !rejected; i++ {
+		_, err := call()
+		if err != nil {
+			var pe *tool.PublicError
+			if !errors.As(err, &pe) {
+				t.Fatalf("list_resources = %v, want a PublicError", err)
+			}
+			if !strings.Contains(pe.Message, "tool result budget exceeded") {
+				t.Fatalf("PublicError = %q, want tool result budget exceeded", pe.Message)
+			}
+			rejected = true
+		}
+	}
+	if !rejected {
+		t.Fatalf("no call was rejected after 1000 list_resources calls (produced %d bytes, cap %d)", staging.resultBytes, MaxCreatorRunToolResultBytes)
+	}
+	if staging.resultBytes < MaxCreatorRunToolResultBytes {
+		t.Fatalf("resultBytes = %d, want at least the %d byte budget", staging.resultBytes, MaxCreatorRunToolResultBytes)
+	}
+}
+
+// TestCreatorOutputBoundFailsRun verifies a creator Run whose model
+// output exceeds the Run output bound fails with the typed capacity
+// outcome instead of retaining an unbounded reply.
+func TestCreatorOutputBoundFailsRun(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	err := env.sendErr(t, "sess-cap", "req-cap-1", "creator huge reply")
+	if !isCreatorError(err, "capacity_exceeded") {
+		t.Fatalf("SendMessage = %v, want creator capacity_exceeded", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	if _, err := env.store.ProposalByRequest(ctx, "sess-cap", "req-cap-1", env.requestHash(t, "creator huge reply")); !isProposalNotFound(err) {
+		t.Fatalf("ProposalByRequest = %v, want proposal_not_found (nothing persisted on a capacity failure)", err)
+	}
+}
+
+// TestCreatorTraceNeverCaptured verifies the fail-closed creator
+// trace policy: with DebugTrace enabled, a creator Run captures no
+// traces, while a character Run on the same runtime still does.
+func TestCreatorTraceNeverCaptured(t *testing.T) {
+	env := newCreatorTestEnvTraced(t)
+	out := env.send(t, "sess-trace", "req-trace-1", "creator list")
+	if out.Kind != CreatorOutcomeAnswer {
+		t.Fatalf("creator Kind = %q, want answer", out.Kind)
+	}
+	if traces := env.rt.Traces().List("sess-trace"); len(traces) != 0 {
+		t.Fatalf("creator traces = %d, want 0 (creator Runs never capture traces)", len(traces))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	handle, _, err := env.rt.StartCharacterRun(ctx, "sess-trace-char", "hello", "You are a librarian.", nil)
+	if err != nil {
+		t.Fatalf("StartCharacterRun = %v, want nil", err)
+	}
+	result := waitResult(t, handle)
+	if result.Status != domain.RunStatusCompleted {
+		t.Fatalf("character status = %s, want completed", result.Status)
+	}
+	if traces := env.rt.Traces().List("sess-trace-char"); len(traces) == 0 {
+		t.Fatal("character traces = 0, want at least 1 (character Runs still capture with DebugTrace on)")
+	}
+}
+
+// TestCreatorReadResourceRejectsInvalidID verifies a read_resource
+// ID outside the stable resource ID rules is a fixed PublicError,
+// and a missing resource is a fixed diagnostic that never echoes
+// the model-provided ID.
+func TestCreatorReadResourceRejectsInvalidID(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	staging := newCreatorStaging(env.baseRev.Definition, testCreatorCatalog(t))
+	executor := readResourceExecutor{staging: staging}
+	_, err := executor.Execute(context.Background(), domain.ToolCall{
+		ID: "call-read", Name: ToolReadResource, Arguments: `{"kind":"page","id":"../../etc/passwd"}`,
+	})
+	var pe *tool.PublicError
+	if !errors.As(err, &pe) {
+		t.Fatalf("Execute = %v, want a PublicError", err)
+	}
+	if pe.Message != "resource id is invalid" {
+		t.Fatalf("PublicError = %q, want resource id is invalid", pe.Message)
+	}
+	_, err = executor.Execute(context.Background(), domain.ToolCall{
+		ID: "call-read", Name: ToolReadResource, Arguments: `{"kind":"page","id":"missing"}`,
+	})
+	if !errors.As(err, &pe) {
+		t.Fatalf("Execute = %v, want a PublicError", err)
+	}
+	if pe.Message != "resource not found: page" {
+		t.Fatalf("PublicError = %q, want resource not found: page (kind only, never the raw ID)", pe.Message)
+	}
+}
+
+// TestCreatorInstructionsLastAttemptWording verifies the tool
+// guidance states last-attempt semantics: a failed attempt leaves
+// nothing staged, so only the last attempt's candidate can persist
+// when that attempt succeeded.
+func TestCreatorInstructionsLastAttemptWording(t *testing.T) {
+	instructions := creatorInstructions("work-1", "rev-1", nil)
+	if strings.Contains(instructions, "last successful") {
+		t.Fatalf("instructions = %q, want no 'last successful' wording", instructions)
+	}
+	if !strings.Contains(instructions, "only the last attempt's candidate can be persisted") {
+		t.Fatalf("instructions = %q, want last-attempt wording", instructions)
+	}
+	var schema struct {
+		Description string `json:"description"`
+	}
+	defs := creatorToolDefinitions()
+	for _, def := range defs {
+		if def.Name != ToolProposeChanges {
+			continue
+		}
+		if err := json.Unmarshal(def.InputSchema, &schema); err != nil {
+			t.Fatalf("unmarshal propose schema = %v", err)
+		}
+	}
+	if strings.Contains(schema.Description, "last successful") {
+		t.Fatalf("propose schema = %q, want no 'last successful' wording", schema.Description)
+	}
+	if !strings.Contains(schema.Description, "only the last attempt's candidate can be persisted") {
+		t.Fatalf("propose schema = %q, want last-attempt wording", schema.Description)
+	}
+}

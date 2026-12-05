@@ -142,6 +142,9 @@ func (r wireRequest) hasToolMessage() bool {
 //     request carries any tool message, the model recovers with text.
 //   - "loop forever" always calls echo, which never ends the Run on
 //     its own: the Run step limit must stop it.
+//   - "creator huge reply" streams a ~2 MiB text answer: the
+//     ContextModel Run output bound (1 MiB) must fail the Run
+//     with the typed capacity outcome instead of retaining it.
 //   - "fail please" returns a malformed chunk (protocol error).
 //   - "block please" holds the response open until the request
 //     context ends, which proves cancellation releases the provider
@@ -332,6 +335,14 @@ func answerRequest(raw []byte, n int) string {
 			return "data: {not json\n\n" + sseDoneFrame
 		}
 		return sseToolCallAnswer(fmt.Sprintf("call_prop_%d", n), "propose_changes", `{"operations":[{"op":"set_title","title":"Break Title"}]}`)
+	case "creator huge reply":
+		var b strings.Builder
+		chunk := sseChunk(`{"content":"`+strings.Repeat("x", 1024)+`"}`, `null`)
+		for written := 0; written < 2<<20; {
+			b.WriteString(chunk)
+			written += len(chunk)
+		}
+		return b.String() + sseDoneFrame
 	case "creator no proposal":
 		return sseTextAnswer("Just chatting.")
 	case "creator repeat ids":

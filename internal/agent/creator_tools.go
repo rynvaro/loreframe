@@ -101,7 +101,7 @@ var (
 
 	proposeChangesSchema = []byte(`{
 		"type": "object",
-		"description": "Validate an operation batch against the pinned base revision and stage the resulting candidate for host review. Each call replaces the previously staged candidate; only the last successful call of the Run can be persisted. This never applies, approves or commits anything.",
+		"description": "Validate an operation batch against the pinned base revision and stage the resulting candidate for host review. Each call replaces the previously staged candidate; a failed attempt leaves nothing staged, so only the last attempt's candidate can be persisted when that attempt succeeded. This never applies, approves or commits anything.",
 		"properties": {
 			"operations": {
 				"type": "array",
@@ -179,10 +179,30 @@ type creatorStaging struct {
 	catalog   *assets.Catalog
 	candidate *stagedCandidate
 	attempts  int
+	// resultBytes is the cumulative tool-result bytes this Run has
+	// produced, against MaxCreatorRunToolResultBytes. It bounds
+	// what the Run retains through many small results, not just
+	// one large one.
+	resultBytes int
+}
+
+// accountResult records n produced result bytes and reports whether
+// the Run's cumulative tool-result budget is exceeded.
+func (s *creatorStaging) accountResult(n int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.accountResultLocked(n)
+}
+
+// accountResultLocked is accountResult for callers that already hold
+// staging.mu (propose_changes executes under the lock).
+func (s *creatorStaging) accountResultLocked(n int) bool {
+	s.resultBytes += n
+	return s.resultBytes > MaxCreatorRunToolResultBytes
 }
 
 // stagedCandidate is one validated candidate: the host-generated ID
-// the finalizer correlates with the last successful tool result, the
+// the finalizer correlates with the last attempt's tool result, the
 // validated operations, the candidate definition and its diff.
 type stagedCandidate struct {
 	id         string
@@ -302,6 +322,9 @@ func (e listResourcesExecutor) Execute(ctx context.Context, call domain.ToolCall
 	})
 	if err != nil {
 		return "", &tool.PublicError{Message: "list_resources result could not be encoded"}
+	}
+	if e.staging.accountResult(len(out)) {
+		return "", &tool.PublicError{Message: "tool result budget exceeded"}
 	}
 	return out, nil
 }
@@ -433,8 +456,8 @@ func (e readResourceExecutor) Execute(ctx context.Context, call domain.ToolCall)
 	if !creatorKnownKind(args.Kind) {
 		return "", &tool.PublicError{Message: "unknown resource kind"}
 	}
-	if len(args.ID) > work.MaxIDLength {
-		return "", &tool.PublicError{Message: "resource id is too long"}
+	if !work.ValidID(args.ID) {
+		return "", &tool.PublicError{Message: "resource id is invalid"}
 	}
 	if args.Kind == "element" && args.ParentPageID == "" {
 		return "", &tool.PublicError{Message: "element resources require parentPageId"}
@@ -447,11 +470,17 @@ func (e readResourceExecutor) Execute(ctx context.Context, call domain.ToolCall)
 
 	result, ok := readResource(base, catalog, args.Kind, args.ID, args.ParentPageID)
 	if !ok {
-		return "", &tool.PublicError{Message: fmt.Sprintf("resource not found: %s/%s", args.Kind, args.ID)}
+		// Fixed diagnostic: the kind is allowlisted and safe,
+		// the model-provided ID is not echoed. The model knows
+		// which lookup it made.
+		return "", &tool.PublicError{Message: fmt.Sprintf("resource not found: %s", args.Kind)}
 	}
 	out, err := marshalToolResult(result)
 	if err != nil {
 		return "", &tool.PublicError{Message: "read_resource result could not be encoded"}
+	}
+	if e.staging.accountResult(len(out)) {
+		return "", &tool.PublicError{Message: "tool result budget exceeded"}
 	}
 	return out, nil
 }
@@ -563,8 +592,9 @@ func readResource(base *work.WorkDefinition, catalog *assets.Catalog, kind, id, 
 // proposeChangesExecutor validates an operation batch against the
 // pinned base and stages the resulting candidate. Each execution
 // clears the prior candidate first, so a failed attempt leaves
-// nothing staged and only the last successful attempt can be
-// persisted. The candidate ID is host-generated per attempt.
+// nothing staged and only the last attempt's candidate can be
+// persisted when that attempt succeeded. The candidate ID is
+// host-generated per attempt.
 type proposeChangesExecutor struct {
 	staging *creatorStaging
 }
@@ -611,6 +641,14 @@ func (e proposeChangesExecutor) Execute(ctx context.Context, call domain.ToolCal
 		// result the model never saw.
 		st.candidate = nil
 		return "", &tool.PublicError{Message: "propose_changes result could not be encoded"}
+	}
+	if st.accountResultLocked(len(out)) {
+		// The summary would exceed the Run's cumulative
+		// tool-result budget: drop the candidate rather than
+		// leave one the model never saw, and report the budget
+		// so the model can answer or narrow its next call.
+		st.candidate = nil
+		return "", &tool.PublicError{Message: "tool result budget exceeded"}
 	}
 	return out, nil
 }

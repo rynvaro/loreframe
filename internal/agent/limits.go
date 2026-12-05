@@ -23,6 +23,36 @@ const (
 	// the transport enforces the separate serialized-request bound
 	// on the actual wire bytes.
 	MaxDerivedRequestBytes = 256 * 1024
+	// MaxRunOutputBytes bounds the cumulative model-generated output
+	// (assistant text plus tool-call arguments) of one Run,
+	// enforced by the ContextModel stream wrapper while the
+	// response is produced, not after an unbounded allocation (D7
+	// §9). It bounds what one Run can retain in its transcript:
+	// the adapter's own 16 MiB per-invocation response budget
+	// remains the backstop for models used without the wrapper.
+	// A Run whose output exceeds the bound fails with the typed
+	// capacity_exceeded diagnostic.
+	MaxRunOutputBytes = 1 * 1024 * 1024
+	// MaxCreatorRunToolResultBytes bounds the cumulative tool-result
+	// bytes one creator Run can produce, enforced by the staging
+	// executors. Each result is already capped individually
+	// (MaxCreatorToolResultBytes); this bounds their sum, so a Run
+	// cannot retain an unbounded transcript through many small
+	// results. A call that would exceed the budget is rejected
+	// with a PublicError the model can act on.
+	MaxCreatorRunToolResultBytes = 1 * 1024 * 1024
+	// MaxCreatorRunRetainedBytes is the documented per-Run retained
+	// transcript budget for one creator Run: admitted input (16
+	// KiB) plus model output (MaxRunOutputBytes) plus tool results
+	// (MaxCreatorRunToolResultBytes) plus message, tool-call and
+	// notice framing overhead. It is the concrete cumulative
+	// admission/retention contract T10 enforces at the session
+	// level: a session retains at most its capped number of Runs
+	// times this budget, and admission past the session budget
+	// reports capacity_exceeded. No transcript is silently
+	// trimmed; over-budget Runs fail with the typed capacity
+	// outcome instead.
+	MaxCreatorRunRetainedBytes = 4 * 1024 * 1024
 	// MaxSerializedRequestBytes bounds the actual serialized provider
 	// request body on the wire. It is enforced by the HTTP transport
 	// independent of DebugTrace, as a backstop against pathological
@@ -80,6 +110,10 @@ const (
 // DefaultMaxDerivedRequestBytes is the ContextModel request bound
 // used when a wrapper is built without an explicit value.
 const DefaultMaxDerivedRequestBytes = MaxDerivedRequestBytes
+
+// DefaultMaxRunOutputBytes is the ContextModel output bound used
+// when a wrapper is built without an explicit value.
+const DefaultMaxRunOutputBytes = MaxRunOutputBytes
 
 // ValidateInput rejects a user input that exceeds the admitted byte
 // bound. It runs before any model call is admitted, so an oversized
