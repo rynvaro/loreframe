@@ -34,11 +34,9 @@ type Runtime struct {
 // provider model is built once and reused by every Run; the HTTP
 // client always carries the size-bound transport, and the bounded
 // trace transport captures outgoing bodies only when DebugTrace is
-// enabled.
+// enabled. ProviderConfig validation lives in buildProviderModel,
+// the single construction path.
 func NewRuntime(cfg ProviderConfig) (*Runtime, error) {
-	if err := cfg.Validate(); err != nil {
-		return nil, err
-	}
 	s := memory.New()
 	deleter, ok := s.(store.SessionDeleter)
 	if !ok {

@@ -321,6 +321,13 @@ func TestLoadSymlinkedRoot(t *testing.T) {
 	if err := os.MkdirAll(real, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
+	// Compare against the canonical root: Load resolves symlinks,
+	// and the temporary root itself can sit behind one (macOS
+	// resolves /var to /private/var).
+	real, err := filepath.EvalSymlinks(real)
+	if err != nil {
+		t.Fatalf("eval symlinks: %v", err)
+	}
 	svg := `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" viewBox="0 0 400 200"><rect width="400" height="200" fill="#fff"/></svg>`
 	if err := os.WriteFile(filepath.Join(real, "art.svg"), []byte(svg), 0o644); err != nil {
 		t.Fatalf("write svg: %v", err)
