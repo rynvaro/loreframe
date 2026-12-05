@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: D1–D8 accepted and merged in PR #1; T01–T13 merged (13/15 after adding T15). The maintainer reported combined-main regression passed at b177a06. [D9 product UI refinement](design/product-ui.md) is proposed for review. T15 product UI/UX and localization precedes T14 real-provider and final product acceptance. Milestones are verification gates, not mandatory serial stages. No Axiom Vision expansion is required.
+Status: D1–D8 accepted and merged in PR #1; T01–T13 merged; 13/16 top-level planning IDs complete (T15 and T16 are tracking gates). The maintainer reported combined-main regression passed at b177a06. [D9 product UI refinement](design/product-ui.md) and [D10 frontend refactoring](design/frontend-architecture.md) are proposed for review. T16 precedes T15; T14 remains real-provider and final product acceptance. Milestones are verification gates, not mandatory serial stages. No Axiom Vision expansion is required.
 
 ## Milestone 0 — design baseline
 
@@ -79,11 +79,24 @@ Related implementation issues: [T08 / #17](https://github.com/rynvaro/loreframe/
 
 Gate: author adds a scene and interaction, subsequently moves its binding without replacing the action, and adds/updates conditional worldbook data using natural-language instructions with actual model tool calls.
 
+## Frontend architecture gate — T16
+
+Tracking issue [T16 / #47](https://github.com/rynvaro/loreframe/issues/47); see [D10](design/frontend-architecture.md). Review PR #46 first. Each child has a separately reviewed PR and combined-main regression.
+
+- [ ] [T16.1 / #48](https://github.com/rynvaro/loreframe/issues/48) — API and transport boundaries.
+- [ ] [T16.2 / #49](https://github.com/rynvaro/loreframe/issues/49) — Editor domain, draft and head coordinator.
+- [ ] [T16.3 / #50](https://github.com/rynvaro/loreframe/issues/50) — Creator/proposal/history and play-entry lifecycle.
+- [ ] [T16.4 / #51](https://github.com/rynvaro/loreframe/issues/51) — Forms and composition, final behavior-preserving regression.
+
+Gate: all children merged and verified, one owner per invariant; T15 may start only after T16 closes.
+
 ## Product refinement gate — T15
 
 Related issue: [T15 / #45](https://github.com/rynvaro/loreframe/issues/45). See [D9 design and SVG concepts](design/product-ui.md).
 
-- [ ] Independent Play gallery and Studio entries, polished editor/player, safe Markdown and English/Chinese UI.
+- [ ] [T15.1 / #52](https://github.com/rynvaro/loreframe/issues/52) — Application shell, routes, gallery and localization foundation.
+- [ ] [T15.2 / #53](https://github.com/rynvaro/loreframe/issues/53) — Creator Studio presentation and safe Markdown.
+- [ ] [T15.3 / #54](https://github.com/rynvaro/loreframe/issues/54) — Immersive player, localization completion and integrated visual acceptance.
 - [ ] Maintainer visual/usability acceptance and full regression before T14.
 
 ## Milestone 5 — end-to-end demo (T14 after T15)
@@ -100,11 +113,11 @@ Related implementation issues: [T14 / #23](https://github.com/rynvaro/loreframe/
 
 Local verification through reproducible Makefile targets and PR evidence (no GitHub Actions): deterministic domain/transaction/runtime tests; Axiom integration with fake provider; browser tests for mobile navigation, approval, historical revision and state; one configured real-provider manual or opt-in integration run. No fabricated success from mocks. SSE is optional polish unless required by real usage; final results remain authoritative.
 
-## Current integration gate (after T01–T11)
+## Current integration gate (after T01–T13)
 
 The T10 [PR #41](https://github.com/rynvaro/loreframe/pull/41) is merged at [3caffb3](https://github.com/rynvaro/loreframe/commit/3caffb3e7c9b6057bdcfb1ed83298ecaecd70840). Its Git tree was independently verified identical to reviewed head `61fffd7`. The PR reports 513 Go tests, scoped agent/admission/player/httpapi race checks, 95 Vitest tests, 9 Playwright tests, build/vet/lint and 22+9 actual-binary/SQLite/fake-provider startup and restart smoke checks passing. Separately, the maintainer reported on 2026-12-05 that the requested post-merge regression on main `3caffb3` completed without errors: Go build/vet, `go test ./... -count=3`, `go test -race ./...`, lint, production web build, Vitest and Playwright. This is maintainer-reported execution evidence; raw logs were not independently captured and the reviewer did not rerun the commands. Configured real-provider and integrated product acceptance remain T14.
 
-T12 [#43](https://github.com/rynvaro/loreframe/pull/43) and T13 [#44](https://github.com/rynvaro/loreframe/pull/44) are merged. The T13 reviewed and merged trees match; PR reports 213 Vitest and 17 Chromium cases, Go test/vet and build passing. The maintainer reported combined-main regression passed at b177a06; no independent logs or live-provider acceptance. Proceed [T15/#45](https://github.com/rynvaro/loreframe/issues/45) → [T14/#23](https://github.com/rynvaro/loreframe/issues/23). T14 verifies AC-01–07 with real models and actual Creator Studio and Player Experience demo flows. No history compaction or additional infrastructure required.
+T12 [#43](https://github.com/rynvaro/loreframe/pull/43) and T13 [#44](https://github.com/rynvaro/loreframe/pull/44) are merged. The T13 reviewed and merged trees match; PR reports 213 Vitest and 17 Chromium cases, Go test/vet and build passing. The maintainer reported combined-main regression passed at b177a06; no independent logs or live-provider acceptance. Proceed [T16/#47](https://github.com/rynvaro/loreframe/issues/47) → [T15/#45](https://github.com/rynvaro/loreframe/issues/45) → [T14/#23](https://github.com/rynvaro/loreframe/issues/23). T14 verifies AC-01–07 with real models and actual Creator Studio and Player Experience demo flows. No history compaction or additional infrastructure required.
 
 ## Deferred
 
