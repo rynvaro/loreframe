@@ -32,6 +32,42 @@ type createWorkRequest struct {
 	Opening string `json:"opening"`
 }
 
+// UnmarshalJSON strictly decodes a create-work envelope: keys must
+// match exactly (case-sensitive) at the top level and inside
+// character; unknown or null fields are rejected. Required-field
+// checks stay in validate().
+func (in *createWorkRequest) UnmarshalJSON(data []byte) error {
+	fields, err := strictFields(data, "requestId", "title", "character", "opening")
+	if err != nil {
+		return err
+	}
+	if _, err := decodeStrictField(fields, "requestId", &in.RequestID); err != nil {
+		return err
+	}
+	if _, err := decodeStrictField(fields, "title", &in.Title); err != nil {
+		return err
+	}
+	if _, err := decodeStrictField(fields, "opening", &in.Opening); err != nil {
+		return err
+	}
+	if raw, ok := fields["character"]; ok {
+		charFields, err := strictFields(raw, "name", "persona", "avatarCatalogId")
+		if err != nil {
+			return err
+		}
+		if _, err := decodeStrictField(charFields, "name", &in.Character.Name); err != nil {
+			return err
+		}
+		if _, err := decodeStrictField(charFields, "persona", &in.Character.Persona); err != nil {
+			return err
+		}
+		if _, err := decodeStrictField(charFields, "avatarCatalogId", &in.Character.AvatarCatalogID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // validate collects missing/empty required fields and overlong
 // request IDs as 400 invalid_input details. It returns nil when the
 // envelope is well-formed; semantic validation stays with the
@@ -79,6 +115,27 @@ type manualSaveRequest struct {
 	Operations     json.RawMessage `json:"operations"`
 }
 
+// UnmarshalJSON strictly decodes a manual-save envelope: keys must
+// match exactly (case-sensitive); unknown or null fields are
+// rejected. Operations keeps its exact raw bytes: it is decoded by
+// work.DecodeOperations so numeric literals keep their exact form.
+func (in *manualSaveRequest) UnmarshalJSON(data []byte) error {
+	fields, err := strictFields(data, "requestId", "baseRevisionId", "operations")
+	if err != nil {
+		return err
+	}
+	if _, err := decodeStrictField(fields, "requestId", &in.RequestID); err != nil {
+		return err
+	}
+	if _, err := decodeStrictField(fields, "baseRevisionId", &in.BaseRevisionID); err != nil {
+		return err
+	}
+	if _, err := decodeStrictField(fields, "operations", &in.Operations); err != nil {
+		return err
+	}
+	return nil
+}
+
 // validate checks the envelope fields. The operation batch itself is
 // decoded by work.DecodeOperations, which reports phase-selected
 // errors.
@@ -106,6 +163,26 @@ type restoreRequest struct {
 	RequestID        string `json:"requestId"`
 	BaseRevisionID   string `json:"baseRevisionId"`
 	SourceRevisionID string `json:"sourceRevisionId"`
+}
+
+// UnmarshalJSON strictly decodes a restore envelope: keys must
+// match exactly (case-sensitive); unknown or null fields are
+// rejected.
+func (in *restoreRequest) UnmarshalJSON(data []byte) error {
+	fields, err := strictFields(data, "requestId", "baseRevisionId", "sourceRevisionId")
+	if err != nil {
+		return err
+	}
+	if _, err := decodeStrictField(fields, "requestId", &in.RequestID); err != nil {
+		return err
+	}
+	if _, err := decodeStrictField(fields, "baseRevisionId", &in.BaseRevisionID); err != nil {
+		return err
+	}
+	if _, err := decodeStrictField(fields, "sourceRevisionId", &in.SourceRevisionID); err != nil {
+		return err
+	}
+	return nil
 }
 
 // validate checks the envelope fields.
@@ -211,12 +288,47 @@ type listResponse[T any] struct {
 // previewSource is the preview request source (D7 section 7). Kind
 // selects the required fields: revision needs revisionId, manual
 // needs baseRevisionId and operations, proposal needs proposalId.
+// present records the keys present in the decoded source object, so
+// validate can reject present-but-empty cross-kind fields rather
+// than treating them as absent.
 type previewSource struct {
 	Kind           string          `json:"kind"`
 	RevisionID     string          `json:"revisionId,omitempty"`
 	BaseRevisionID string          `json:"baseRevisionId,omitempty"`
 	ProposalID     string          `json:"proposalId,omitempty"`
 	Operations     json.RawMessage `json:"operations,omitempty"`
+
+	present map[string]bool
+}
+
+// UnmarshalJSON strictly decodes a preview source: keys must match
+// exactly (case-sensitive); unknown or null fields are rejected.
+// Operations keeps its exact raw bytes.
+func (in *previewSource) UnmarshalJSON(data []byte) error {
+	fields, err := strictFields(data, "kind", "revisionId", "baseRevisionId", "proposalId", "operations")
+	if err != nil {
+		return err
+	}
+	in.present = make(map[string]bool, len(fields))
+	for name := range fields {
+		in.present[name] = true
+	}
+	if _, err := decodeStrictField(fields, "kind", &in.Kind); err != nil {
+		return err
+	}
+	if _, err := decodeStrictField(fields, "revisionId", &in.RevisionID); err != nil {
+		return err
+	}
+	if _, err := decodeStrictField(fields, "baseRevisionId", &in.BaseRevisionID); err != nil {
+		return err
+	}
+	if _, err := decodeStrictField(fields, "proposalId", &in.ProposalID); err != nil {
+		return err
+	}
+	if _, err := decodeStrictField(fields, "operations", &in.Operations); err != nil {
+		return err
+	}
+	return nil
 }
 
 // previewRequest is POST /api/works/{id}/preview. PageID is optional:
@@ -226,9 +338,27 @@ type previewRequest struct {
 	Source previewSource `json:"source"`
 }
 
+// UnmarshalJSON strictly decodes a preview request: keys must match
+// exactly (case-sensitive); unknown or null fields are rejected.
+func (in *previewRequest) UnmarshalJSON(data []byte) error {
+	fields, err := strictFields(data, "pageId", "source")
+	if err != nil {
+		return err
+	}
+	if _, err := decodeStrictField(fields, "pageId", &in.PageID); err != nil {
+		return err
+	}
+	if _, err := decodeStrictField(fields, "source", &in.Source); err != nil {
+		return err
+	}
+	return nil
+}
+
 // validate checks the source kind and its required fields, and
-// rejects fields that belong to another kind. The operation batch
-// itself is decoded by work.DecodeOperations.
+// rejects fields that belong to another kind. Presence alone
+// rejects a cross-kind field, even when its value is empty: a
+// present-but-empty field is not the same as an absent one. The
+// operation batch itself is decoded by work.DecodeOperations.
 func (in *previewRequest) validate() *apiError {
 	var details []work.FieldError
 	switch in.Source.Kind {
@@ -236,13 +366,13 @@ func (in *previewRequest) validate() *apiError {
 		if in.Source.RevisionID == "" {
 			details = append(details, fieldErr("source.revisionId", work.CodeInvalidInput, "source.revisionId is required for a revision preview"))
 		}
-		if in.Source.BaseRevisionID != "" {
+		if in.Source.present["baseRevisionId"] {
 			details = append(details, fieldErr("source.baseRevisionId", work.CodeInvalidInput, "source.baseRevisionId does not apply to a revision preview"))
 		}
-		if in.Source.ProposalID != "" {
+		if in.Source.present["proposalId"] {
 			details = append(details, fieldErr("source.proposalId", work.CodeInvalidInput, "source.proposalId does not apply to a revision preview"))
 		}
-		if len(in.Source.Operations) > 0 {
+		if in.Source.present["operations"] {
 			details = append(details, fieldErr("source.operations", work.CodeInvalidInput, "source.operations do not apply to a revision preview"))
 		}
 	case "manual":
@@ -252,23 +382,23 @@ func (in *previewRequest) validate() *apiError {
 		if len(in.Source.Operations) == 0 {
 			details = append(details, fieldErr("source.operations", work.CodeInvalidInput, "source.operations are required for a manual preview"))
 		}
-		if in.Source.RevisionID != "" {
+		if in.Source.present["revisionId"] {
 			details = append(details, fieldErr("source.revisionId", work.CodeInvalidInput, "source.revisionId does not apply to a manual preview"))
 		}
-		if in.Source.ProposalID != "" {
+		if in.Source.present["proposalId"] {
 			details = append(details, fieldErr("source.proposalId", work.CodeInvalidInput, "source.proposalId does not apply to a manual preview"))
 		}
 	case "proposal":
 		if in.Source.ProposalID == "" {
 			details = append(details, fieldErr("source.proposalId", work.CodeInvalidInput, "source.proposalId is required for a proposal preview"))
 		}
-		if in.Source.RevisionID != "" {
+		if in.Source.present["revisionId"] {
 			details = append(details, fieldErr("source.revisionId", work.CodeInvalidInput, "source.revisionId does not apply to a proposal preview"))
 		}
-		if in.Source.BaseRevisionID != "" {
+		if in.Source.present["baseRevisionId"] {
 			details = append(details, fieldErr("source.baseRevisionId", work.CodeInvalidInput, "source.baseRevisionId does not apply to a proposal preview"))
 		}
-		if len(in.Source.Operations) > 0 {
+		if in.Source.present["operations"] {
 			details = append(details, fieldErr("source.operations", work.CodeInvalidInput, "source.operations do not apply to a proposal preview"))
 		}
 	default:

@@ -75,6 +75,18 @@ const (
 	// CodeRequestTooLarge covers a request field over its byte
 	// limit, before any decoding or execution.
 	CodeRequestTooLarge = "request_too_large"
+	// CodeContextTooLarge covers a dialogue/creator turn whose
+	// admitted context exceeds the derived-request bound (D7 §9).
+	// T09 maps it to HTTP 422.
+	CodeContextTooLarge = "context_too_large"
+	// CodeModelTimeout covers a model Run that exceeded its
+	// invocation or Run deadline (D7 §9). T09 maps it to HTTP 504.
+	CodeModelTimeout = "model_timeout"
+	// CodeContextBuildFailed covers a host-side failure building
+	// the admitted context (matcher, enricher or snapshot read).
+	// T09 maps it to HTTP 500 execution_failed with a safe
+	// diagnostic.
+	CodeContextBuildFailed = "context_build_failed"
 )
 
 // RuntimeError is one typed player runtime failure. Code selects the

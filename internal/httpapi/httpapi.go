@@ -31,6 +31,17 @@ const MaxRequestBodyBytes = 1 << 20
 // exception. A response over the bound means stored data violates
 // its write-time bounds, so it fails closed with 500 storage_failed
 // and no partial body is sent. Nothing is silently truncated.
+//
+// Actual guarantee: the cap bounds the bytes SENT, not the bytes
+// allocated while encoding. json.Encoder materializes the whole
+// value before the capped writer sees it, so the encoder's working
+// allocation is bounded instead by the write-time stored-resource
+// bounds above (candidate at most MaxWorkBytes, diff at most
+// MaxDiffBytes, validation at most MaxValidationBytes, operations at
+// most MaxOperationBatchBytes, list pages at most MaxListPageBytes
+// plus the single-row exception). A legitimate worst-case proposal
+// detail stays under this cap — see TestMaxProposalDetailRetrievable
+// — and anything over it fails closed with 500 storage_failed.
 const MaxHTTPResponseBytes = 2 << 20
 
 // errResponseTooLarge is the internal sentinel for a response that
@@ -52,9 +63,12 @@ type Server struct {
 
 // NewServer builds a Server. svc and catalog must be non-nil; db may
 // be nil only when the caller never serves /healthz. allowedHosts
-// lists the Host values browser writes are accepted from; an empty
-// list disables the Host check (the Origin check still applies).
-// maxResponseBytes defaults to MaxHTTPResponseBytes.
+// lists the Host values browser writes are accepted from; production
+// wiring must pass the list from AllowedHostsFor, which fails
+// startup on an unsupported bind instead of yielding no list. An
+// empty list disables the Host check and is test-only (the Origin
+// check still applies). maxResponseBytes defaults to
+// MaxHTTPResponseBytes.
 func NewServer(svc *work.WorkService, catalog *assets.Catalog, db *sql.DB, allowedHosts []string) *Server {
 	hosts := make(map[string]bool, len(allowedHosts))
 	for _, h := range allowedHosts {
@@ -78,20 +92,24 @@ func (s *Server) Handler() http.Handler {
 }
 
 // AllowedHostsFor derives the accepted Host values for a listen
-// address. Loopback binds accept both 127.0.0.1 and localhost on the
-// configured port; any other bind returns no restriction, because a
-// wildcard or named bind cannot enumerate the Host values clients
-// legitimately use. The Origin check applies regardless.
-func AllowedHostsFor(addr string) []string {
+// address and reports whether the address is a supported local
+// bind. Only loopback binds are supported: 127.0.0.1, localhost and
+// ::1 on the configured port accept all three loopback Host
+// spellings (a browser may address the service by any of them). Any
+// other bind — wildcard, named host or malformed address — is an
+// error: the service is loopback only, and a wildcard or public
+// bind must never silently disable Host checks by yielding no
+// restriction. The Origin check applies regardless.
+func AllowedHostsFor(addr string) ([]string, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("listen address %q is not a valid host:port", addr)
 	}
 	switch host {
-	case "127.0.0.1", "localhost":
-		return []string{"127.0.0.1:" + port, "localhost:" + port}
+	case "127.0.0.1", "localhost", "::1":
+		return []string{"127.0.0.1:" + port, "localhost:" + port, "[::1]:" + port}, nil
 	default:
-		return nil
+		return nil, fmt.Errorf("listen address %q is not a loopback bind; the service is loopback only", addr)
 	}
 }
 
@@ -130,11 +148,15 @@ func (s *Server) handleUnknown(w http.ResponseWriter, r *http.Request) {
 // guardWrite enforces same-origin/Host protection on browser writes
 // (D7 section 10). GET and HEAD are reads and are not guarded: the
 // service sends no CORS headers, so a cross-site read cannot leak a
-// response. For a write, the Host must be allowed (when a Host list
-// is configured) and a present Origin must be a same-origin
-// http(s) URL whose host equals the request Host. A missing Origin
-// means a non-browser client and is allowed. A violation returns
-// 403 forbidden and the handler must stop.
+// response. For a write, the Host must be in the configured list
+// (production wiring always derives it from AllowedHostsFor; an
+// empty list is test-only and disables the Host check) and a present
+// Origin must be a serialized same-origin http(s) URL: its scheme
+// must match the request scheme, its host must equal the request
+// Host, and it must carry no userinfo, path, query or fragment. The
+// opaque "null" origin and multiple Origin values are rejected. A
+// missing Origin means a non-browser client and is allowed. A
+// violation returns 403 forbidden and the handler must stop.
 func (s *Server) guardWrite(w http.ResponseWriter, r *http.Request) bool {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		return true
@@ -145,14 +167,39 @@ func (s *Server) guardWrite(w http.ResponseWriter, r *http.Request) bool {
 			return false
 		}
 	}
-	if origin := r.Header.Get("Origin"); origin != "" {
-		u, err := url.Parse(origin)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host != r.Host {
+	origins := r.Header["Origin"]
+	if len(origins) > 1 {
+		s.writeError(w, newAPIError(http.StatusForbidden, CodeForbidden, "request origin is not allowed"))
+		return false
+	}
+	if len(origins) == 1 && origins[0] != "" {
+		if !sameOrigin(origins[0], r) {
 			s.writeError(w, newAPIError(http.StatusForbidden, CodeForbidden, "request origin is not allowed"))
 			return false
 		}
 	}
 	return true
+}
+
+// sameOrigin reports whether origin is the serialized origin of r:
+// the scheme matches the request scheme, the host matches the
+// request Host exactly (including port), and no userinfo, path,
+// query, fragment or opaque part is present. The "null" opaque
+// origin is rejected.
+func sameOrigin(origin string, r *http.Request) bool {
+	if origin == "null" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	wantScheme := "http"
+	if r.TLS != nil {
+		wantScheme = "https"
+	}
+	return u.Scheme == wantScheme && u.User == nil && u.Host == r.Host &&
+		u.Path == "" && u.RawQuery == "" && u.Fragment == "" && u.Opaque == ""
 }
 
 // readBody reads one request body bounded by MaxRequestBodyBytes. A
@@ -190,12 +237,20 @@ func (s *Server) requireEmptyBody(r *http.Request) *apiError {
 }
 
 // decodeEnvelope strictly decodes one JSON request body into v: it
-// rejects duplicate object keys at any depth, unknown fields
-// (including case variants of known fields) and trailing data, and
-// requires exactly one JSON value. A nil body is a malformed request.
+// requires one JSON object (null, array and scalar envelopes are
+// rejected), rejects duplicate object keys at any depth, unknown
+// fields and trailing data. Exact key matching is enforced by the
+// request DTOs' UnmarshalJSON methods (strictFields): encoding/json
+// alone matches struct fields case-insensitively, so a decoder with
+// only DisallowUnknownFields would accept case variants such as
+// "RequestId". A nil body is a malformed request.
 func decodeEnvelope(data []byte, v any) *apiError {
-	if len(bytes.TrimSpace(data)) == 0 {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
 		return malformed(fieldErr("$", work.CodeMalformedRequest, "request body is required"))
+	}
+	if trimmed[0] != '{' {
+		return malformed(fieldErr("$", work.CodeMalformedRequest, "request body must be a JSON object"))
 	}
 	if err := work.CheckDuplicateKeys(data); err != nil {
 		return mapError(err)
@@ -243,7 +298,10 @@ func (w *cappedBuffer) Write(p []byte) (int, error) {
 }
 
 // encodeCapped encodes v as JSON into a buffer bounded by the
-// server's response limit.
+// server's response limit. The encoder materializes the whole value
+// before the capped writer applies the bound, so an over-bound value
+// still allocates its full encoding; see MaxHTTPResponseBytes for
+// why that allocation stays bounded by write-time resource limits.
 func (s *Server) encodeCapped(v any) ([]byte, error) {
 	cb := &cappedBuffer{limit: s.maxResponseBytes}
 	if err := json.NewEncoder(cb).Encode(v); err != nil {

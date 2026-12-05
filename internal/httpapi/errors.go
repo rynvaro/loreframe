@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/rynvaro/loreframe/internal/player"
 	"github.com/rynvaro/loreframe/internal/work"
@@ -117,19 +119,21 @@ func (e *apiError) envelope() errorEnvelope {
 // section 8): request phase is 413 when a detail is request_too_large
 // and 400 malformed_request otherwise; operation phase is 400
 // invalid_input; candidate phase is 422 with the first detail code
-// as the top-level code (for example invalid_reference,
-// candidate_too_large or diff_too_large). Details are preserved
-// verbatim so callers see every problem at once.
+// as the top-level code only when it is an allowlisted candidate
+// code (D7 section 8), otherwise invalid_work. Details are
+// preserved (sanitized and bounded) so callers see every problem at
+// once.
 func fromValidationError(ve *work.ValidationError) *apiError {
+	details := sanitizeDetails(ve.Details)
 	switch ve.Phase {
 	case work.PhaseRequest:
-		for _, d := range ve.Details {
+		for _, d := range details {
 			if d.Code == work.CodeRequestTooLarge {
 				return &apiError{
 					status:  http.StatusRequestEntityTooLarge,
 					code:    work.CodeRequestTooLarge,
 					message: "request body exceeds the size limit",
-					details: ve.Details,
+					details: details,
 				}
 			}
 		}
@@ -137,34 +141,99 @@ func fromValidationError(ve *work.ValidationError) *apiError {
 			status:  http.StatusBadRequest,
 			code:    work.CodeMalformedRequest,
 			message: "request body is not well-formed JSON of the expected shape",
-			details: ve.Details,
+			details: details,
 		}
 	case work.PhaseOperation:
 		return &apiError{
 			status:  http.StatusBadRequest,
 			code:    work.CodeInvalidInput,
 			message: "request input is invalid",
-			details: ve.Details,
+			details: details,
 		}
 	case work.PhaseCandidate:
 		code := work.CodeInvalidWork
-		if len(ve.Details) > 0 && ve.Details[0].Code != "" {
-			code = ve.Details[0].Code
+		if len(details) > 0 && candidateTopCodes[details[0].Code] {
+			code = details[0].Code
 		}
 		return &apiError{
 			status:  http.StatusUnprocessableEntity,
 			code:    code,
 			message: "the candidate is not valid",
-			details: ve.Details,
+			details: details,
 		}
 	default:
 		return &apiError{
 			status:  http.StatusBadRequest,
 			code:    work.CodeInvalidInput,
 			message: "request input is invalid",
-			details: ve.Details,
+			details: details,
 		}
 	}
+}
+
+// candidateTopCodes is the D7 section 8 allowlist of 422 envelope
+// codes a candidate-phase ValidationError may carry as its top code.
+// A first detail with any other code (for example invalid_input,
+// which refines one detail but does not describe the candidate
+// rejection) falls back to invalid_work. action_not_allowed has no
+// work-package constant; it is named here by its D7 wire code.
+var candidateTopCodes = map[string]bool{
+	work.CodeInvalidWork:        true,
+	work.CodeInvalidReference:   true,
+	work.CodeInvalidElement:     true,
+	player.CodeActionNotAllowed: true,
+	work.CodeCandidateTooLarge:  true,
+	work.CodeDiffTooLarge:       true,
+}
+
+// maxDetailPathBytes and maxDetailMessageBytes bound one rendered
+// field detail. Validation details are fixed safe diagnostics, but
+// request-derived checks echo attacker-controlled input: duplicate
+// keys and decoder errors. Those messages are replaced with fixed
+// text below, and the caps keep any other detail from growing the
+// envelope without bound.
+const (
+	maxDetailPathBytes    = 128
+	maxDetailMessageBytes = 256
+)
+
+// sanitizeDetails bounds and cleans the field details of a
+// ValidationError before they enter an error envelope. A
+// duplicate-key detail never echoes the offending key, and a
+// malformed-JSON detail never echoes decoder errors: both carry
+// fixed text, with the (capped) path locating the problem. All other
+// details keep their message, capped in length at a UTF-8 boundary.
+func sanitizeDetails(details []work.FieldError) []work.FieldError {
+	if len(details) == 0 {
+		return details
+	}
+	out := make([]work.FieldError, len(details))
+	for i, d := range details {
+		switch d.Code {
+		case work.CodeDuplicateKey:
+			d.Message = "duplicate JSON object key"
+		case work.CodeMalformedRequest:
+			if strings.HasPrefix(d.Message, "malformed JSON: ") {
+				d.Message = "request body is not well-formed JSON"
+			}
+		}
+		d.Path = capUTF8(d.Path, maxDetailPathBytes)
+		d.Message = capUTF8(d.Message, maxDetailMessageBytes)
+		out[i] = d
+	}
+	return out
+}
+
+// capUTF8 truncates s to at most max bytes, backing off to a UTF-8
+// boundary so the result stays valid.
+func capUTF8(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	for max > 0 && !utf8.ValidString(s[:max]) {
+		max--
+	}
+	return s[:max]
 }
 
 // repositoryContext builds the typed error context from a
@@ -221,7 +290,10 @@ func fromRepositoryError(re *work.RepositoryError) *apiError {
 // internal code invalid_action is not one of them, so a dangling
 // action reference in authored content maps to invalid_reference —
 // the authored reference does not exist — with the player's message
-// kept verbatim.
+// kept verbatim. The T07/T08 context codes map here too:
+// context_too_large is 422 and model_timeout is 504, while
+// context_build_failed maps to 500 execution_failed with a fixed
+// safe diagnostic (a build diagnostic may carry host-side internals).
 func fromPlayerError(re *player.RuntimeError) *apiError {
 	msg := re.Message
 	if msg == "" {
@@ -260,6 +332,12 @@ func fromPlayerError(re *player.RuntimeError) *apiError {
 		return &apiError{status: http.StatusBadRequest, code: re.Code, message: msg}
 	case player.CodeRequestTooLarge:
 		return &apiError{status: http.StatusRequestEntityTooLarge, code: re.Code, message: msg}
+	case player.CodeContextTooLarge:
+		return &apiError{status: http.StatusUnprocessableEntity, code: re.Code, message: msg}
+	case player.CodeModelTimeout:
+		return &apiError{status: http.StatusGatewayTimeout, code: re.Code, message: msg}
+	case player.CodeContextBuildFailed:
+		return &apiError{status: http.StatusInternalServerError, code: player.CodeExecutionFailed, message: "context could not be built"}
 	default:
 		return &apiError{status: http.StatusInternalServerError, code: player.CodeExecutionFailed, message: "player operation failed"}
 	}

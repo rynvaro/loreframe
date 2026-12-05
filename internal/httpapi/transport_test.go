@@ -64,22 +64,34 @@ func TestHostGuard(t *testing.T) {
 	}
 }
 
-// TestAllowedHostsFor covers the bind-address derivation.
+// TestAllowedHostsFor covers the bind-address derivation: loopback
+// binds (including IPv6) accept all three loopback Host spellings,
+// while wildcard, named and malformed binds are rejected instead of
+// silently yielding no Host restriction.
 func TestAllowedHostsFor(t *testing.T) {
-	if got := AllowedHostsFor("127.0.0.1:8080"); len(got) != 2 || got[0] != "127.0.0.1:8080" || got[1] != "localhost:8080" {
-		t.Errorf("loopback = %v, want both loopback hosts", got)
+	want := []string{"127.0.0.1:8080", "localhost:8080", "[::1]:8080"}
+	for _, addr := range []string{"127.0.0.1:8080", "localhost:8080", "[::1]:8080"} {
+		got, err := AllowedHostsFor(addr)
+		if err != nil {
+			t.Errorf("AllowedHostsFor(%q) = error %v, want %v", addr, err, want)
+		} else if len(got) != len(want) {
+			t.Errorf("AllowedHostsFor(%q) = %v, want %v", addr, got, want)
+		} else {
+			for i := range want {
+				if got[i] != want[i] {
+					t.Errorf("AllowedHostsFor(%q) = %v, want %v", addr, got, want)
+					break
+				}
+			}
+		}
 	}
-	if got := AllowedHostsFor("localhost:9000"); len(got) != 2 {
-		t.Errorf("localhost = %v, want both loopback hosts", got)
+	if got, err := AllowedHostsFor("localhost:9000"); err != nil || len(got) != 3 || got[0] != "127.0.0.1:9000" {
+		t.Errorf("localhost:9000 = %v, %v, want three loopback hosts on :9000", got, err)
 	}
-	if got := AllowedHostsFor("0.0.0.0:8080"); got != nil {
-		t.Errorf("wildcard = %v, want nil (no Host enforcement)", got)
-	}
-	if got := AllowedHostsFor("example.com:8080"); got != nil {
-		t.Errorf("named = %v, want nil", got)
-	}
-	if got := AllowedHostsFor("bad"); got != nil {
-		t.Errorf("unparsable = %v, want nil", got)
+	for _, addr := range []string{"0.0.0.0:8080", "example.com:8080", "bad"} {
+		if _, err := AllowedHostsFor(addr); err == nil {
+			t.Errorf("AllowedHostsFor(%q) = nil error, want rejection", addr)
+		}
 	}
 }
 

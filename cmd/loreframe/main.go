@@ -127,8 +127,12 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
+	hosts, err := httpapi.AllowedHostsFor(cfg.Addr)
+	if err != nil {
+		return err
+	}
 	server := &http.Server{
-		Handler:           httpapi.NewServer(svc, catalog, store.DB(), httpapi.AllowedHostsFor(cfg.Addr)).Handler(),
+		Handler:           httpapi.NewServer(svc, catalog, store.DB(), hosts).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	logger.Printf("loreframe listening on %s (database %s)", cfg.Addr, cfg.DatabasePath)
