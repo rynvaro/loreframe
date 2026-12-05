@@ -23,7 +23,7 @@ test("plays a saved revision, navigates in the same session, and shows committed
   const saved = await edited.json();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
+  await page.goto("/studio");
   await page.getByLabel("Work:").selectOption(workId);
   await page.getByRole("listitem").filter({ hasText: "(head)" }).getByRole("button", { name: "Inspect" }).click();
   await page.getByRole("button", { name: "Play this revision" }).click();
@@ -91,7 +91,7 @@ test("dismisses removed sessions and recovers from a lost close response without
   } });
   expect(created.ok(), await created.text()).toBeTruthy();
   const { workId } = await created.json();
-  await page.goto("/");
+  await page.goto("/studio");
   await page.getByLabel("Work:").selectOption(workId);
   await page.getByRole("listitem").filter({ hasText: "(head)" }).getByRole("button", { name: "Inspect" }).click();
   const player = page.getByRole("region", { name: "Interactive player" });
@@ -135,7 +135,7 @@ test("does not resend a committed capacity-limited reply after a failed feed ref
   } });
   expect(created.ok(), await created.text()).toBeTruthy();
   const { workId } = await created.json();
-  await page.goto("/");
+  await page.goto("/studio");
   await page.getByLabel("Work:").selectOption(workId);
   await page.getByRole("listitem").filter({ hasText: "(head)" }).getByRole("button", { name: "Inspect" }).click();
   await page.getByRole("button", { name: "Play this revision" }).click();

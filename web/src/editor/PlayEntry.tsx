@@ -1,4 +1,6 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useLocale } from "../application/locale";
+import { useSessionAttachment } from "../sessions/use-session-attachment";
+import { useState, useSyncExternalStore } from "react";
 import type { LoreFrameClient } from "../api";
 import { Player } from "../player/Player";
 import { createPlayEntry, type PlayEntryScope } from "../sessions/play-entry";
@@ -7,17 +9,18 @@ export type PlayEntryProps = PlayEntryScope & { client: LoreFrameClient };
 
 export function PlayEntry(props: PlayEntryProps) {
   const { client, revisionId } = props;
+  const { copy } = useLocale();
   const [entry] = useState(() => createPlayEntry(props));
-  useEffect(() => entry.attach(), [entry]);
+  useSessionAttachment(entry.attach);
   const { result, error, pending, lostFrozen } = useSyncExternalStore(entry.subscribe, entry.getSnapshot);
 
   return (
     <div className="ed-panel">
-      <h2>Play entry</h2>
+      <h2>{copy.playEntry}</h2>
       <p className="ed-status">
-        Saved revision {revisionId}.
+        {copy.savedRevision} {revisionId}.
       </p>
-      {pending && !result ? <p className="ed-status">Starting play session…</p> : null}
+      {pending && !result ? <p className="ed-status">{copy.starting}</p> : null}
       {error ? (
         <p className="ed-status ed-status-error" role="alert">
           {error}
@@ -30,13 +33,13 @@ export function PlayEntry(props: PlayEntryProps) {
           disabled={pending}
           onClick={() => entry.retry()}
         >
-          Retry the same request
+          {copy.retryRequest}
         </button>
       ) : null}
       {result ? (
         <>
           <p className="ed-status">
-            Play session {result.sessionId}; dialogue session{" "}
+            {copy.playSession} {result.sessionId}; {copy.dialogueSession}{" "}
             {result.dialogueSessionId}.
           </p>
           <Player key={result.sessionId} client={client} initial={result} />
@@ -44,7 +47,7 @@ export function PlayEntry(props: PlayEntryProps) {
       ) : null}
       <div className="ed-actions">
         <button type="button" className="ed-button" onClick={() => void entry.close(message => window.confirm(message))}>
-          Close play session
+          {copy.closePlay}
         </button>
       </div>
     </div>

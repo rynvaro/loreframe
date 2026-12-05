@@ -1,15 +1,19 @@
+import { useSessionAttachment } from "../sessions/use-session-attachment";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { createCreatorConversation, type CreatorConversationProps } from "./creator-conversation";
 
-export type AssistantPanelProps = CreatorConversationProps;
+export type AssistantPanelProps = CreatorConversationProps & {
+  onSessionChange?: (sessionId: string | null) => void;
+};
 
 export function AssistantPanel(props: AssistantPanelProps) {
   const { headBlocked, selection } = props;
   const [conversation] = useState(() => createCreatorConversation(props));
-  useEffect(() => conversation.attach(), [conversation]);
+  useSessionAttachment(conversation.attach);
   const { sessionId, messages, input, pending, error, lostFrozen, creationLost, sessionGone, offline } =
     useSyncExternalStore(conversation.subscribe, conversation.getSnapshot);
   const { setInput, submit, discardLost, closeSession, startNewConversation } = conversation;
+  useEffect(() => { props.onSessionChange?.(sessionId); }, [props.onSessionChange, sessionId]);
   return (
     <div className="ed-panel">
       <h2>Assistant</h2>

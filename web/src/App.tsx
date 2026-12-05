@@ -1,16 +1,42 @@
-// Product entry (T12). The workbench is the product: creation,
-// editing, preview, assistant review, history and play entry over
-// the real API. The fixture-only renderer harness stays available
-// for renderer regression coverage behind ?harness=1; it is not the
-// product entry and never touches the API.
-
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { LoreFrameClient } from "./api";
+import { ApplicationToolbar, RouteControls } from "./application/chrome";
+import { Gallery } from "./application/Gallery";
+import { LocaleProvider, useLocale } from "./application/locale";
+import { createNavigation } from "./application/navigation";
+import { SavedWorkEntry } from "./application/SavedWorkEntry";
 import { Workbench } from "./editor/Workbench";
+import { AppearanceProvider, AppShell } from "./editor/shell";
 import RendererHarness from "./renderer/RendererHarness";
+import { createSessionCleanup } from "./sessions/cleanup";
+import "./application/application.css";
+
+function Product() {
+  const [client] = useState(() => new LoreFrameClient());
+  const [navigation] = useState(() => createNavigation(window));
+  const [cleanup] = useState(() => createSessionCleanup(client));
+  const route = useSyncExternalStore(navigation.subscribe, navigation.getSnapshot);
+  const failure = useSyncExternalStore(cleanup.subscribe, cleanup.getSnapshot);
+  const { copy } = useLocale();
+  useEffect(navigation.attach, [navigation]);
+
+  return <ApplicationToolbar.Provider value={<RouteControls navigation={navigation} route={route} />}>
+    {route.kind === "studio" ? <Workbench navigation={navigation} sessionCleanup={cleanup} /> :
+      <AppShell title="LoreFrame" wide>
+        {failure ? <div role="alert" className="ed-panel">
+          <p>{copy.cleanupFailed} {failure.sessionId}: {failure.message}</p>
+          <button type="button" className="ed-button" onClick={() => void cleanup.retry(failure)}>{copy.retryClose}</button>
+        </div> : null}
+        {route.kind === "gallery" ? <Gallery client={client} navigation={navigation} /> :
+          route.kind === "play" ? <SavedWorkEntry key={route.workId} workId={route.workId} client={client}
+            navigation={navigation} onCleanupFailed={cleanup.report} /> :
+            <h2>{copy.notFound}</h2>}
+      </AppShell>}
+  </ApplicationToolbar.Provider>;
+}
 
 export default function App() {
-  const harness = new URLSearchParams(window.location.search).has("harness");
-  if (harness) {
-    return <RendererHarness />;
-  }
-  return <Workbench />;
+  const harness = window.location.pathname === "/" && new URLSearchParams(window.location.search).has("harness");
+  if (harness) return <RendererHarness />;
+  return <LocaleProvider><AppearanceProvider><Product /></AppearanceProvider></LocaleProvider>;
 }

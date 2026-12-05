@@ -100,6 +100,10 @@ func (s *Server) Handler() http.Handler {
 				return
 			}
 		}
+		if s.webDir != "" && malformedApplicationPath(r.URL.Path, r.URL.EscapedPath()) {
+			s.writeError(w, newAPIError(http.StatusNotFound, CodeNotFound, "route does not exist"))
+			return
+		}
 		s.mux.ServeHTTP(w, r)
 	})
 }

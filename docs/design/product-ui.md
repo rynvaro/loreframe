@@ -58,3 +58,16 @@ T15 is a tracking gate. After T16 acceptance, implement [T15.1 / #52](https://gi
 ## Verification and delivery
 
 Use #45 acceptance criteria: actual empty/populated screens, both locales/themes, keyboard/touch, desktop/mobile, navigation/deep-link reload, safe Markdown, no loss of dirty/uncertain state on controlled navigation, explicit browser unload limitations and full regression. Maintainer visual and usability acceptance is required. T14 retains original AC-01–07, R-12 and AI-14, actual configured provider and delivery evidence. Deliver one runnable product; record two complementary demo flows (Creator Studio and Player Experience) using the same saved reference work. Mockups do not count as evidence. No credentials or private assessment materials.
+
+### T15.1 document-exit limits
+
+The application can guard its indexed, same-document history entries. It cannot
+persist unsaved drafts, frozen request identities, or in-flight work across forced
+document destruction. For dirty or uncertain work and active sessions, the app
+requests the browser's standard unload warning; the browser controls whether it
+shows one. On non-cached `pagehide`, the existing creator/play lifecycle owner
+attempts its usual cleanup, but a browser can end the request at any point. There
+is no guarantee of a DELETE, a retry handle surviving document destruction, or
+recovery of an unreturned session ID. Server expiry remains the fallback. A
+fresh or restored document on `/play/:workId` loads saved work without creating a
+session; only an explicit Start or Restart can create one.
