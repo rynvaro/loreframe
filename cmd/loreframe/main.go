@@ -1,6 +1,6 @@
 // Command loreframe is the composition root for the LoreFrame service.
 //
-// T01 provides only startup wiring: configuration loading, SQLite driver
+// T01 provides startup wiring: configuration loading, SQLite driver
 // registration, a database connectivity check and a health endpoint.
 // Feature packages (work, player, agent, storage, HTTP API) land with
 // their owning tasks; see docs/design/implementation-plan.md.
@@ -8,8 +8,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -21,7 +19,9 @@ import (
 	"time"
 
 	"github.com/rynvaro/loreframe/internal/assets"
+	"github.com/rynvaro/loreframe/internal/httpapi"
 	"github.com/rynvaro/loreframe/internal/storage"
+	"github.com/rynvaro/loreframe/internal/work"
 )
 
 // Config holds the service configuration. Values come from the environment
@@ -72,24 +72,6 @@ func LoadConfig(getenv func(string) string) Config {
 	return cfg
 }
 
-// newHandler builds the HTTP handler. The health endpoint pings the
-// database, so it reports the service as healthy only when startup
-// connectivity still holds.
-func newHandler(db *sql.DB) http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		if err := db.PingContext(r.Context()); err != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(w).Encode(map[string]string{"status": "unavailable"})
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
-	})
-	return mux
-}
-
 // serve runs the server until the listener fails or ctx is done. On
 // cancellation it shuts down within shutdownTimeout and always joins the
 // Serve goroutine before returning, so the caller never closes the
@@ -127,6 +109,12 @@ func serve(ctx context.Context, server *http.Server, listener net.Listener, shut
 }
 
 func run(ctx context.Context, cfg Config, logger *log.Logger) error {
+	// Validate the listen address before opening anything: an
+	// unsupported bind must fail without a socket and without
+	// unnecessary initialization (catalog load, database open).
+	if _, err := httpapi.AllowedHostsFor(cfg.Addr); err != nil {
+		return err
+	}
 	catalog, err := assets.Load(cfg.AssetCatalogPath)
 	if err != nil {
 		return fmt.Errorf("load asset catalog: %w", err)
@@ -136,17 +124,32 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		return err
 	}
 	defer store.Close()
-	db := store.DB()
+	svc, err := work.NewWorkService(store, catalog)
+	if err != nil {
+		return fmt.Errorf("create work service: %w", err)
+	}
 
 	listener, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
+	// Derive the final Host allowlist from the bound listener's
+	// actual address: an ephemeral port (:0) binds a real port, and
+	// the allowlist must name it, not port 0. The pre-bind
+	// validation above already rejected unsupported binds, so this
+	// cannot fail for a supported address; the listener is closed
+	// on the defensive path so no post-bind failure leaves a socket
+	// open.
+	hosts, err := httpapi.AllowedHostsFor(listener.Addr().String())
+	if err != nil {
+		_ = listener.Close()
+		return err
+	}
 	server := &http.Server{
-		Handler:           newHandler(db),
+		Handler:           httpapi.NewServer(svc, catalog, store.DB(), hosts).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	logger.Printf("loreframe listening on %s (database %s)", cfg.Addr, cfg.DatabasePath)
+	logger.Printf("loreframe listening on %s (database %s)", listener.Addr(), cfg.DatabasePath)
 	return serve(ctx, server, listener, 5*time.Second)
 }
 
