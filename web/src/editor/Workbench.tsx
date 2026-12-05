@@ -27,9 +27,8 @@
 // advance can leave the head ahead of the committed revision, and
 // a failed follow-up read keeps the old head with the committed
 // revision reported, never a stale head presented as current.
-// Reloading the head while the buffer is dirty inspects only; the
-// buffer stays tied to its original base until the author
-// explicitly discards it or reconciles it.
+// Reloading installs the authoritative head separately from the
+// pinned draft. A stale draft cannot be saved or silently rebased.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -247,7 +246,12 @@ export function Workbench() {
   const [loadError, setLoadError] = useState<string | null>(null);
 
   // Per-work editor state.
-  const [head, setHead] = useState<RevisionDetail | null>(null);
+  const [head, setHeadState] = useState<RevisionDetail | null>(null);
+  const headRef = useRef<RevisionDetail | null>(null);
+  const setHead = useCallback((next: RevisionDetail | null) => {
+    headRef.current = next;
+    setHeadState(next);
+  }, []);
   const [headError, setHeadError] = useState<string | null>(null);
   const [buffer, setBuffer] = useState<Operation[]>([]);
   // The revision the buffer's operations are authored against.
@@ -854,6 +858,12 @@ export function Workbench() {
             `Stale base: ${describeApiError(err)} The head moved${current ? ` to ${current}` : ""}. Reload the head and reconcile explicitly; the buffer is kept and never auto-rebased.`,
           );
         } else {
+          if (frozen) {
+            setRecoveryState({
+              kind: "sync-required", workId, generation: gen,
+              reason: "The retained save could not be replayed; reconcile the head before continuing.",
+            });
+          }
           setError(describeApiError(err));
         }
       } finally {
@@ -956,7 +966,7 @@ export function Workbench() {
     } finally {
       releaseMutation(token);
     }
-  }, [client, openWorkId, bufferBase, head, isCurrent, acquireReload, admissionRefusal, setRecoveryState, releaseMutation, formInvalid]);
+  }, [client, openWorkId, bufferBase, head, isCurrent, acquireReload, admissionRefusal, setRecoveryState, releaseMutation, formInvalid, setHead]);
 
   const onOperation = useCallback(
     (op: Operation) => {
@@ -1332,21 +1342,26 @@ export function Workbench() {
   // only the operation it names.
   const handleActionLost = useCallback(
     (operation: HeadOperation) => {
+      if (!isCurrent(operation.generation, operation.workId)) return;
       setRecoveryState({ kind: "unknown", operation });
     },
-    [setRecoveryState],
+    [isCurrent, setRecoveryState],
   );
   const handleActionResolved = useCallback(
-    (operation: HeadOperation) => {
+    (operation: HeadOperation, syncReason?: string) => {
+      if (!isCurrent(operation.generation, operation.workId)) return;
       const rec = recoveryRef.current;
-      if (
-        rec.kind === "unknown" &&
-        sameHeadOperation(rec.operation, operation)
-      ) {
+      if (rec.kind === "unknown" && !sameHeadOperation(rec.operation, operation)) return;
+      if (syncReason) {
+        setRecoveryState({
+          kind: "sync-required", workId: operation.workId,
+          generation: operation.generation, reason: syncReason,
+        });
+      } else if (rec.kind === "unknown") {
         setRecoveryState({ kind: "none" });
       }
     },
-    [setRecoveryState],
+    [isCurrent, setRecoveryState],
   );
 
   // Retry the retained operation from the recovery notice. A save
@@ -1354,6 +1369,7 @@ export function Workbench() {
   // signals the owning panel, which runs its own retry in an
   // effect when the nonce changes and the operation matches.
   const retryRecovery = useCallback(() => {
+    if (mutationTokenRef.current !== null) return;
     const rec = recoveryRef.current;
     if (rec.kind !== "unknown") return;
     if (rec.operation.kind === "save") {
@@ -1372,6 +1388,7 @@ export function Workbench() {
   // sync-required (the buffer is preserved) instead of pretending
   // nothing happened. A reload reconciles the head.
   const abandonRecovery = useCallback(() => {
+    if (mutationTokenRef.current !== null) return;
     const rec = recoveryRef.current;
     if (rec.kind !== "unknown") return;
     setRecoveryState({
@@ -1527,6 +1544,25 @@ export function Workbench() {
               selection={selection}
               dirty={dirty}
               headBlocked={editsBlocked}
+              canDispatchNewMessage={(baseRevisionId, target) => {
+                const saved = headRef.current;
+                if (!isCurrent(workGen, openWorkId) ||
+                    mutationTokenRef.current !== null ||
+                    recoveryRef.current.kind !== "none" ||
+                    !saved || saved.revisionId !== baseRevisionId) return false;
+                if (!target) return true;
+                const def = saved.definition;
+                switch (target.kind) {
+                  case "work": case "opening": case "entryPage": return true;
+                  case "character": return Boolean(def.characters[target.id]);
+                  case "page": return Boolean(def.pages[target.id]);
+                  case "element": return Boolean(def.pages[target.pageId]?.elements.some(e => e.id === target.id));
+                  case "action": return Boolean(def.actions[target.id]);
+                  case "variable": return Boolean(def.variables[target.id]);
+                  case "worldbook": return Boolean(def.worldbook[target.id]);
+                  case "asset": return Boolean(def.assets[target.id]);
+                }
+              }}
               onCreationRisk={(request) => {
                 if (isCurrent(workGen, openWorkId)) {
                   creationRisksRef.current.creator = request;
@@ -1779,6 +1815,7 @@ export function Workbench() {
                     <button
                       type="button"
                       className="ed-button"
+                      disabled={busy}
                       onClick={() => void abandonRecovery()}
                     >
                       Confirm abandon
