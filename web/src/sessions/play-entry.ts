@@ -39,6 +39,7 @@ export function createPlayEntry({ client, workId, revisionId, onClose, onCreatio
   let closeRequested = false;
 
   const setRisk = (request: FrozenRequest | null) => {
+    if (creationRisk === request) return;
     creationRisk = request;
     onCreationRisk?.(request);
   };
@@ -75,7 +76,7 @@ export function createPlayEntry({ client, workId, revisionId, onClose, onCreatio
       }
     });
     setRisk(request);
-    change({ pending: true, error: null });
+    if (!departed) change({ pending: true, error: null });
   };
 
   const closeKnown = (id: string) => {
@@ -87,6 +88,29 @@ export function createPlayEntry({ client, workId, revisionId, onClose, onCreatio
     });
     closing = promise;
     return promise;
+  };
+
+  // Explicit close and real detach converge here. Once terminal, the entry
+  // owns one cleanup (or hands one failure to the cleanup registry), even
+  // if the UI stays attached after onClose.
+  const depart = () => {
+    if (departed) return;
+    departed = true;
+    const pendingCreation = attempt;
+    const pendingClose = closing;
+    const closingId = sessionId;
+    change({ result: null, error: null, pending: false, lostFrozen: null });
+    setRisk(null);
+    void (async () => {
+      if (pendingCreation && !pendingClose) await pendingCreation;
+      const id = pendingClose ? closingId : sessionId;
+      if (!id) return;
+      try {
+        await (pendingClose ?? closeKnown(id));
+      } catch (error) {
+        onCleanupFailed({ kind: "play", sessionId: id, message: describeApiError(error) });
+      }
+    })();
   };
 
   const attach = () => {
@@ -101,17 +125,8 @@ export function createPlayEntry({ client, workId, revisionId, onClose, onCreatio
       mounted = false;
       // Synchronous effect replay (StrictMode) retains the same request and
       // session. A real unmount retains ownership until a late ID is closed.
-      void Promise.resolve().then(async () => {
-        if (mounted || attachment !== ownAttachment) return;
-        departed = true;
-        if (attempt) await attempt;
-        const id = sessionId;
-        if (!id) return;
-        try {
-          await closeKnown(id);
-        } catch (error) {
-          onCleanupFailed({ kind: "play", sessionId: id, message: describeApiError(error) });
-        }
+      void Promise.resolve().then(() => {
+        if (!mounted && attachment === ownAttachment) depart();
       });
     };
   };
@@ -125,10 +140,11 @@ export function createPlayEntry({ client, workId, revisionId, onClose, onCreatio
     change({ error: null });
     try {
       if (sessionId) await closeKnown(sessionId);
-      departed = true;
+      if (departed) return;
+      depart();
       if (mounted) onClose();
     } catch (error) {
-      if (mounted) change({
+      if (mounted && !departed) change({
         error: `Could not close the play session: ${describeApiError(error)} Try closing again.`,
       });
     } finally {
