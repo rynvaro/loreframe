@@ -118,7 +118,7 @@ describe("committed play", () => {
     controller.submit({ kind: "message", input: "Hello" });
     await vi.waitFor(() => expect(controller.getSnapshot().running).toBe(false));
     const request = api.sendPlayMessage.mock.calls[0][0];
-    expect(controller.getSnapshot().outstanding).toMatchObject({ request, phase: "not-admitted", input: "Hello" });
+    expect(controller.getSnapshot().outstanding).toMatchObject({ request, phase: code === "busy" ? "not-admitted" : "capacity-refusal", input: "Hello" });
     expect(controller.getSnapshot().committedInput).toBeNull();
     expect(api.sendPlayMessage).toHaveBeenCalledTimes(1);
     controller.retry();
@@ -218,6 +218,90 @@ describe("committed play", () => {
     expect(controller.getSnapshot().error).toContain("stale_state");
     controller.retry();
     expect(api.sendPlayMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["failed read", "busy snapshot", "changed snapshot"])(
+    "keeps the correlated capacity receipt through a %s, then resolves from one committed feed",
+    async (interruption) => {
+      const { api, controller, setFeed } = fixture();
+      await controller.refresh();
+      setFeed([opening, userMessage, reply]);
+      api.sendPlayMessage.mockRejectedValueOnce(new ApiError(409, {
+        code: "capacity_exceeded", message: "Reply retention capacity exceeded",
+        context: { runRef: { runId: "run_1" } },
+      }));
+      const coherent = { ...initial, busy: false, actionCount: 0, eventCount: 0, turnCount: 1 };
+      if (interruption === "failed read") api.getPlayFeed.mockRejectedValueOnce(new Error("Read failed"));
+      else if (interruption === "busy snapshot") api.getPlaySession.mockResolvedValueOnce({ ...coherent, busy: true });
+      else api.getPlaySession.mockResolvedValueOnce({ ...coherent, turnCount: 0 }).mockResolvedValueOnce(coherent);
+      controller.submit({ kind: "message", input: "Hello" });
+      await vi.waitFor(() => expect(controller.getSnapshot().running).toBe(false));
+      expect(controller.getSnapshot().outstanding).toMatchObject({ phase: "capacity-correlated", input: "Hello", runId: "run_1" });
+      expect(controller.getSnapshot().committedInput).toBeNull();
+      controller.continueWithoutReplay();
+      controller.retry();
+      expect(controller.submit({ kind: "message", input: "Hello" })).toBe(false);
+      api.getPlaySession.mockResolvedValue(coherent);
+      await controller.refresh();
+      expect(controller.getSnapshot()).toMatchObject({
+        outstanding: null, error: null, committedInput: { text: "Hello" }, feed: [opening, userMessage, reply],
+      });
+      expect(api.sendPlayMessage).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("preserves the input and terminal capacity diagnostic when a coherent feed has no committed reply", async () => {
+    const { api, controller, setFeed } = fixture();
+    await controller.refresh();
+    setFeed([opening, userMessage]); // A user entry alone is not a reply.
+    api.sendPlayMessage.mockRejectedValueOnce(new ApiError(409, {
+      code: "capacity_exceeded", message: "Output limit", context: { runRef: { runId: "run_1" } },
+    }));
+    api.getPlayFeed.mockRejectedValueOnce(new Error("Read failed"));
+    controller.submit({ kind: "message", input: "Hello" });
+    await vi.waitFor(() => expect(controller.getSnapshot().running).toBe(false));
+    await controller.refresh();
+    expect(controller.getSnapshot()).toMatchObject({
+      outstanding: null, committedInput: null, error: expect.stringContaining("Output limit"),
+    });
+    expect(api.sendPlayMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not let a user bypass a successful receipt before its committed feed appears", async () => {
+    const { api, controller, setFeed } = fixture();
+    await controller.refresh();
+    api.sendPlayMessage.mockResolvedValueOnce({
+      reply: { text: reply.text }, runId: "run_1", stateSequence: 0, replayed: false,
+    });
+    controller.submit({ kind: "message", input: "Hello" });
+    await vi.waitFor(() => expect(controller.getSnapshot().running).toBe(false));
+    expect(controller.getSnapshot()).toMatchObject({ outstanding: { phase: "receipt" }, syncRequired: false });
+    controller.continueWithoutReplay();
+    controller.retry();
+    expect(controller.submit({ kind: "message", input: "Hello" })).toBe(false);
+    setFeed([opening, userMessage, reply]);
+    await controller.refresh();
+    expect(controller.getSnapshot()).toMatchObject({ outstanding: null, committedInput: { text: "Hello" } });
+    expect(api.sendPlayMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("can replay a recorded action capacity refusal unchanged or leave it deliberately", async () => {
+    const { api, controller } = fixture();
+    await controller.refresh();
+    api.activatePlay.mockRejectedValue(new ApiError(409, {
+      code: "capacity_exceeded", message: "Action capacity exceeded",
+    }));
+    controller.submit({ kind: "action", elementId: "go" });
+    await vi.waitFor(() => expect(controller.getSnapshot().running).toBe(false));
+    expect(controller.getSnapshot().outstanding?.phase).toBe("capacity-refusal");
+    controller.retry();
+    await vi.waitFor(() => expect(controller.getSnapshot().running).toBe(false));
+    expect(api.activatePlay.mock.calls[1][0]).toBe(api.activatePlay.mock.calls[0][0]);
+    expect(controller.getSnapshot()).toMatchObject({
+      outstanding: { phase: "capacity-refusal" }, error: expect.stringContaining("Action capacity exceeded"),
+    });
+    controller.continueWithoutReplay();
+    expect(controller.getSnapshot().outstanding).toBeNull();
   });
 
   it("distinguishes a failed Run from an oversized committed reply by Run identity", async () => {

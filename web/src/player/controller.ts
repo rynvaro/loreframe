@@ -13,11 +13,17 @@ type Intent = { kind: "action"; elementId: string } | { kind: "message"; input: 
 type Outstanding = {
   request: FrozenRequest;
   kind: Intent["kind"];
-  phase: "delivery-unknown" | "not-admitted" | "fenced" | "receipt";
+  phase: "delivery-unknown" | "not-admitted" | "capacity-refusal" | "fenced" | "receipt" | "capacity-correlated";
   input?: string;
-  // Only a successful receipt establishes ownership of a dialogue Run.
+  // A success receipt or a Run-correlated capacity response can identify
+  // this message. An arbitrary uncertainty RunRef does not establish it.
   runId?: string;
+  diagnostic?: string;
 };
+export function awaitsCommitFeed(phase: Outstanding["phase"]): boolean {
+  return phase === "receipt" || phase === "capacity-correlated";
+}
+
 interface Display {
   view: PageView;
   game: PlayState;
@@ -118,7 +124,13 @@ export class PlayerController {
         outstanding.runId !== undefined && entry.runId === outstanding.runId));
     this.update({
       display, feed, serverBusy: false, syncRequired: false,
-      ...(committed && outstanding ? { outstanding: null, error: null, ...this.committedInput(outstanding) } : {}),
+      ...(committed && outstanding ? { outstanding: null, error: null, ...this.committedInput(outstanding) }
+        : outstanding?.phase === "capacity-correlated" ? {
+          // A complete, coherent feed proves whether this capacity response
+          // hid a committed assistant reply. Until then keep its identity.
+          outstanding: null,
+          error: outstanding.diagnostic ?? "The reply could not be retained.",
+        } : {}),
     });
   }
 
@@ -156,13 +168,13 @@ export class PlayerController {
 
   retry() {
     const { outstanding, running, syncRequired, serverBusy, closed } = this.snapshot;
-    if (!outstanding || outstanding.phase === "receipt" || running || syncRequired || serverBusy || closed) return;
+    if (!outstanding || awaitsCommitFeed(outstanding.phase) || running || syncRequired || serverBusy || closed) return;
     void this.execute(outstanding, true);
   }
 
   continueWithoutReplay() {
     const { outstanding, running, syncRequired, serverBusy, closed } = this.snapshot;
-    if (outstanding && !running && !syncRequired && !serverBusy && !closed) {
+    if (outstanding && !awaitsCommitFeed(outstanding.phase) && !running && !syncRequired && !serverBusy && !closed) {
       this.update({ outstanding: null, error: null });
     }
   }
@@ -172,6 +184,7 @@ export class PlayerController {
     let diagnostic: string | null = null;
     let failedRun: string | undefined;
     let failureCode: string | undefined;
+    let capacityNeedsFeed = false;
     try {
       // Results are receipts, not the current page or conversation.
       if (operation.kind === "action") {
@@ -195,12 +208,15 @@ export class PlayerController {
         // The error may describe a foreign Run. Do not bind that Run to
         // this operation; only the retained request result can do so.
         this.update({ outstanding: { ...operation, phase: "fenced", runId: undefined } });
+      } else if (failureCode === "capacity_exceeded" && failedRun && operation.kind === "message") {
+        capacityNeedsFeed = true;
+        this.update({ outstanding: { ...operation, phase: "capacity-correlated",
+          runId: failedRun, diagnostic } });
       } else if (failureCode === "busy" || (failureCode === "capacity_exceeded" && !failedRun)) {
-        // The backend did not give us an admitted Run. This can be a
-        // transient competing operation or a bounded capacity refusal.
-        // Preserve the original payload; a new attempt is always explicit.
-        this.update({ outstanding: { ...operation, phase:
-          replaying ? operation.phase : "not-admitted",
+        // A capacity refusal without a Run may be a retained terminal
+        // action result. Only an explicit same-ID attempt is safe.
+        this.update({ outstanding: { ...operation, phase: failureCode === "capacity_exceeded"
+          ? "capacity-refusal" : replaying ? operation.phase : "not-admitted",
           runId: undefined } });
       } else {
         this.update({ outstanding: null, closed: !!failureCode && closedCodes.has(failureCode) });
@@ -208,13 +224,9 @@ export class PlayerController {
     }
     try {
       if (!this.snapshot.closed) await this.reconcile();
-      const recoveredReply = failedRun && failureCode === "capacity_exceeded" &&
-        this.snapshot.feed.some((entry) => entry.kind === "message" &&
-          entry.role === "assistant" && entry.runId === failedRun);
-      if (recoveredReply) {
-        diagnostic = null;
-        this.update(this.committedInput(operation));
-      }
+      // Reconciliation owns the result and composer update for a
+      // correlated capacity result, even when it resolves on a later read.
+      if (capacityNeedsFeed) return;
       if (this.snapshot.outstanding && !diagnostic) diagnostic = "The operation outcome is not confirmed.";
       if (diagnostic && !(this.snapshot.outstanding === null && operation.kind === "action" &&
           this.snapshot.feed.some((entry) => entry.kind === "action" && entry.event.requestId === operation.request.requestId))) {

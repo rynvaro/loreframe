@@ -127,3 +127,51 @@ test("dismisses removed sessions and recovers from a lost close response without
   await expect(player).toBeHidden();
   await expect(page.getByText(/Could not close the play session/)).toHaveCount(0);
 });
+
+test("does not resend a committed capacity-limited reply after a failed feed refresh", async ({ page, request }) => {
+  const created = await request.post("/api/works", { data: {
+    requestId: randomUUID(), title: "Capacity recovery browser fixture", opening: "Welcome.",
+    character: { name: "Mira", persona: "A patient librarian." },
+  } });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const { workId } = await created.json();
+  await page.goto("/");
+  await page.getByLabel("Work:").selectOption(workId);
+  await page.getByRole("listitem").filter({ hasText: "(head)" }).getByRole("button", { name: "Inspect" }).click();
+  await page.getByRole("button", { name: "Play this revision" }).click();
+  const player = page.getByRole("region", { name: "Interactive player" });
+  await expect(player.getByText("Welcome.", { exact: false })).toBeVisible();
+
+  // Commit through the real local app and substitute the bounded capacity
+  // receipt. The next feed read is deliberately interrupted once.
+  let posts = 0;
+  page.on("request", (operation) => {
+    if (operation.method() === "POST" && operation.url().endsWith("/messages")) posts += 1;
+  });
+  await page.route("**/api/play-sessions/*/messages", async (route) => {
+    const response = await route.fetch();
+    expect(response.ok(), await response.text()).toBeTruthy();
+    const receipt = await response.json();
+    expect(receipt.runId).toBeTruthy();
+    await route.fulfill({ status: 409, json: { error: {
+      code: "capacity_exceeded", message: "Reply retention capacity exceeded",
+      context: { runRef: { runId: receipt.runId } },
+    } } });
+  }, { times: 1 });
+  await page.route("**/api/play-sessions/*/feed", (route) => route.abort("failed"), { times: 1 });
+
+  const composer = player.getByLabel("Message to character");
+  const send = player.getByRole("button", { name: "Send to character" });
+  await composer.fill("Remember this turn.");
+  await send.click();
+  await expect(player.getByRole("alert")).toContainText("Refresh failed");
+  await expect(composer).toHaveValue("Remember this turn.");
+  await expect(send).toBeDisabled();
+  await expect(player.getByRole("button", { name: "Continue without replaying" })).toHaveCount(0);
+
+  await player.getByRole("button", { name: "Refresh play session" }).click();
+  await expect(player.getByText("Hello there.", { exact: false })).toHaveCount(1);
+  await expect(composer).toHaveValue("");
+  await expect(player.getByRole("alert")).toHaveCount(0);
+  expect(posts).toBe(1);
+});

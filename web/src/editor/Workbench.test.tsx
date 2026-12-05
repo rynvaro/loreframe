@@ -7,7 +7,7 @@
 // 422 no-valid-candidate, restore and play entry.
 
 import { StrictMode } from "react";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { Workbench } from "./Workbench";
@@ -1580,6 +1580,13 @@ describe("workbench", () => {
         await waitFor(() => expect(screen.getByText(
           kind === "creator" ? "Sure, here is a thought." : /Play session play_1/
         )).toBeInTheDocument());
+        if (kind === "play") {
+          const player = screen.getByRole("region", { name: "Interactive player" });
+          expect(await within(player).findByText("Welcome.", { exact: false })).toBeInTheDocument();
+          expect(calls).toContainEqual(expect.objectContaining({
+            url: "/api/play-sessions/play_1/feed", method: "GET",
+          }));
+        }
         const creates = calls.filter(c => c.url === url && c.method === "POST");
         expect(creates).toHaveLength(2);
         expect(creates[1]).toEqual(creates[0]);
