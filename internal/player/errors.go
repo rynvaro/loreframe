@@ -75,6 +75,18 @@ const (
 	// CodeRequestTooLarge covers a request field over its byte
 	// limit, before any decoding or execution.
 	CodeRequestTooLarge = "request_too_large"
+	// CodeContextTooLarge covers a dialogue/creator turn whose
+	// admitted context exceeds the derived-request bound (D7 §9).
+	// T09 maps it to HTTP 422.
+	CodeContextTooLarge = "context_too_large"
+	// CodeModelTimeout covers a model Run that exceeded its
+	// invocation or Run deadline (D7 §9). T09 maps it to HTTP 504.
+	CodeModelTimeout = "model_timeout"
+	// CodeContextBuildFailed covers a host-side failure building
+	// the admitted context (matcher, enricher or snapshot read).
+	// T09 maps it to HTTP 500 execution_failed with a safe
+	// diagnostic.
+	CodeContextBuildFailed = "context_build_failed"
 )
 
 // RuntimeError is one typed player runtime failure. Code selects the
@@ -85,10 +97,23 @@ const (
 // or candidate (producing or committing the outcome). Session
 // addressing failures are request phase; lifecycle failures found
 // while resolving a session keep the request phase as well.
+//
+// RunID, when set, is the Axiom Run the outcome belongs to, within
+// the turn's dialogue session. It is correlation metadata, not
+// display text: an uncertain outcome (outcome_unavailable) or an
+// over-budget committed turn (capacity_exceeded) carries the exact
+// Run T10 must reconcile, so the identity is never lost when the
+// reply itself is not retained. It is empty when no Run was
+// admitted for the outcome (for example a pre-admission
+// cancellation): an uncertain record without a RunID means no Run
+// exists to reconcile, and T10 clears the fence without a Run
+// lookup. RunID never carries untrusted content: Axiom Run IDs are
+// 32 hex characters minted by the engine.
 type RuntimeError struct {
 	Code    string `json:"code"`
 	Phase   string `json:"phase"`
 	Message string `json:"message"`
+	RunID   string `json:"runId,omitempty"`
 }
 
 // Error implements the error interface.
@@ -129,4 +154,12 @@ func ErrorCode(err error) string {
 		return re.Code
 	}
 	return ""
+}
+
+// uncertainFenceError builds the outcome_unavailable error for an
+// operation on a session fenced by an unreconciled dialogue
+// outcome. runID is the Axiom Run T10 must reconcile, or "" when
+// no Run was admitted for the outcome.
+func uncertainFenceError(sessionID, runID string) *RuntimeError {
+	return &RuntimeError{Code: CodeOutcomeUnavailable, Phase: work.PhaseRequest, Message: fmt.Sprintf("session %q has an unreconciled dialogue outcome", sessionID), RunID: runID}
 }

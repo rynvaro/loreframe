@@ -110,8 +110,9 @@ func (s *Service) Activate(ctx context.Context, sessionID string, req ActivateRe
 	// An uncertain session is fenced against new operations, but
 	// the record lookup above still replays recorded outcomes.
 	if sess.uncertain {
+		runID := sess.uncertainRunID
 		sess.mu.Unlock()
-		return nil, errRequest(CodeOutcomeUnavailable, "session %q has an unreconciled dialogue outcome", sessionID)
+		return nil, uncertainFenceError(sessionID, runID)
 	}
 	if len(sess.records) >= s.cfg.MaxRequestRecords {
 		sess.mu.Unlock()
@@ -187,12 +188,22 @@ func (s *Service) finalizeFailure(sess *Session, requestID string, re *RuntimeEr
 	defer sess.mu.Unlock()
 	if rec, ok := sess.records[requestID]; ok {
 		rec.done = true
-		rec.err = &RuntimeError{Code: re.Code, Phase: re.Phase, Message: re.Message}
+		rec.err = &RuntimeError{Code: re.Code, Phase: re.Phase, Message: re.Message, RunID: re.RunID}
 		rec.uncertain = uncertain
+		if rec.kind == requestKindDialogue {
+			// The retained error carries the Run identity with
+			// it, so an uncertain or over-budget dialogue outcome
+			// keeps the exact Run T10 must reconcile. The
+			// admission correlation (sequence, character, page)
+			// is set on the record by the dialogue caller before
+			// this call.
+			rec.dialogueRunID = re.RunID
+		}
 		rec.err.Message = fitRetainedMessage(rec, sess.recordBytes, s.cfg.MaxSessionRecordBytes)
 		sess.recordBytes += rec.recordBytes()
 		if uncertain {
 			sess.uncertain = true
+			sess.uncertainRunID = rec.dialogueRunID
 		}
 		sess.touch(s.cfg.Clock())
 		bounded := *rec.err

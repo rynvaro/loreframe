@@ -82,21 +82,32 @@ func (a *DialogueAdapter) reconcileTimeout() time.Duration {
 // input.
 //
 // Error classification is the player's contract: a confirmed
-// terminal failure is a *player.RuntimeError with CodeModelFailed
-// (or CodeExecutionFailed when the host cannot resolve the pinned
-// revision); an uncertain outcome is CodeOutcomeUnavailable. A
-// failed Run never undoes previously committed gameplay actions:
-// the adapter never touches play state, and the player records the
-// failure without changing it.
+// terminal failure is a *player.RuntimeError with a typed terminal
+// code — model_failed for a provider failure, model_timeout for a
+// deadline-exceeded Run, context_too_large for an oversize
+// admitted context, context_build_failed for a host-side build
+// failure — or execution_failed when the host cannot resolve the
+// pinned revision. An uncertain outcome is CodeOutcomeUnavailable
+// carrying the exact Run identity in the error's RunID, so T10 can
+// reconcile it; an uncertain outcome with no RunID means no Run
+// was admitted. A failed Run never undoes previously committed
+// gameplay actions: the adapter never touches play state, and the
+// player records the failure without changing it.
 func (a *DialogueAdapter) SendTurn(ctx context.Context, snap *player.TurnSnapshot) (*player.DialogueReply, error) {
 	if snap == nil {
 		return nil, &player.RuntimeError{Code: player.CodeExecutionFailed, Phase: work.PhaseOperation, Message: "dialogue turn failed"}
 	}
 	// Resolve the exact pinned revision for authored context. A
 	// failure here admits no Run, so nothing can commit: it is a
-	// confirmed host failure, not a model failure.
+	// confirmed host failure, not a model failure. A nil revision
+	// or an identity that does not match the snapshot is a reader
+	// contract violation and is rejected the same way, before any
+	// Run is admitted.
 	rev, err := a.reader.ReadRevision(ctx, snap.WorkID, snap.RevisionID)
 	if err != nil {
+		return nil, &player.RuntimeError{Code: player.CodeExecutionFailed, Phase: work.PhaseOperation, Message: "dialogue context cannot be resolved"}
+	}
+	if rev == nil || rev.WorkID != snap.WorkID || rev.RevisionID != snap.RevisionID {
 		return nil, &player.RuntimeError{Code: player.CodeExecutionFailed, Phase: work.PhaseOperation, Message: "dialogue context cannot be resolved"}
 	}
 	def := rev.Definition
@@ -104,10 +115,17 @@ func (a *DialogueAdapter) SendTurn(ctx context.Context, snap *player.TurnSnapsho
 		return nil, &player.RuntimeError{Code: player.CodeExecutionFailed, Phase: work.PhaseOperation, Message: "dialogue context cannot be resolved"}
 	}
 	// Match before admission: a matcher error fails the turn
-	// without admitting a Run that can never succeed.
-	matched, _, err := MatchWorldbook(def, snap.Input, snap.Values)
+	// without admitting a Run that can never succeed. It is a
+	// host-side context build failure, not a model failure.
+	matched, reasons, err := MatchWorldbook(def, snap.Input, snap.Values)
 	if err != nil {
-		return nil, modelFailedError(nil)
+		return nil, &player.RuntimeError{Code: player.CodeContextBuildFailed, Phase: work.PhaseOperation, Message: "dialogue context cannot be built"}
+	}
+	// A caller that already cancelled must not admit a fresh Run
+	// on the managed background context: the turn never ran, so
+	// the outcome is uncertain with no Run to reconcile.
+	if err := ctx.Err(); err != nil {
+		return nil, outcomeUnavailableError(domain.RunRef{})
 	}
 	enrich := func(enrichCtx context.Context, req model.Request) (model.Request, error) {
 		return enrichDialogueRequest(req, snap, def, matched)
@@ -122,11 +140,34 @@ func (a *DialogueAdapter) SendTurn(ctx context.Context, snap *player.TurnSnapsho
 		if IsSessionBusy(err) {
 			// A Run is still active on this dialogue identity:
 			// its outcome is unknown, so fence rather than
-			// record a false confirmed failure.
-			return nil, outcomeUnavailableError()
+			// record a false confirmed failure. Retain the
+			// active Run's identity so T10 can reconcile it:
+			// the session snapshot names the active Run.
+			ref := domain.RunRef{SessionID: snap.DialogueSessionID}
+			reconcileCtx, cancel := context.WithTimeout(context.Background(), a.reconcileTimeout())
+			if sessionSnap, loadErr := a.rt.LoadSession(reconcileCtx, snap.DialogueSessionID); loadErr == nil {
+				ref.RunID = sessionSnap.ActiveRunID
+			}
+			cancel()
+			return nil, outcomeUnavailableError(ref)
 		}
-		return nil, modelFailedError(nil)
+		return nil, modelFailedError(nil, domain.RunRef{})
 	}
+	// Record the bounded turn correlation for trace correlation
+	// (matched IDs and reasons, revision, admission sequence)
+	// under the admitted Run, before waiting: the correlation is
+	// known now, and the record survives whatever the Run does.
+	// It is host-side metadata, recorded whether or not debug
+	// tracing is enabled; T10 owns HTTP exposure.
+	a.rt.Traces().RecordTurn(snap.DialogueSessionID, DialogueTurnTrace{
+		SessionID:   snap.DialogueSessionID,
+		RunID:       handle.Ref().RunID,
+		RevisionID:  snap.RevisionID,
+		Sequence:    snap.StateSequence,
+		MatchedIDs:  matchedEntryIDs(matched),
+		Reasons:     reasons,
+		ReasonTotal: len(reasons),
+	})
 	// Wait with the caller's context: it governs only the wait.
 	// A nil error returns the terminal result; any error means
 	// the wait was interrupted, not that the Run ended.
@@ -140,11 +181,23 @@ func (a *DialogueAdapter) SendTurn(ctx context.Context, snap *player.TurnSnapsho
 		_, _ = handle.Wait(drainCtx)
 		cancel()
 	}
-	// Reconcile on a fresh context, not the caller's: the caller
-	// may have cancelled the wait, and reconciliation is a local
-	// store read that must still complete so the turn outcome is
+	// Reconcile on a fresh context bounded by the same timeout,
+	// not the caller's and not unbounded: the caller may have
+	// cancelled the wait, and reconciliation is a local store
+	// read that must still complete so the turn outcome is
 	// decided from stored state.
-	return a.reconcileTurn(context.Background(), handle.Ref(), wrapper)
+	reconcileCtx, cancel := context.WithTimeout(context.Background(), a.reconcileTimeout())
+	defer cancel()
+	return a.reconcileTurn(reconcileCtx, handle.Ref(), wrapper)
+}
+
+// matchedEntryIDs returns the matched entry IDs in stable order.
+func matchedEntryIDs(matched []MatchedEntry) []string {
+	ids := make([]string, 0, len(matched))
+	for _, m := range matched {
+		ids = append(ids, m.ID)
+	}
+	return ids
 }
 
 // reconcileTurn verifies the stored terminal record of a Run and
@@ -154,7 +207,7 @@ func (a *DialogueAdapter) SendTurn(ctx context.Context, snap *player.TurnSnapsho
 func (a *DialogueAdapter) reconcileTurn(ctx context.Context, ref domain.RunRef, wrapper *ContextModel) (*player.DialogueReply, error) {
 	runSnap, sessionSnap, err := a.rt.Reconcile(ctx, ref)
 	if err != nil {
-		return nil, outcomeUnavailableError()
+		return nil, outcomeUnavailableError(ref)
 	}
 	return classifyStoredTurn(ref, runSnap, sessionSnap, lastDiagnostic(wrapper))
 }
@@ -163,24 +216,43 @@ func (a *DialogueAdapter) reconcileTurn(ctx context.Context, ref domain.RunRef, 
 // and Session snapshots. It is a pure function of stored state,
 // so the uncertain cases are unit-testable without a live Run.
 //
-// A reply requires a terminal Completed Run whose final message is
-// identified, present in the Run transcript and published in the
-// Session history, with the session reservation released. Any
+// The outcome requires exact identity: a snapshot for another Run
+// or session cannot decide this turn. A reply requires a terminal
+// Completed Run whose final message is identified, present in the
+// Run transcript as this Run's assistant message, and published in
+// the Session history, with the session reservation released. Any
 // disagreement — a nonterminal Run, a reservation still held, a
 // missing final message or unpublished history — is uncertain:
 // the turn must never be re-executed and the session stays fenced.
-// A terminal Failed or Cancelled Run is a confirmed model failure.
+// A Completed Run without its final assistant message is
+// inconsistent stored evidence, not a model failure: the engine
+// guarantees a final message for a completed character Run.
+//
+// A terminal Failed or Cancelled Run is a confirmed model failure,
+// but only when the stored evidence agrees: Isolate publishes
+// nothing of the current Run on failure, so any current-Run
+// message in the published history is inconsistent evidence and
+// the outcome is uncertain. Cancellation and deadline take
+// precedence over any build diagnostic: a Cancelled Run, or a
+// Failed Run whose terminal failure is cancelled, never carries a
+// diagnostic from the invocation, which would be stale. A
+// deadline-exceeded terminal failure is the typed model_timeout;
+// a build diagnostic selects context_too_large or
+// context_build_failed; anything else is the generic model_failed.
 func classifyStoredTurn(ref domain.RunRef, runSnap domain.RunSnapshot, sessionSnap domain.SessionSnapshot, diag *BuildDiagnostic) (*player.DialogueReply, error) {
+	if runSnap.Ref != ref || sessionSnap.ID != ref.SessionID {
+		return nil, outcomeUnavailableError(ref)
+	}
 	if !runSnap.Status.IsTerminal() {
-		return nil, outcomeUnavailableError()
+		return nil, outcomeUnavailableError(ref)
 	}
 	if sessionSnap.ActiveRunID == ref.RunID {
-		return nil, outcomeUnavailableError()
+		return nil, outcomeUnavailableError(ref)
 	}
 	switch runSnap.Status {
 	case domain.RunStatusCompleted:
 		if runSnap.FinalMessageID == "" {
-			return nil, modelFailedError(diag)
+			return nil, outcomeUnavailableError(ref)
 		}
 		var final *domain.Message
 		for i := range runSnap.Transcript {
@@ -189,18 +261,41 @@ func classifyStoredTurn(ref domain.RunRef, runSnap domain.RunSnapshot, sessionSn
 				break
 			}
 		}
-		if final == nil || final.Role != domain.MessageRoleAssistant {
-			return nil, modelFailedError(diag)
+		if final == nil || final.Role != domain.MessageRoleAssistant || final.RunID != ref.RunID {
+			return nil, outcomeUnavailableError(ref)
 		}
 		if !historyHas(sessionSnap.History, final.ID, ref.RunID) {
-			return nil, outcomeUnavailableError()
+			return nil, outcomeUnavailableError(ref)
 		}
 		return &player.DialogueReply{Text: final.Text, RunID: ref.RunID}, nil
 	case domain.RunStatusFailed, domain.RunStatusCancelled:
-		return nil, modelFailedError(diag)
+		if historyHasRun(sessionSnap.History, ref.RunID) {
+			return nil, outcomeUnavailableError(ref)
+		}
+		if runSnap.Status == domain.RunStatusCancelled {
+			return nil, modelFailedError(nil, ref)
+		}
+		if runSnap.Failure != nil && runSnap.Failure.Code == domain.ErrorCancelled {
+			return nil, modelFailedError(nil, ref)
+		}
+		if runSnap.Failure != nil && runSnap.Failure.Code == domain.ErrorLimitExceeded {
+			return nil, &player.RuntimeError{Code: player.CodeModelTimeout, Phase: work.PhaseOperation, Message: "dialogue turn timed out", RunID: ref.RunID}
+		}
+		return nil, modelFailedError(diag, ref)
 	default:
-		return nil, outcomeUnavailableError()
+		return nil, outcomeUnavailableError(ref)
 	}
+}
+
+// historyHasRun reports whether the published session history
+// holds any message from the given Run.
+func historyHasRun(history []domain.Message, runID string) bool {
+	for i := range history {
+		if history[i].RunID == runID {
+			return true
+		}
+	}
+	return false
 }
 
 // historyHas reports whether the published session history holds a
@@ -226,23 +321,36 @@ func lastDiagnostic(wrapper *ContextModel) *BuildDiagnostic {
 	return wrapper.LastDiagnostic()
 }
 
-// modelFailedError builds the confirmed turn failure. When a build
-// diagnostic is available its allowlisted code travels in the
-// message, so a context_too_large failure is distinguishable from
-// a provider failure without leaking internal detail.
-func modelFailedError(diag *BuildDiagnostic) *player.RuntimeError {
-	msg := "dialogue turn failed"
+// modelFailedError builds the confirmed turn failure for a Run
+// that reached a terminal Failed outcome. The build diagnostic
+// selects the typed code when it names one: context_too_large for
+// an oversize context, context_build_failed for a host-side build
+// failure; any other diagnostic (or none) is the generic provider
+// failure. The diagnostic is only applied when the terminal
+// failure agrees it is a build failure: callers must not pass a
+// diagnostic for Cancelled Runs or cancelled terminal failures,
+// where it would be stale. The Run identity travels with the
+// error so the player retains the correlation.
+func modelFailedError(diag *BuildDiagnostic, ref domain.RunRef) *player.RuntimeError {
 	if diag != nil {
-		msg = fmt.Sprintf("dialogue turn failed: %s", diag.Code)
+		switch diag.Code {
+		case "context_too_large":
+			return &player.RuntimeError{Code: player.CodeContextTooLarge, Phase: work.PhaseOperation, Message: "dialogue context is too large", RunID: ref.RunID}
+		case "context_build_failed":
+			return &player.RuntimeError{Code: player.CodeContextBuildFailed, Phase: work.PhaseOperation, Message: "dialogue context cannot be built", RunID: ref.RunID}
+		}
 	}
-	return &player.RuntimeError{Code: player.CodeModelFailed, Phase: work.PhaseOperation, Message: msg}
+	return &player.RuntimeError{Code: player.CodeModelFailed, Phase: work.PhaseOperation, Message: "dialogue turn failed", RunID: ref.RunID}
 }
 
-// outcomeUnavailableError builds the uncertain turn outcome: the
-// Run may still commit, so the turn is never re-executed and the
-// session stays fenced until T10 reconciliation.
-func outcomeUnavailableError() *player.RuntimeError {
-	return &player.RuntimeError{Code: player.CodeOutcomeUnavailable, Phase: work.PhaseOperation, Message: "dialogue outcome is uncertain; the turn must be reconciled before new operations"}
+// outcomeUnavailableError builds the uncertain turn outcome for
+// the given Run: the Run may still commit, so the turn is never
+// re-executed and the session stays fenced until T10
+// reconciliation. ref is the Run T10 must reconcile; the zero ref
+// means no Run was admitted for the turn, and T10 clears the
+// fence without a Run lookup.
+func outcomeUnavailableError(ref domain.RunRef) *player.RuntimeError {
+	return &player.RuntimeError{Code: player.CodeOutcomeUnavailable, Phase: work.PhaseOperation, Message: "dialogue outcome is uncertain; the turn must be reconciled before new operations", RunID: ref.RunID}
 }
 
 // CloseSession deletes the idle Axiom conversation for one

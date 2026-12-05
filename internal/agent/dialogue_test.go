@@ -83,6 +83,11 @@ func (f *dialogueFixture) handle(w http.ResponseWriter, req *http.Request) {
 		_, _ = w.Write([]byte("data: {not json\n\n" + sseDoneFrame))
 		return
 	}
+	if strings.Contains(last, "big please") {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(sseTextAnswer(strings.Repeat("x", 300*1024))))
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(sseTextAnswer("Hello, traveller.")))
 }
@@ -138,11 +143,18 @@ func (f *dialogueFixture) waitForRequests(t *testing.T, n int) {
 // --- Dialogue test setup ---
 
 // testRevisionReader is a map-backed player.RevisionReader for the
-// adapter tests. Revisions are immutable once put.
+// adapter tests. Revisions are immutable once put. The hook fields
+// drive the reader-boundary regressions: onRead runs inside
+// ReadRevision (a test may cancel the caller's context there),
+// mismatchRev is returned instead of the requested revision, and
+// nilRevision returns (nil, nil).
 type testRevisionReader struct {
-	mu        sync.Mutex
-	revisions map[string]*player.Revision
-	err       error
+	mu          sync.Mutex
+	revisions   map[string]*player.Revision
+	err         error
+	onRead      func()
+	mismatchRev *player.Revision
+	nilRevision bool
 }
 
 func newTestRevisionReader() *testRevisionReader {
@@ -158,8 +170,17 @@ func (r *testRevisionReader) put(rev *player.Revision) {
 func (r *testRevisionReader) ReadRevision(ctx context.Context, workID, revisionID string) (*player.Revision, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.onRead != nil {
+		r.onRead()
+	}
 	if r.err != nil {
 		return nil, r.err
+	}
+	if r.nilRevision {
+		return nil, nil
+	}
+	if r.mismatchRev != nil {
+		return r.mismatchRev, nil
 	}
 	rev, ok := r.revisions[workID+"\x00"+revisionID]
 	if !ok {
@@ -252,7 +273,12 @@ func (s *dialogueSetup) send(t *testing.T, sessionID, requestID string, seq int6
 
 func (s *dialogueSetup) sendErr(t *testing.T, sessionID, requestID string, seq int64, input string) error {
 	t.Helper()
-	_, err := s.svc.SendMessage(context.Background(), sessionID, player.SendMessageRequest{RequestID: requestID, ExpectedStateSequence: seq, Input: input})
+	return s.sendErrCtx(t, context.Background(), sessionID, requestID, seq, input)
+}
+
+func (s *dialogueSetup) sendErrCtx(t *testing.T, ctx context.Context, sessionID, requestID string, seq int64, input string) error {
+	t.Helper()
+	_, err := s.svc.SendMessage(ctx, sessionID, player.SendMessageRequest{RequestID: requestID, ExpectedStateSequence: seq, Input: input})
 	return err
 }
 
@@ -683,10 +709,10 @@ func TestDialogueAdapterMatcherErrorBeforeAdmission(t *testing.T) {
 	}
 	_, err = adapter.SendTurn(context.Background(), snap)
 	if err == nil {
-		t.Fatal("SendTurn(matcher error) = nil, want model_failed")
+		t.Fatal("SendTurn(matcher error) = nil, want context_build_failed")
 	}
-	if player.ErrorCode(err) != player.CodeModelFailed {
-		t.Fatalf("SendTurn(matcher error) code = %q, want %q", player.ErrorCode(err), player.CodeModelFailed)
+	if player.ErrorCode(err) != player.CodeContextBuildFailed {
+		t.Fatalf("SendTurn(matcher error) code = %q, want %q", player.ErrorCode(err), player.CodeContextBuildFailed)
 	}
 	if fx.count() != 0 {
 		t.Fatalf("provider requests = %d, want 0 (matcher error before admission)", fx.count())
@@ -739,11 +765,8 @@ func TestDialogueAdapterContextTooLarge(t *testing.T) {
 			succeeded++
 			continue
 		}
-		if player.ErrorCode(err) != player.CodeModelFailed {
-			t.Fatalf("big turn (warm=%d): code = %q, want %q", warm, player.ErrorCode(err), player.CodeModelFailed)
-		}
-		if !strings.Contains(err.Error(), "context_too_large") {
-			t.Fatalf("big turn (warm=%d): %v, want the context_too_large diagnostic", warm, err)
+		if player.ErrorCode(err) != player.CodeContextTooLarge {
+			t.Fatalf("big turn (warm=%d): code = %q, want %q", warm, player.ErrorCode(err), player.CodeContextTooLarge)
 		}
 		if s.fx.count() != succeeded {
 			t.Fatalf("provider requests = %d, want %d (the oversize turn made no call)", s.fx.count(), succeeded)
@@ -890,6 +913,25 @@ func testSessionSnapshot(activeRunID string, history []domain.Message) domain.Se
 	}
 }
 
+// priorHistory is history from an earlier Run only: what a Failed
+// or Cancelled Run leaves behind under Isolate, which publishes
+// nothing of the current Run. A Failed/Cancelled case that reuses
+// the completed history would be inconsistent stored evidence.
+var priorHistory = []domain.Message{
+	{ID: "msg-old-user", RunID: "run-0", Role: domain.MessageRoleUser, Text: "earlier"},
+	{ID: "msg-old-final", RunID: "run-0", Role: domain.MessageRoleAssistant, Text: "Earlier reply."},
+}
+
+// failedRunWithFailure builds a Failed snapshot carrying the given
+// terminal failure code.
+func failedRunWithFailure(code domain.ErrorCode) domain.RunSnapshot {
+	return domain.RunSnapshot{
+		Ref:     domain.RunRef{SessionID: "dlg-1", RunID: "run-1"},
+		Status:  domain.RunStatusFailed,
+		Failure: &domain.RunError{Code: code, Message: string(code)},
+	}
+}
+
 func TestClassifyStoredTurn(t *testing.T) {
 	ref := domain.RunRef{SessionID: "dlg-1", RunID: "run-1"}
 	history := []domain.Message{
@@ -903,6 +945,7 @@ func TestClassifyStoredTurn(t *testing.T) {
 		diag       *BuildDiagnostic
 		wantReply  string
 		wantCode   string
+		wantMsg    string // exact RuntimeError message; empty means no exact check
 		wantErrMsg string
 	}{
 		{
@@ -924,13 +967,13 @@ func TestClassifyStoredTurn(t *testing.T) {
 			wantCode: player.CodeOutcomeUnavailable,
 		},
 		{
-			name:     "completed without a final message is a confirmed failure",
+			name:     "completed without a final message is uncertain",
 			run:      testRunSnapshot(domain.RunStatusCompleted, ""),
 			session:  testSessionSnapshot("", history),
-			wantCode: player.CodeModelFailed,
+			wantCode: player.CodeOutcomeUnavailable,
 		},
 		{
-			name: "completed with final missing from transcript is a confirmed failure",
+			name: "completed with final missing from transcript is uncertain",
 			run: domain.RunSnapshot{
 				Ref:    domain.RunRef{SessionID: "dlg-1", RunID: "run-1"},
 				Status: domain.RunStatusCompleted,
@@ -940,7 +983,90 @@ func TestClassifyStoredTurn(t *testing.T) {
 				FinalMessageID: "msg-gone",
 			},
 			session:  testSessionSnapshot("", history),
+			wantCode: player.CodeOutcomeUnavailable,
+		},
+		{
+			name: "completed with final of another run is uncertain",
+			run: domain.RunSnapshot{
+				Ref:    domain.RunRef{SessionID: "dlg-1", RunID: "run-1"},
+				Status: domain.RunStatusCompleted,
+				Transcript: []domain.Message{
+					{ID: "msg-user", RunID: "run-1", Role: domain.MessageRoleUser, Text: "hello"},
+					{ID: "msg-final", RunID: "run-2", Role: domain.MessageRoleAssistant, Text: "Hello, traveller."},
+				},
+				FinalMessageID: "msg-final",
+			},
+			session:  testSessionSnapshot("", history),
+			wantCode: player.CodeOutcomeUnavailable,
+		},
+		{
+			name: "run ref mismatch is uncertain",
+			run: domain.RunSnapshot{
+				Ref:            domain.RunRef{SessionID: "dlg-1", RunID: "run-2"},
+				Status:         domain.RunStatusCompleted,
+				Transcript:     testRunSnapshot(domain.RunStatusCompleted, "msg-final").Transcript,
+				FinalMessageID: "msg-final",
+			},
+			session:  testSessionSnapshot("", history),
+			wantCode: player.CodeOutcomeUnavailable,
+		},
+		{
+			name:     "session id mismatch is uncertain",
+			run:      testRunSnapshot(domain.RunStatusCompleted, "msg-final"),
+			session:  domain.SessionSnapshot{ID: "dlg-2", History: history},
+			wantCode: player.CodeOutcomeUnavailable,
+		},
+		{
+			name: "failed run with limit_exceeded failure is model_timeout",
+			run: domain.RunSnapshot{
+				Ref:     domain.RunRef{SessionID: "dlg-1", RunID: "run-1"},
+				Status:  domain.RunStatusFailed,
+				Failure: &domain.RunError{Code: domain.ErrorLimitExceeded, Message: "deadline exceeded"},
+			},
+			session:  testSessionSnapshot("", priorHistory),
+			wantCode: player.CodeModelTimeout,
+		},
+		{
+			name:     "failed run carries context_too_large as a typed code",
+			run:      testRunSnapshot(domain.RunStatusFailed, ""),
+			session:  testSessionSnapshot("", priorHistory),
+			diag:     &BuildDiagnostic{Code: "context_too_large", Message: "derived request exceeds 262144 bytes"},
+			wantCode: player.CodeContextTooLarge,
+		},
+		{
+			name:     "failed run carries context_build_failed as a typed code",
+			run:      testRunSnapshot(domain.RunStatusFailed, ""),
+			session:  testSessionSnapshot("", priorHistory),
+			diag:     &BuildDiagnostic{Code: "context_build_failed", Message: "context build failed"},
+			wantCode: player.CodeContextBuildFailed,
+		},
+		{
+			name:     "failed run with cancelled failure ignores a stale diagnostic",
+			run:      failedRunWithFailure(domain.ErrorCancelled),
+			session:  testSessionSnapshot("", priorHistory),
+			diag:     &BuildDiagnostic{Code: "context_too_large", Message: "derived request exceeds 262144 bytes"},
 			wantCode: player.CodeModelFailed,
+			wantMsg:  "dialogue turn failed",
+		},
+		{
+			name:     "cancelled run ignores a stale diagnostic",
+			run:      testRunSnapshot(domain.RunStatusCancelled, ""),
+			session:  testSessionSnapshot("", priorHistory),
+			diag:     &BuildDiagnostic{Code: "context_too_large", Message: "derived request exceeds 262144 bytes"},
+			wantCode: player.CodeModelFailed,
+			wantMsg:  "dialogue turn failed",
+		},
+		{
+			name:     "failed run that published current-run history is uncertain",
+			run:      testRunSnapshot(domain.RunStatusFailed, ""),
+			session:  testSessionSnapshot("", history),
+			wantCode: player.CodeOutcomeUnavailable,
+		},
+		{
+			name:     "cancelled run that published current-run history is uncertain",
+			run:      testRunSnapshot(domain.RunStatusCancelled, ""),
+			session:  testSessionSnapshot("", history),
+			wantCode: player.CodeOutcomeUnavailable,
 		},
 		{
 			name:     "completed with final unpublished in history is uncertain",
@@ -951,21 +1077,13 @@ func TestClassifyStoredTurn(t *testing.T) {
 		{
 			name:     "failed run is a confirmed failure",
 			run:      testRunSnapshot(domain.RunStatusFailed, ""),
-			session:  testSessionSnapshot("", history),
+			session:  testSessionSnapshot("", priorHistory),
 			wantCode: player.CodeModelFailed,
-		},
-		{
-			name:       "failed run carries the diagnostic code",
-			run:        testRunSnapshot(domain.RunStatusFailed, ""),
-			session:    testSessionSnapshot("", history),
-			diag:       &BuildDiagnostic{Code: "context_too_large", Message: "derived request exceeds 262144 bytes"},
-			wantCode:   player.CodeModelFailed,
-			wantErrMsg: "context_too_large",
 		},
 		{
 			name:     "cancelled run is a confirmed failure",
 			run:      testRunSnapshot(domain.RunStatusCancelled, ""),
-			session:  testSessionSnapshot("", history),
+			session:  testSessionSnapshot("", priorHistory),
 			wantCode: player.CodeModelFailed,
 		},
 	}
@@ -989,6 +1107,15 @@ func TestClassifyStoredTurn(t *testing.T) {
 			}
 			if player.ErrorCode(err) != tc.wantCode {
 				t.Fatalf("classifyStoredTurn() code = %q, want %q", player.ErrorCode(err), tc.wantCode)
+			}
+			if tc.wantMsg != "" {
+				re, ok := err.(*player.RuntimeError)
+				if !ok {
+					t.Fatalf("classifyStoredTurn() = %T, want *player.RuntimeError", err)
+				}
+				if re.Message != tc.wantMsg {
+					t.Fatalf("classifyStoredTurn() message = %q, want exactly %q (no stale diagnostic)", re.Message, tc.wantMsg)
+				}
 			}
 			if tc.wantErrMsg != "" && !strings.Contains(err.Error(), tc.wantErrMsg) {
 				t.Fatalf("classifyStoredTurn() = %v, want it to mention %q", err, tc.wantErrMsg)
@@ -1122,4 +1249,367 @@ func TestEnrichDialogueRequestUnknownCharacter(t *testing.T) {
 	if diag, ok := err.(*BuildDiagnostic); !ok || diag.Code != "context_build_failed" {
 		t.Fatalf("enrichDialogueRequest(unknown character) = %v, want a context_build_failed diagnostic", err)
 	}
+}
+
+// --- Review-fix regressions (PR #36) ---
+
+// A revision reader that returns (nil, nil) must fail the turn as a
+// confirmed host failure, never dereference the nil revision.
+func TestDialogueAdapterNilRevisionRejected(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	s.reader.mu.Lock()
+	s.reader.nilRevision = true
+	s.reader.mu.Unlock()
+	adapter, err := NewDialogueAdapter(s.rt, s.reader)
+	if err != nil {
+		t.Fatalf("NewDialogueAdapter: %v", err)
+	}
+	snap := &player.TurnSnapshot{
+		PlaySessionID: started.SessionID, DialogueSessionID: started.DialogueSessionID,
+		WorkID: "work_1", RevisionID: "rev_1", CharacterID: "keeper",
+		CurrentPageID: "chat", StateSequence: 0, Input: "hello",
+	}
+	_, err = adapter.SendTurn(context.Background(), snap)
+	if err == nil {
+		t.Fatal("SendTurn(nil revision) = nil, want execution_failed")
+	}
+	if player.ErrorCode(err) != player.CodeExecutionFailed {
+		t.Fatalf("SendTurn(nil revision) code = %q, want %q", player.ErrorCode(err), player.CodeExecutionFailed)
+	}
+	if s.fx.count() != 0 {
+		t.Fatalf("provider requests = %d, want 0 (no Run admitted)", s.fx.count())
+	}
+}
+
+// A revision whose identity does not match the snapshot must be
+// rejected before any Run, even when the reader returns it without
+// an error.
+func TestDialogueAdapterMismatchedRevisionRejected(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	other := &player.Revision{WorkID: "work_1", RevisionID: "rev_2", Definition: s.def}
+	s.reader.mu.Lock()
+	s.reader.mismatchRev = other
+	s.reader.mu.Unlock()
+	adapter, err := NewDialogueAdapter(s.rt, s.reader)
+	if err != nil {
+		t.Fatalf("NewDialogueAdapter: %v", err)
+	}
+	snap := &player.TurnSnapshot{
+		PlaySessionID: started.SessionID, DialogueSessionID: started.DialogueSessionID,
+		WorkID: "work_1", RevisionID: "rev_1", CharacterID: "keeper",
+		CurrentPageID: "chat", StateSequence: 0, Input: "hello",
+	}
+	_, err = adapter.SendTurn(context.Background(), snap)
+	if err == nil {
+		t.Fatal("SendTurn(mismatched revision) = nil, want execution_failed")
+	}
+	if player.ErrorCode(err) != player.CodeExecutionFailed {
+		t.Fatalf("SendTurn(mismatched revision) code = %q, want %q", player.ErrorCode(err), player.CodeExecutionFailed)
+	}
+	if s.fx.count() != 0 {
+		t.Fatalf("provider requests = %d, want 0 (no Run admitted)", s.fx.count())
+	}
+}
+
+// A context cancelled during the revision read must not admit a
+// fresh Run on the managed background context: the turn is
+// uncertain, and no provider call is made.
+func TestDialogueAdapterCancelledAfterReadAdmitsNoRun(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	s.reader.mu.Lock()
+	s.reader.onRead = cancel
+	s.reader.mu.Unlock()
+	err := s.sendErrCtx(t, ctx, started.SessionID, "msg-cancel", 0, "hello")
+	if err == nil {
+		t.Fatal("SendMessage(cancelled after read) = nil, want outcome_unavailable")
+	}
+	if player.ErrorCode(err) != player.CodeOutcomeUnavailable {
+		t.Fatalf("SendMessage(cancelled after read) code = %q, want %q", player.ErrorCode(err), player.CodeOutcomeUnavailable)
+	}
+	if s.fx.count() != 0 {
+		t.Fatalf("provider requests = %d, want 0 (no Run admitted)", s.fx.count())
+	}
+}
+
+// An over-budget committed reply is retained by bounded reference:
+// the Run committed dialogue in Axiom history, so the capacity
+// outcome must carry the Run identity for T10 instead of losing
+// it, and the turn is never re-executed. Afterwards the session
+// history is too large for the derived-request bound, so the next
+// turn fails explicitly with context_too_large and makes no
+// provider call: that is the stop policy for an over-budget
+// committed reply.
+func TestDialogueAdapterOversizedFinalTurn(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	sessionID := started.SessionID
+
+	err := s.sendErr(t, sessionID, "msg-big", 0, "big please")
+	if err == nil {
+		t.Fatal("SendMessage(big reply) = nil, want capacity_exceeded")
+	}
+	if player.ErrorCode(err) != player.CodeCapacityExceeded {
+		t.Fatalf("SendMessage(big reply) code = %q, want %q", player.ErrorCode(err), player.CodeCapacityExceeded)
+	}
+	first := err.(*player.RuntimeError)
+	if first.RunID == "" {
+		t.Fatal("over-budget outcome has no RunID, want the committed Run identity")
+	}
+	if s.fx.count() != 1 {
+		t.Fatalf("provider requests = %d, want 1 (the turn ran exactly once)", s.fx.count())
+	}
+
+	// The reply really committed in Axiom history under that Run.
+	snap, err := s.rt.LoadSession(context.Background(), started.DialogueSessionID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	found := false
+	for _, m := range snap.History {
+		if m.RunID == first.RunID && m.Role == domain.MessageRoleAssistant && len(m.Text) > 256*1024 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("history has no over-budget assistant message for Run %q", first.RunID)
+	}
+
+	// Same-ID retry replays the same bounded reference outcome.
+	err = s.sendErr(t, sessionID, "msg-big", 0, "big please")
+	if err == nil {
+		t.Fatal("retry = nil, want the recorded capacity_exceeded")
+	}
+	if player.ErrorCode(err) != player.CodeCapacityExceeded {
+		t.Fatalf("retry code = %q, want %q", player.ErrorCode(err), player.CodeCapacityExceeded)
+	}
+	if err.(*player.RuntimeError).RunID != first.RunID {
+		t.Fatalf("retry RunID = %q, want %q", err.(*player.RuntimeError).RunID, first.RunID)
+	}
+	if s.fx.count() != 1 {
+		t.Fatalf("provider requests = %d, want 1 (no re-run)", s.fx.count())
+	}
+
+	// A new turn cannot be derived: the committed history exceeds
+	// the derived-request bound. The failure is explicit and makes
+	// no provider call.
+	err = s.sendErr(t, sessionID, "msg-after", 0, "hello")
+	if err == nil {
+		t.Fatal("SendMessage after over-budget turn = nil, want context_too_large")
+	}
+	if player.ErrorCode(err) != player.CodeContextTooLarge {
+		t.Fatalf("SendMessage after over-budget turn code = %q, want %q", player.ErrorCode(err), player.CodeContextTooLarge)
+	}
+	if s.fx.count() != 1 {
+		t.Fatalf("provider requests = %d, want 1 (the stopped turn made no call)", s.fx.count())
+	}
+}
+
+// A cancelled wait that reconciles to a terminal Cancelled Run
+// keeps its exact Run identity on the confirmed failure: the
+// returned error, the same-ID retry and a later terminal
+// reconciliation all carry the Run, and no second Run is ever
+// admitted for the turn.
+func TestDialogueAdapterCancelledTurnKeepsRunID(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	sessionID := started.SessionID
+	dialogueID := started.DialogueSessionID
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := s.svc.SendMessage(ctx, sessionID, player.SendMessageRequest{RequestID: "msg-block", ExpectedStateSequence: 0, Input: "block please"})
+		errCh <- err
+	}()
+	s.fx.waitForRequests(t, 1)
+	cancel()
+	var firstErr error
+	select {
+	case firstErr = <-errCh:
+	case <-time.After(30 * time.Second):
+		t.Fatal("cancelled SendMessage did not return")
+	}
+	if firstErr == nil {
+		t.Fatal("cancelled SendMessage = nil, want model_failed")
+	}
+	if player.ErrorCode(firstErr) != player.CodeModelFailed {
+		t.Fatalf("cancelled SendMessage code = %q, want %q", player.ErrorCode(firstErr), player.CodeModelFailed)
+	}
+	runID := firstErr.(*player.RuntimeError).RunID
+	if runID == "" {
+		t.Fatal("cancelled outcome has no RunID, want the admitted Run identity")
+	}
+	if s.fx.count() != 1 {
+		t.Fatalf("provider requests = %d, want 1 (the turn ran exactly once)", s.fx.count())
+	}
+
+	// Same-ID retry replays the same confirmed outcome with the
+	// same Run identity and never re-executes the turn.
+	err := s.sendErr(t, sessionID, "msg-block", 0, "block please")
+	if player.ErrorCode(err) != player.CodeModelFailed {
+		t.Fatalf("retry code = %q, want %q", player.ErrorCode(err), player.CodeModelFailed)
+	}
+	if err.(*player.RuntimeError).RunID != runID {
+		t.Fatalf("retry RunID = %q, want %q", err.(*player.RuntimeError).RunID, runID)
+	}
+	if s.fx.count() != 1 {
+		t.Fatalf("provider requests = %d, want 1 (no overlapping Run)", s.fx.count())
+	}
+
+	// Later terminal reconciliation: the retained Run is enough
+	// to decide the confirmed outcome from stored state.
+	ref := domain.RunRef{SessionID: dialogueID, RunID: runID}
+	reconcileCtx, cancelReconcile := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelReconcile()
+	runSnap, sessionSnap, err := s.rt.Reconcile(reconcileCtx, ref)
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	_, err = classifyStoredTurn(ref, runSnap, sessionSnap, nil)
+	if err == nil {
+		t.Fatal("reconciled outcome = nil, want the confirmed model failure")
+	}
+	if player.ErrorCode(err) != player.CodeModelFailed {
+		t.Fatalf("reconciled outcome code = %q, want %q", player.ErrorCode(err), player.CodeModelFailed)
+	}
+	if err.(*player.RuntimeError).RunID != runID {
+		t.Fatalf("reconciled RunID = %q, want %q", err.(*player.RuntimeError).RunID, runID)
+	}
+}
+
+// A turn admitted while a Run is active on the dialogue identity
+// keeps the active Run's identity instead of losing it.
+func TestDialogueAdapterBusySessionKeepsActiveRunID(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	dialogueID := started.DialogueSessionID
+
+	holderCtx, holderCancel := context.WithCancel(context.Background())
+	defer holderCancel()
+	handle, _, err := s.rt.StartCharacterRun(holderCtx, dialogueID, "block please", characterInstructions, nil)
+	if err != nil {
+		t.Fatalf("StartCharacterRun: %v", err)
+	}
+	s.fx.waitForRequests(t, 1)
+
+	snap := &player.TurnSnapshot{
+		PlaySessionID:     started.SessionID,
+		DialogueSessionID: dialogueID,
+		WorkID:            "work_1",
+		RevisionID:        "rev_1",
+		CharacterID:       "keeper",
+		CurrentPageID:     "chat",
+		StateSequence:     0,
+		Values:            map[string]any{"parcelDelivered": false},
+		Input:             "hello",
+	}
+	adapter, err := NewDialogueAdapter(s.rt, s.reader)
+	if err != nil {
+		t.Fatalf("NewDialogueAdapter: %v", err)
+	}
+	_, err = adapter.SendTurn(context.Background(), snap)
+	if err == nil {
+		t.Fatal("SendTurn(busy) = nil, want outcome_unavailable")
+	}
+	if player.ErrorCode(err) != player.CodeOutcomeUnavailable {
+		t.Fatalf("SendTurn(busy) code = %q, want %q", player.ErrorCode(err), player.CodeOutcomeUnavailable)
+	}
+	if err.(*player.RuntimeError).RunID != handle.Ref().RunID {
+		t.Fatalf("busy outcome RunID = %q, want the active Run %q", err.(*player.RuntimeError).RunID, handle.Ref().RunID)
+	}
+}
+
+// A matched turn records its bounded correlation (matched IDs and
+// reasons, revision, admission sequence) under its Run, so T10
+// can correlate the turn without the matcher reasons being
+// discarded.
+func TestDialogueAdapterTurnTraceRecorded(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	sessionID := started.SessionID
+
+	s.send(t, sessionID, "msg-1", 0, "tell me about the parcel")
+	s.activate(t, sessionID, "act-1", "chat", "visit", 0)
+	s.activate(t, sessionID, "act-2", "shop", "counter", 1)
+	s.activate(t, sessionID, "act-3", "shop", "return", 2)
+	res := s.send(t, sessionID, "msg-2", 3, "tell me about the parcel")
+
+	turns := s.rt.Traces().ListTurns(started.DialogueSessionID)
+	if len(turns) != 2 {
+		t.Fatalf("turn traces = %d, want 2 (one per admitted turn)", len(turns))
+	}
+	first, second := turns[0], turns[1]
+	if first.RevisionID != "rev_1" || first.Sequence != 0 {
+		t.Fatalf("first turn = %+v, want revision rev_1 sequence 0", first)
+	}
+	if len(first.MatchedIDs) != 0 {
+		t.Fatalf("first turn matched = %v, want none (predicate false before delivery)", first.MatchedIDs)
+	}
+	if second.RevisionID != "rev_1" || second.Sequence != 3 {
+		t.Fatalf("second turn = %+v, want revision rev_1 sequence 3", second)
+	}
+	if second.RunID != res.RunID {
+		t.Fatalf("second turn RunID = %q, want %q", second.RunID, res.RunID)
+	}
+	if len(second.MatchedIDs) != 1 || second.MatchedIDs[0] != "delivery" {
+		t.Fatalf("second turn matched = %v, want [delivery]", second.MatchedIDs)
+	}
+	matched := false
+	for _, r := range second.Reasons {
+		if r.ID == "delivery" && r.Matched && r.Reason == "matched" {
+			matched = true
+		}
+	}
+	if !matched {
+		t.Fatalf("second turn reasons = %+v, want delivery matched", second.Reasons)
+	}
+	if second.ReasonTotal != len(second.Reasons) {
+		t.Fatalf("second turn ReasonTotal = %d, want %d", second.ReasonTotal, len(second.Reasons))
+	}
+}
+
+// A Failed Run publishes no current-Run history under Isolate:
+// the terminal commit publishes nothing of the failed Run, not
+// even the input message. Classification relies on this: any
+// current-Run message in published history after a Failed or
+// Cancelled Run is inconsistent stored evidence, and the outcome
+// is uncertain rather than confirmed.
+func TestDialogueFailedRunPublishesNoHistory(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	s.fx.setFailStatus(500)
+	err := s.sendErr(t, started.SessionID, "msg-fail-500", 0, "tell me about the parcel")
+	if err == nil || player.ErrorCode(err) != player.CodeModelFailed {
+		t.Fatalf("SendMessage(500) = %v, want model_failed", err)
+	}
+	snap, err := s.rt.LoadSession(context.Background(), started.DialogueSessionID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	for _, m := range snap.History {
+		if strings.Contains(m.Text, "tell me about the parcel") {
+			t.Fatalf("history contains the failed input %q (RunID %q)", m.Text, m.RunID)
+		}
+	}
+	t.Logf("after provider 500: history has %d messages", len(snap.History))
+
+	// Malformed provider response: also a confirmed failure.
+	err = s.sendErr(t, started.SessionID, "msg-fail-malformed", 0, "fail please")
+	if err == nil || player.ErrorCode(err) != player.CodeModelFailed {
+		t.Fatalf("SendMessage(malformed) = %v, want model_failed", err)
+	}
+	snap, err = s.rt.LoadSession(context.Background(), started.DialogueSessionID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	for _, m := range snap.History {
+		if strings.Contains(m.Text, "fail please") {
+			t.Fatalf("history contains the failed input %q (RunID %q)", m.Text, m.RunID)
+		}
+	}
+	t.Logf("after malformed: history has %d messages", len(snap.History))
 }

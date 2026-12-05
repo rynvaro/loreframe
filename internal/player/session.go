@@ -2,6 +2,8 @@ package player
 
 import (
 	"encoding/json"
+	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -158,7 +160,11 @@ type retainedDialogue struct {
 // record. recordBytes measures exactly this: every retained field
 // (request identity, payload and the full outcome, including the
 // snapshot page and sequence) is counted, so the session record
-// byte budget bounds the real retained size.
+// byte budget bounds the real retained size. A dialogue failure
+// also retains its Run correlation (RunID, admission sequence,
+// character and page) at the top level, so an uncertain or
+// over-budget outcome keeps the exact Run T10 must reconcile even
+// though no reply text is retained.
 type retainedRecord struct {
 	Kind      requestKind       `json:"kind"`
 	Request   string            `json:"requestId"`
@@ -170,6 +176,8 @@ type retainedRecord struct {
 	Page      string            `json:"page,omitempty"`
 	Sequence  int64             `json:"sequence,omitempty"`
 	Uncertain bool              `json:"uncertain,omitempty"`
+	RunID     string            `json:"runId,omitempty"`
+	Character string            `json:"character,omitempty"`
 }
 
 // retainedJSON returns the canonical JSON of the retained record.
@@ -182,6 +190,10 @@ func (r *requestRecord) retainedJSON() ([]byte, error) {
 	}
 	if r.err != nil {
 		rec.Error = &retainedError{Code: r.err.Code, Phase: r.err.Phase, Message: r.err.Message}
+		rec.RunID = r.dialogueRunID
+		rec.Sequence = r.dialogueSequence
+		rec.Character = r.dialogueCharacter
+		rec.Page = r.dialoguePage
 	} else if r.reply != nil {
 		rec.Reply = &retainedDialogue{
 			Reply:     r.reply.Text,
@@ -210,6 +222,9 @@ func (r *requestRecord) recordBytesFloor() int {
 	}
 	if r.reply != nil {
 		n += len(r.reply.Text) + len(r.dialogueCharacter) + len(r.dialoguePage) + len(r.dialogueRunID) + 16
+	}
+	if r.err != nil {
+		n += len(r.dialogueRunID) + len(r.dialogueCharacter) + len(r.dialoguePage) + 20
 	}
 	if r.event != nil {
 		n += eventBytes(r.event)
@@ -240,7 +255,11 @@ func (r *requestRecord) recordBytes() int {
 // afterwards. For dialogue the uncertain fallback is larger than
 // the capacity fallback (longer fixed message plus the uncertain
 // flag), so the reservation covers the maximum of both; an
-// uncertain turn then fits without truncation.
+// uncertain turn then fits without truncation. Both dialogue
+// fallbacks carry the maximum Run correlation (a 32-character Run
+// ID plus the admission sequence, character and page at their
+// length bounds), so a retained uncertain or over-budget outcome
+// never exceeds the reservation either.
 func minimalOutcomeBytes(kind requestKind, requestID, payload string) int {
 	capacity := &requestRecord{
 		kind:      kind,
@@ -251,6 +270,13 @@ func minimalOutcomeBytes(kind requestKind, requestID, payload string) int {
 	}
 	n := capacity.recordBytes()
 	if kind == requestKindDialogue {
+		capacity.dialogueRunID = strings.Repeat("0", 32)
+		capacity.dialogueSequence = math.MaxInt64
+		capacity.dialogueCharacter = strings.Repeat("c", work.MaxIDLength)
+		capacity.dialoguePage = strings.Repeat("p", work.MaxIDLength)
+		if c := capacity.recordBytes(); c > n {
+			n = c
+		}
 		uncertain := &requestRecord{
 			kind:      kind,
 			requestID: requestID,
@@ -259,6 +285,10 @@ func minimalOutcomeBytes(kind requestKind, requestID, payload string) int {
 			err:       uncertainOutcomeError(),
 			uncertain: true,
 		}
+		uncertain.dialogueRunID = strings.Repeat("0", 32)
+		uncertain.dialogueSequence = math.MaxInt64
+		uncertain.dialogueCharacter = strings.Repeat("c", work.MaxIDLength)
+		uncertain.dialoguePage = strings.Repeat("p", work.MaxIDLength)
 		if u := uncertain.recordBytes(); u > n {
 			n = u
 		}
@@ -319,7 +349,13 @@ type Session struct {
 	cleanupFailed bool // cleanup failed; admission fenced, retry close only
 	closed        bool // cleanup succeeded; the session is removed or being removed, never resurrected
 	uncertain     bool // an admitted dialogue outcome is unreconciled; fenced until T10 reconciliation
-	lastActivity  time.Time
+	// uncertainRunID is the Axiom Run the unreconciled outcome
+	// belongs to, or "" when no Run was admitted for it (for
+	// example a pre-admission cancellation). T10 reconciles
+	// against exactly this Run; an empty value means there is no
+	// Run to reconcile and the fence clears without a Run lookup.
+	uncertainRunID string
+	lastActivity   time.Time
 }
 
 // lifecycleState reports the session lifecycle flags. It may be
@@ -328,6 +364,16 @@ func (s *Session) lifecycleState() (closed, fenced, uncertain bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.closed, s.cleanupFailed, s.uncertain
+}
+
+// uncertainRun returns the Axiom Run the session's unreconciled
+// outcome belongs to, or "" when no Run was admitted for it. It
+// may be called with or without the gate; the value is read under
+// mu.
+func (s *Session) uncertainRun() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.uncertainRunID
 }
 
 // isClosing reports whether a cleanup is executing. It may be
