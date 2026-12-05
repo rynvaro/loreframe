@@ -195,7 +195,7 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		// session creation fails fast the same way.
 		logger.Printf("no LLM model configured (LLM_MODEL is empty); running offline: play sessions work, dialogue and creator messages are unavailable")
 	}
-	playerCfg := player.Config{Admission: gate}
+	playerCfg := player.Config{Admission: gate, Catalog: catalog}
 	if gated != nil {
 		playerCfg.Dialogue = gated
 		playerCfg.Reconciler = gated

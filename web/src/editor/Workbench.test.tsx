@@ -115,6 +115,7 @@ class FakeBackend {
   proposalCounter = 0;
   sessionCounter = 0;
   playCounter = 0;
+  playSnapshots = new Map<string, { snapshot: unknown; opening: string }>();
   /** Number of upcoming save attempts that fail at transport level. */
   saveTransportFailures = 0;
   /** Number of upcoming work reads (GET /api/works/:id) that fail at transport level. */
@@ -665,16 +666,32 @@ class FakeBackend {
       const work = this.works.get(body.workId);
       const revision = work?.revisions.find((r) => r.id === body.revisionId);
       if (!revision) return errorResponse(404, "revision_not_found", "revision not found");
-      return jsonResponse(201, {
+      const result = {
         sessionId: `play_${this.playCounter}`,
         dialogueSessionId: `dlg_${this.playCounter}`,
         workId: body.workId,
         revisionId: body.revisionId,
-        state: {},
+        state: { currentPageId: "chat", stateSequence: 0, values: {} },
         view: chatPageView(body.revisionId, revision.definition.pages.chat.title),
+      };
+      this.playSnapshots.set(result.sessionId, {
+        snapshot: { ...result, busy: false, actionCount: 0, turnCount: 0, eventCount: 0 },
+        opening: revision.definition.opening.text,
       });
+      return jsonResponse(201, result);
     }
     const playDelete = path.match(/^\/api\/play-sessions\/([^/]+)$/);
+    const playFeed = path.match(/^\/api\/play-sessions\/([^/]+)\/feed$/);
+    if (playFeed && method === "GET") {
+      const entry = this.playSnapshots.get(decodeURIComponent(playFeed[1]));
+      return entry ? jsonResponse(200, { entries: [
+        { kind: "opening", sequence: 0, role: "assistant", text: entry.opening },
+      ] }) : errorResponse(404, "session_not_found", "play session not found");
+    }
+    if (playDelete && method === "GET") {
+      const entry = this.playSnapshots.get(decodeURIComponent(playDelete[1]));
+      return entry ? jsonResponse(200, entry.snapshot) : errorResponse(404, "session_not_found", "play session not found");
+    }
     if (playDelete && method === "DELETE") {
       this.closedPlaySessions.push(decodeURIComponent(playDelete[1]));
       return new Response(null, { status: 204 });
@@ -1821,7 +1838,7 @@ describe("workbench", () => {
     await waitFor(() =>
       expect(screen.getByText(/Play session play_/)).toBeInTheDocument(),
     );
-    expect(screen.getByText(/Interactive play/)).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Interactive player" })).toBeInTheDocument();
   });
 
   it("freezes editing while an apply is pending instead of letting edits land on the old head", async () => {

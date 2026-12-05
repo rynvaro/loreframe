@@ -57,9 +57,9 @@ test("manual edit flow: create, edit, save, preview, history, restore, play", as
   await page.getByRole("button", { name: "Inspect" }).first().click();
   await page.getByRole("button", { name: "Play this revision" }).click();
   await expect(page.getByText(/Play session /)).toBeVisible();
-  await expect(
-    page.getByText(/Interactive play.*arrives with T13/),
-  ).toBeVisible();
+  const player = page.getByRole("region", { name: "Interactive player" });
+  await expect(player.getByText("Welcome.", { exact: false })).toBeVisible();
+  await expect(player.getByLabel("Message to character")).toBeVisible();
 });
 
 test("theme switching keeps a dirty edit buffer", async ({ page }) => {

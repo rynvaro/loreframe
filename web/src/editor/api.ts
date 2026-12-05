@@ -1,3 +1,5 @@
+import type { FeedPage, PlayActionResult, PlayMessageResult, TracePage } from "../player/contracts";
+
 // Thin shared typed API client (T12, D7 sections 6-7). The client
 // speaks the merged T09/T10 wire contracts exactly and invents no
 // second schema: DTO shapes below mirror internal/httpapi/dto.go and
@@ -941,7 +943,7 @@ export class LoreFrameClient {
     );
   }
 
-  // -- play sessions (entry contract; the player controller is T13) -------
+  // -- play sessions ------------------------------------------------------
 
   createPlaySession(frozen: FrozenRequest): Promise<PlayStartResult> {
     return this.send<PlayStartResult>(
@@ -957,6 +959,30 @@ export class LoreFrameClient {
     return this.get<PlaySessionSnapshot>(
       `/api/play-sessions/${encodeURIComponent(sessionId)}`,
     );
+  }
+
+  activatePlay(frozen: FrozenRequest): Promise<PlayActionResult> {
+    return this.send(frozen, frozen.method, frozen.url, frozen.body, {
+      validate: (value) => isRecord(value) && hasString(value, "playSessionId") &&
+        value.requestId === frozen.requestId && Number.isSafeInteger(value.sequence),
+    });
+  }
+
+  sendPlayMessage(frozen: FrozenRequest): Promise<PlayMessageResult> {
+    return this.send(frozen, frozen.method, frozen.url, frozen.body, {
+      validate: (value) => isRecord(value) && isRecord(value.reply) &&
+        hasString(value.reply, "text") && Number.isSafeInteger(value.stateSequence),
+    });
+  }
+
+  getPlayFeed(sessionId: string, cursor?: string): Promise<FeedPage> {
+    return this.get(`/api/play-sessions/${encodeURIComponent(sessionId)}/feed` +
+      (cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""));
+  }
+
+  getPlayTraces(sessionId: string, cursor?: string): Promise<TracePage> {
+    return this.get(`/api/play-sessions/${encodeURIComponent(sessionId)}/traces` +
+      (cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""));
   }
 
   closePlaySession(sessionId: string): Promise<void> {
