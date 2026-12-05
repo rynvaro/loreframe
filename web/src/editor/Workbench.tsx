@@ -1,3 +1,4 @@
+import { createDepartureConsent } from "../application/departure-consent";
 import type { Navigation } from "../application/navigation";
 import { useLocale } from "../application/locale";
 import { createSessionCleanup } from "../sessions/cleanup";
@@ -93,7 +94,7 @@ export function Workbench({ navigation, sessionCleanup }: {
     play: FrozenRequest | null;
   }>({ creator: null, play: null });
   const playEntryRef = useRef<object | null>(null);
-  const creatorSessionRef = useRef<string | null>(null);
+  const creatorSessionRef = useRef<(() => string | null) | null>(null);
   const activePlayEntry = playEntryRef.current;
   const [coordinator] = useState(() => new WorkbenchCoordinator(client));
   const {
@@ -182,40 +183,33 @@ export function Workbench({ navigation, sessionCleanup }: {
     resetEntryPresentation();
   }, [coordinator, resetEntryPresentation]);
 
+  const sessionConsent = useCallback((departure: "work" | "play", forRoute = false) =>
+    createDepartureConsent(() => {
+      const { creator, play } = creationRisksRef.current;
+      return {
+        requests: departure === "work" ? [creator, play] : [play],
+        sessions: forRoute ? [creatorSessionRef.current?.() ?? null, playEntryRef.current] : [],
+      };
+    }, uncertain => window.confirm(uncertain
+      ? forRoute ? copy.leaveRisk
+        : "Session creation may have succeeded. Without a returned ID, a session may remain allocated until idle expiry. Abandon the pending or unknown creation and leave?"
+      : copy.leavePlay)), [copy.leaveRisk, copy.leavePlay]);
+
   const requireClean = useCallback(
     (
       proceed: GuardProceed,
       message: string,
-      opts?: { allowSave?: boolean; headWrite?: boolean; sessionDeparture?: "work" | "play"; routeDeparture?: boolean },
+      opts?: {
+        allowSave?: boolean;
+        headWrite?: boolean;
+        sessionDeparture?: "work" | "play";
+        beforeDeparture?: () => boolean;
+      },
     ) => {
       const plan = coordinator.guard(opts?.headWrite, opts?.allowSave);
       if (!plan) return;
-      // Consent is scoped to the exact creation requests. Recheck at the
-      // continuation too, since a new request could have appeared meanwhile.
-      const approved = new Set<FrozenRequest>();
-      const approvedSessions = new Set<string | object>();
-      const beforeProceed = () => {
-        if (!opts?.sessionDeparture) return true;
-        const risks = creationRisksRef.current;
-        const requests = (opts.sessionDeparture === "work"
-          ? [risks.creator, risks.play] : [risks.play])
-          .filter((request): request is FrozenRequest =>
-            request !== null && !approved.has(request));
-        const known = opts.routeDeparture
-          ? [creatorSessionRef.current, playEntryRef.current].filter(
-            (session): session is string | object => session !== null && !approvedSessions.has(session),
-          ) : [];
-        if (requests.length > 0) {
-          const message = opts.routeDeparture ? copy.leaveRisk
-            : "Session creation may have succeeded. Without a returned ID, a session may remain allocated until idle expiry. Abandon the pending or unknown creation and leave?";
-          if (!window.confirm(message)) return false;
-        } else if (known.length > 0 && !window.confirm(copy.leavePlay)) {
-          return false;
-        }
-        requests.forEach(request => approved.add(request));
-        known.forEach(session => approvedSessions.add(session));
-        return true;
-      };
+      const consent = opts?.sessionDeparture ? sessionConsent(opts.sessionDeparture) : null;
+      const beforeProceed = () => (opts?.beforeDeparture?.() ?? true) && (consent?.confirm() ?? true);
       const guardedProceed: GuardProceed = (base) => {
         if (beforeProceed()) proceed(base);
       };
@@ -230,19 +224,27 @@ export function Workbench({ navigation, sessionCleanup }: {
         allowSave: plan.allowSave,
       });
     },
-    [coordinator, copy.leaveRisk, copy.leavePlay],
+    [coordinator, sessionConsent],
   );
 
   useEffect(() => navigation?.register({
-    attempt(proceed) {
-      requireClean(proceed, copy.leaveStudio, { sessionDeparture: "work", routeDeparture: true });
+    prepare() {
+      const consent = sessionConsent("work", true);
+      const validate = () => coordinator.readyToLeave() && consent.coversCurrent();
+      return (proceed, isCurrent) => {
+        requireClean(() => proceed(validate), copy.leaveStudio, {
+          // Check ownership before Save/Discard runs, not just afterward.
+          beforeDeparture: () => isCurrent() && consent.confirm(),
+        });
+      };
     },
     warnOnUnload() {
-      const { dirty, busy, recovery } = coordinator.getSnapshot();
-      const { creator, play } = creationRisksRef.current;
-      return Boolean(dirty || busy || recovery.kind === "unknown" || creator || play || creatorSessionRef.current || playEntryRef.current);
+      return !coordinator.readyToLeave() || Boolean(
+        creationRisksRef.current.creator || creationRisksRef.current.play ||
+        creatorSessionRef.current?.() || playEntryRef.current,
+      );
     },
-  }), [navigation, coordinator, requireClean, copy.leaveStudio]);
+  }), [navigation, coordinator, requireClean, sessionConsent, copy.leaveStudio]);
 
   const handleProposalSaved = useCallback(
     async (gen: number, workId: string, proposalId: string) => {
@@ -376,8 +378,8 @@ export function Workbench({ navigation, sessionCleanup }: {
                   creationRisksRef.current.creator = request;
                 }
               }}
-              onSessionChange={(id) => {
-                if (isCurrent(workGen, openWorkId)) creatorSessionRef.current = id;
+              onSessionReader={(read) => {
+                if (isCurrent(workGen, openWorkId)) creatorSessionRef.current = read;
               }}
               onDirtyGuard={(proceed) =>
                 requireClean(

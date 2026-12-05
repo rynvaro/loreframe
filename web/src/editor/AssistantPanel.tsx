@@ -3,7 +3,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { createCreatorConversation, type CreatorConversationProps } from "./creator-conversation";
 
 export type AssistantPanelProps = CreatorConversationProps & {
-  onSessionChange?: (sessionId: string | null) => void;
+  onSessionReader?: (read: (() => string | null) | null) => void;
 };
 
 export function AssistantPanel(props: AssistantPanelProps) {
@@ -13,7 +13,11 @@ export function AssistantPanel(props: AssistantPanelProps) {
   const { sessionId, messages, input, pending, error, lostFrozen, creationLost, sessionGone, offline } =
     useSyncExternalStore(conversation.subscribe, conversation.getSnapshot);
   const { setInput, submit, discardLost, closeSession, startNewConversation } = conversation;
-  useEffect(() => { props.onSessionChange?.(sessionId); }, [props.onSessionChange, sessionId]);
+  const { onSessionReader } = props;
+  useEffect(() => {
+    onSessionReader?.(() => conversation.getSnapshot().sessionId);
+    return () => onSessionReader?.(null);
+  }, [conversation, onSessionReader]);
   return (
     <div className="ed-panel">
       <h2>Assistant</h2>

@@ -1,3 +1,4 @@
+import { createDepartureConsent } from "./departure-consent";
 import { useEffect, useRef, useState } from "react";
 import { describeApiError, type FrozenRequest, type LoreFrameClient, type WorkSummary } from "../api";
 import { PlayEntry } from "../editor/PlayEntry";
@@ -17,7 +18,7 @@ export function SavedWorkEntry({ workId, client, navigation, onCleanupFailed }: 
   const [revisionId, setRevisionId] = useState<string | null>(null);
   const [hasStarted, setHasStarted] = useState(false);
   const risk = useRef<FrozenRequest | null>(null);
-  const live = useRef(false);
+  const live = useRef<object | null>(null);
   const explicitRead = useRef<object | null>(null);
 
   useEffect(() => {
@@ -32,9 +33,13 @@ export function SavedWorkEntry({ workId, client, navigation, onCleanupFailed }: 
 
   // Preference changes do not replace either the guard or the play owner.
   useEffect(() => navigation.register({
-    attempt(proceed) {
-      if ((risk.current || live.current) && !window.confirm(risk.current ? copy.leaveRisk : copy.leavePlay)) return;
-      proceed();
+    prepare() {
+      const consent = createDepartureConsent(() => ({
+        requests: [risk.current], sessions: [live.current],
+      }), uncertain => window.confirm(uncertain ? copy.leaveRisk : copy.leavePlay));
+      return (proceed, isCurrent) => {
+        if (isCurrent() && consent.confirm()) proceed(consent.coversCurrent);
+      };
     },
     warnOnUnload: () => Boolean(risk.current || live.current),
   }), [navigation, copy.leaveRisk, copy.leavePlay]);
@@ -49,7 +54,7 @@ export function SavedWorkEntry({ workId, client, navigation, onCleanupFailed }: 
       // Re-read and pin the authoritative head only on an explicit action.
       const latest = await client.getWork(workId);
       if (explicitRead.current !== request) return;
-      live.current = true;
+      live.current = request;
       setWork(latest);
       setHasStarted(true);
       setRevisionId(latest.headRevisionId);
@@ -84,7 +89,7 @@ export function SavedWorkEntry({ workId, client, navigation, onCleanupFailed }: 
     </section>
     {revisionId ? <PlayEntry client={client} workId={workId} revisionId={revisionId}
       onClose={() => {
-        live.current = false;
+        live.current = null;
         risk.current = null;
         setRevisionId(null);
       }}

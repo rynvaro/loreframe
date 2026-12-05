@@ -200,3 +200,135 @@ test("gallery displays a recoverable error and a real empty presentation", async
   await expect(page.getByText("No saved works yet.")).toBeVisible();
   await expect(page.getByRole("link", { name: "Open Studio" })).toHaveAttribute("href", "/studio");
 });
+
+type TraversalWindow = Window & { releaseTraversal?: () => void };
+async function holdNextTraversal(page: Page, direction: number) {
+  await page.evaluate(sign => {
+    const browser = window as TraversalWindow;
+    const go = history.go.bind(history);
+    history.go = (delta?: number) => {
+      if (Math.sign(delta ?? 0) !== sign) return go(delta);
+      history.go = go;
+      browser.releaseTraversal = () => {
+        delete browser.releaseTraversal;
+        go(delta);
+      };
+    };
+  }, direction);
+}
+async function releaseTraversal(page: Page) {
+  await expect.poll(() => page.evaluate(() => Boolean((window as TraversalWindow).releaseTraversal))).toBe(true);
+  await page.evaluate(() => (window as TraversalWindow).releaseTraversal?.());
+}
+
+test("approved back navigation rechecks invalid edits made before the delayed target popstate", async ({ page, request }) => {
+  const { workId } = await seed(request, "Late invalid edit");
+  const plays = creations(page);
+  const work = await request.get(`/api/works/${workId}`).then(response => response.json());
+  const saved = await request.post(`/api/works/${workId}/revisions`, { data: {
+    requestId: randomUUID(), baseRevisionId: work.headRevisionId,
+    operations: [
+      { op: "upsert_asset", id: "backdrop", asset: { kind: "image", catalogId: "bookshop_v1" } },
+      { op: "upsert_page", id: "chat", page: { title: "Room", layout: { kind: "scene", backgroundAssetId: "backdrop", aspectRatio: 1.5 } } },
+    ],
+  } });
+  expect(saved.ok(), await saved.text()).toBeTruthy();
+  await page.goto("/");
+  await page.getByRole("link", { name: "Studio", exact: true }).click();
+  await page.getByLabel("Work:").selectOption(workId);
+  await page.getByRole("button", { name: /\(chat\)$/ }).click();
+  const field = page.getByRole("textbox", { name: "Aspect ratio (width / height)" });
+  await expect(field).toHaveValue("1.5");
+
+  await holdNextTraversal(page, -1);
+  await page.evaluate(() => history.back());
+  await expect.poll(() => page.evaluate(() => Boolean((window as TraversalWindow).releaseTraversal))).toBe(true);
+  await field.fill("-");
+  await expect(field).toHaveAttribute("aria-invalid", "true");
+  await releaseTraversal(page);
+
+  const dialog = page.getByRole("alertdialog", { name: "Unsaved edits" });
+  await expect(dialog).toBeVisible();
+  await expect(page).toHaveURL(/\/studio$/);
+  await expect(dialog.getByRole("button", { name: "Save and continue" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(field).toHaveValue("-");
+  expect(plays).toHaveLength(0);
+});
+
+test("a save admitted after approval survives the delayed traversal and can replay unchanged", async ({ page, request }) => {
+  const { workId } = await seed(request, "Late save");
+  const plays = creations(page);
+  const deletes: string[] = [];
+  page.on("request", request => { if (request.method() === "DELETE") deletes.push(request.url()); });
+  await page.goto("/");
+  await page.getByRole("link", { name: "Studio", exact: true }).click();
+  await page.getByLabel("Work:").selectOption(workId);
+  await page.getByRole("button", { name: "Title", exact: true }).click();
+  await expect(page.getByLabel("Title")).toHaveValue("Late save");
+
+  let ready!: () => void;
+  let release!: () => void;
+  const admitted = new Promise<void>(resolve => { ready = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const bodies: string[] = [];
+  await page.route(`**/api/works/${workId}/revisions`, async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    bodies.push(route.request().postData() ?? "");
+    if (bodies.length > 1) return route.continue();
+    expect((await route.fetch()).ok()).toBeTruthy();
+    ready();
+    await held;
+    await route.abort();
+  });
+  await holdNextTraversal(page, -1);
+  await page.evaluate(() => history.back());
+  await expect.poll(() => page.evaluate(() => Boolean((window as TraversalWindow).releaseTraversal))).toBe(true);
+  await page.getByLabel("Title").fill("Saved across delayed navigation");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await admitted;
+  try {
+    await releaseTraversal(page);
+    await expect(page.getByRole("alert").filter({ hasText: /in progress/ })).toBeVisible();
+    await expect(page).toHaveURL(/\/studio$/);
+  } finally { release(); }
+  await expect(page.getByText(/Unresolved save for work/)).toBeVisible();
+  await page.evaluate(() => history.back());
+  await expect(page.getByRole("alert").filter({ hasText: /before starting another action/ })).toBeVisible();
+  await expect(page).toHaveURL(/\/studio$/);
+  await page.getByRole("button", { name: "Retry the same save" }).click();
+  await expect(page.getByText(/Saved as revision/)).toBeVisible();
+  expect(bodies).toEqual([bodies[0], bodies[0]]);
+  expect(plays).toHaveLength(0);
+  expect(deletes).toHaveLength(0);
+});
+
+test("a superseded route confirmation cannot save or discard the current draft", async ({ page, request }) => {
+  const { workId } = await seed(request, "Superseded consent");
+  const saves: string[] = [];
+  page.on("request", request => {
+    if (request.method() === "POST" && request.url().endsWith("/revisions")) saves.push(request.url());
+  });
+  await page.goto("/");
+  await page.getByRole("link", { name: "Studio", exact: true }).click();
+  await page.getByLabel("Work:").selectOption(workId);
+  await page.getByRole("button", { name: "Title", exact: true }).click();
+  await page.getByLabel("Title").fill("Keep this local draft");
+  await page.getByRole("link", { name: "Play gallery", exact: true }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Unsaved edits" });
+  await expect(dialog).toBeVisible();
+
+  await holdNextTraversal(page, 1);
+  await page.evaluate(() => history.back());
+  await expect.poll(() => page.evaluate(() => Boolean((window as TraversalWindow).releaseTraversal))).toBe(true);
+  await dialog.getByRole("button", { name: "Save and continue" }).click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Discard and continue" }).click();
+  await expect(page.getByLabel("Title")).toHaveValue("Keep this local draft");
+  expect(saves).toHaveLength(0);
+
+  await releaseTraversal(page);
+  await expect(page).toHaveURL(/\/studio$/);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByLabel("Title")).toHaveValue("Keep this local draft");
+});

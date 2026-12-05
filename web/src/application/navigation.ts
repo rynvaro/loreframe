@@ -16,8 +16,12 @@ export function playPath(workId: string) {
   return `/play/${encodeURIComponent(workId)}`;
 }
 
+// One check per navigation intent. Its owner can reuse consent to an exact
+// session across a renewed guard without carrying it into a different intent.
+type ValidateDeparture = () => boolean;
+export type DepartureCheck = (proceed: (validate: ValidateDeparture) => void, isCurrent: () => boolean) => void;
 export interface DepartureGuard {
-  attempt: (proceed: () => void) => void;
+  prepare: () => DepartureCheck;
   warnOnUnload: () => boolean;
 }
 
@@ -25,7 +29,9 @@ interface Entry {
   index: number;
   url: string;
 }
-type Traversal = { kind: "restore" | "accept"; target: Entry };
+type Traversal =
+  | { kind: "restore"; target: Entry; check?: DepartureCheck }
+  | { kind: "accept"; target: Entry; check?: DepartureCheck; validate: ValidateDeparture };
 
 // State is published only after consent. A popstate has already moved the
 // browser cursor, so return to the current indexed entry before asking.
@@ -56,16 +62,20 @@ export function createNavigation(browser: Window) {
     route = parseRoute(new URL(entry.url, location.origin).pathname);
     listeners.forEach(listener => listener());
   };
-  const ask = (proceed: () => void) => {
+  const ask = (
+    proceed: (validate: ValidateDeparture, check?: DepartureCheck) => void,
+    check = guard?.prepare(),
+  ) => {
     const origin = current;
     const id = ++attemptId;
-    const allow = () => {
-      if (current !== origin || id !== attemptId || traversal) return;
+    const isCurrent = () => current === origin && id === attemptId && !traversal;
+    const allow = (validate: ValidateDeparture) => {
+      if (!isCurrent() || !validate()) return;
       ++attemptId;
-      proceed();
+      proceed(validate, check);
     };
-    if (guard) guard.attempt(allow);
-    else allow();
+    if (check) check(allow, isCurrent);
+    else allow(() => true);
   };
 
   const pop = (event: PopStateEvent) => {
@@ -77,18 +87,26 @@ export function createNavigation(browser: Window) {
       return;
     }
     const landed = { index, url: url() };
-    if (traversal?.kind === "accept" && landed.index === traversal.target.index) {
+    if (traversal?.kind === "accept" &&
+        landed.index === traversal.target.index && landed.url === traversal.target.url) {
+      const approved = traversal;
       traversal = null;
-      commit(landed);
+      // history.go is asynchronous: work may have changed after approval.
+      // Do not publish the new route or ask a question at the landed URL.
+      if (approved.validate()) commit(landed);
+      else {
+        traversal = { kind: "restore", target: landed, check: approved.check };
+        history.go(current.index - landed.index);
+      }
       return;
     }
     if (landed.index === current.index) {
       const move = traversal;
       traversal = null;
-      if (move?.kind === "restore") ask(() => {
-        traversal = { kind: "accept", target: move.target };
+      if (move?.kind === "restore") ask((validate, check) => {
+        traversal = { kind: "accept", target: move.target, validate, check };
         history.go(move.target.index - current.index);
-      });
+      }, move.check);
       return;
     }
     // A new traversal supersedes any unanswered confirmation.

@@ -59,14 +59,20 @@ export class WorkbenchCoordinator {
       workGen: this.state.workGen + 1, formEpoch: this.state.formEpoch + 1 });
   }
 
+  private departureRefusal(action: string): string | null {
+    if (this.token) return BUSY;
+    const { recovery } = this.state;
+    if (recovery.kind !== "unknown") return null;
+    return `The ${describeHeadOperation(recovery.operation)} response was lost. Retry the same ${recovery.operation.kind} or abandon it before ${action}.`;
+  }
+
+  // A route permit can be checked without mutating the current presentation.
+  readyToLeave = (): boolean => !this.departureRefusal("leaving this work") && !this.state.dirty;
+
   private canLeaveScope(): boolean {
-    const { recovery, dirty } = this.state;
-    if (this.token) { this.setError(BUSY); return false; }
-    if (recovery.kind === "unknown") {
-      this.setError(`The ${describeHeadOperation(recovery.operation)} response was lost. Retry the same ${recovery.operation.kind} or abandon it before leaving this work.`);
-      return false;
-    }
-    if (dirty) {
+    const refusal = this.departureRefusal("leaving this work");
+    if (refusal) { this.setError(refusal); return false; }
+    if (this.state.dirty) {
       this.setError("Save or discard your edits before leaving this work.");
       return false;
     }
@@ -97,10 +103,9 @@ export class WorkbenchCoordinator {
   // an action may start and whether Save-and-continue is available.
   guard = (headWrite = false, allowSave = true) => {
     const { recovery, staleDraft, dirty, head } = this.state;
-    const refusal = this.token ? BUSY : recovery.kind === "unknown"
-      ? `The ${describeHeadOperation(recovery.operation)} response was lost. Retry the same ${recovery.operation.kind} or abandon it before starting another action.`
-      : recovery.kind === "sync-required" && headWrite
-        ? "The head needs to be reloaded before this action: reload the head first." : null;
+    const refusal = this.departureRefusal("starting another action") ??
+      (recovery.kind === "sync-required" && headWrite
+        ? "The head needs to be reloaded before this action: reload the head first." : null);
     if (refusal) { this.setError(refusal); return null; }
     return { dirty, base: head?.revisionId ?? "", allowSave: recovery.kind === "none" && !staleDraft && allowSave };
   };

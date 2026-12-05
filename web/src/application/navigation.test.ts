@@ -61,7 +61,7 @@ describe("application route boundary", () => {
     b.back();
     await vi.waitFor(() => expect(router.getSnapshot()).toEqual({ kind: "studio" }));
     const approve = vi.fn<(proceed: () => void) => void>();
-    const unsubscribe = router.register({ attempt: approve, warnOnUnload: () => true });
+    const unsubscribe = router.register({ prepare: () => proceed => approve(() => proceed(() => true)), warnOnUnload: () => true });
 
     b.back();
     await vi.waitFor(() => expect(approve).toHaveBeenCalledTimes(1));
