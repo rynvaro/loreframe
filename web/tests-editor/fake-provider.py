@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Fake OpenAI-compatible endpoint for the editor creator e2e test.
+
+Same contract as the T10 live-smoke fake provider
+(~/workspace/tools/tmp/loreframe-smoke-provider.py), plus a
+"creator propose page" trigger: it returns a propose_changes tool
+call that first declares a work-local asset key (shop_art, backed by
+the catalog asset bookshop_v1, 1500x1000, ratio 1.5) and then adds a
+scene page (shop, "The Shop") using it, so the candidate validates
+against the real work. The page trigger is checked before the plain
+"creator propose" trigger ("creator propose page" contains it).
+
+Serves POST /chat/completions (any POST path, actually) as an SSE
+stream:
+  - a tool result carrying a candidateId -> text answer "Proposed."
+  - "creator propose page" in the request -> propose_changes with
+    upsert_asset + upsert_page (adds "The Shop")
+  - "creator propose" in the request -> one propose_changes tool call
+  - anything else -> text answer "Hello there."
+  - "block please" -> holds the response open until the client
+    disconnects.
+"""
+import json
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def chunk(delta, finish):
+    return (
+        'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,'
+        '"model":"test-model","choices":[{"index":0,"delta":' + delta +
+        ',"finish_reason":' + finish + '}],"usage":null}\n\n'
+    )
+
+
+def text_answer(text):
+    return chunk(json.dumps({"content": text}), '"stop"') + "data: [DONE]\n\n"
+
+
+def tool_call_answer(call_id, name, args):
+    delta = json.dumps({"tool_calls": [{"index": 0, "id": call_id,
+                                        "type": "function",
+                                        "function": {"name": name, "arguments": json.dumps(args)}}]})
+    return chunk(delta, '"tool_calls"') + "data: [DONE]\n\n"
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        raw = self.rfile.read(length) if length else b""
+        body = raw.decode("utf-8", "replace")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        if "block please" in body:
+            # Hold the response open until the client disconnects.
+            try:
+                while True:
+                    b = self.rfile.read(1)
+                    if not b:
+                        break
+            except Exception:
+                pass
+            return
+        if "candidateId" in body:
+            payload = text_answer("Proposed.")
+        elif "creator propose page" in body:
+            payload = tool_call_answer(
+                "call_1", "propose_changes",
+                {"operations": [
+                    {"op": "upsert_asset", "id": "shop_art",
+                     "asset": {"kind": "image", "catalogId": "bookshop_v1"}},
+                    {"op": "upsert_page", "id": "shop",
+                     "page": {"title": "The Shop",
+                              "layout": {"kind": "scene",
+                                         "backgroundAssetId": "shop_art",
+                                         "aspectRatio": 1.5}}},
+                ]})
+        elif "creator propose" in body:
+            payload = tool_call_answer(
+                "call_1", "propose_changes",
+                {"operations": [{"op": "set_title", "title": "New Title"}]})
+        else:
+            payload = text_answer("Hello there.")
+        self.wfile.write(payload.encode("utf-8"))
+
+
+if __name__ == "__main__":
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 18081
+    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
