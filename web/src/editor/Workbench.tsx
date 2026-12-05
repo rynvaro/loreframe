@@ -151,6 +151,7 @@ interface ConfirmState {
   // server would reject the continuation as stale (and mark the
   // proposal conflicted). Those offer only discard-and-continue.
   allowSave: boolean;
+  beforeProceed?: () => boolean;
 }
 
 /**
@@ -269,6 +270,13 @@ export function Workbench() {
   const [selectedProposal, setSelectedProposal] =
     useState<ProposalDetail | null>(null);
   const [playRevisionId, setPlayRevisionId] = useState<string | null>(null);
+  // Creation risk belongs to the mounted entry, not to the head lock.
+  const creationRisksRef = useRef<{
+    creator: FrozenRequest | null;
+    play: FrozenRequest | null;
+  }>({ creator: null, play: null });
+  const playEntryRef = useRef<object | null>(null);
+  const activePlayEntry = playEntryRef.current;
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
@@ -544,6 +552,8 @@ export function Workbench() {
       setSelection(null);
       setSelectedProposal(null);
       setPlayRevisionId(null);
+      playEntryRef.current = null;
+      creationRisksRef.current = { creator: null, play: null };
       setNotice(null);
       setError(null);
       setConfirm(null);
@@ -583,6 +593,14 @@ export function Workbench() {
     }
   }, [head, buffer, baseDefinition]);
 
+  useEffect(() => {
+    if (buffer.length === 0) {
+      setBufferBase(null);
+      setBaseDefinition(null);
+      setInspectedHead(null);
+    }
+  }, [buffer.length]);
+
   const operationsText = useMemo(() => serializeOperations(buffer), [buffer]);
   const staleDraft = buffer.length > 0 && bufferBase !== null &&
     (bufferBase !== head?.revisionId ||
@@ -593,7 +611,7 @@ export function Workbench() {
     (
       proceed: GuardProceed,
       message: string,
-      opts?: { allowSave?: boolean; headWrite?: boolean },
+      opts?: { allowSave?: boolean; headWrite?: boolean; sessionDeparture?: "work" | "play" },
     ) => {
       // The mutation gate: while a save, apply, restore or head
       // refresh is pending, no new head-dependent action may start
@@ -628,13 +646,34 @@ export function Workbench() {
         );
         return;
       }
+      // Consent is scoped to the exact creation requests. Recheck at the
+      // continuation too, since a new request could have appeared meanwhile.
+      const approved = new Set<FrozenRequest>();
+      const beforeProceed = () => {
+        if (!opts?.sessionDeparture) return true;
+        const risks = creationRisksRef.current;
+        const requests = (opts.sessionDeparture === "work"
+          ? [risks.creator, risks.play] : [risks.play])
+          .filter((request): request is FrozenRequest =>
+            request !== null && !approved.has(request));
+        if (requests.length === 0) return true;
+        if (!window.confirm(
+          "Session creation may have succeeded. Without a returned ID, a session may remain allocated until idle expiry. Abandon the pending or unknown creation and leave?",
+        )) return false;
+        requests.forEach((request) => approved.add(request));
+        return true;
+      };
+      const guardedProceed: GuardProceed = (base) => {
+        if (beforeProceed()) proceed(base);
+      };
       if (!dirty) {
-        proceed(bufferBase ?? head?.revisionId ?? "");
+        guardedProceed(head?.revisionId ?? "");
         return;
       }
       setConfirm({
         message,
-        proceed,
+        proceed: guardedProceed,
+        beforeProceed,
         allowSave:
           rec.kind === "none" && !staleDraft ? (opts?.allowSave ?? true) : false,
       });
@@ -887,6 +926,7 @@ export function Workbench() {
       const refreshed = proposal
         ? await client.getProposal(proposal.proposalId)
         : null;
+      const proposalPage = await client.listProposals(workId, LIST_PAGE_SIZE);
       if (!isCurrent(gen, workId)) return;
       setHead(detail);
       setStaleHead(null);
@@ -904,8 +944,9 @@ export function Workbench() {
       }
       // Abandoned proposal decisions may already be terminal on the server.
       if (refreshed) setSelectedProposal(refreshed);
-      await loadProposals(workId, gen);
-      if (!isCurrent(gen, workId)) return;
+      setProposals(proposalPage.items);
+      setProposalsCursor(proposalPage.nextCursor);
+      setProposalsHasMore(Boolean(proposalPage.nextCursor));
       if (recoveryRef.current.kind === "sync-required") {
         setRecoveryState({ kind: "none" });
       }
@@ -915,7 +956,7 @@ export function Workbench() {
     } finally {
       releaseMutation(token);
     }
-  }, [client, openWorkId, bufferBase, head, isCurrent, acquireReload, admissionRefusal, setRecoveryState, releaseMutation, formInvalid, loadProposals]);
+  }, [client, openWorkId, bufferBase, head, isCurrent, acquireReload, admissionRefusal, setRecoveryState, releaseMutation, formInvalid]);
 
   const onOperation = useCallback(
     (op: Operation) => {
@@ -1390,6 +1431,7 @@ export function Workbench() {
                 requireClean(
                   () => openWork(value),
                   "Save or discard your edits before switching works.",
+                  { sessionDeparture: "work" },
                 );
               }
             }}
@@ -1408,11 +1450,19 @@ export function Workbench() {
             onClick={() =>
               requireClean(
                 () => {
+                  workGenRef.current += 1;
+                  setWorkGen(workGenRef.current);
+                  creationRisksRef.current = { creator: null, play: null };
+                  playEntryRef.current = null;
+                  setPlayRevisionId(null);
+                  setHead(null);
+                  setRecoveryState({ kind: "none" });
                   setShowCreate(true);
                   openWorkIdRef.current = null;
                   setOpenWorkId(null);
                 },
                 "Save or discard your edits before creating a new work.",
+                { sessionDeparture: "work" },
               )
             }
           >
@@ -1477,6 +1527,11 @@ export function Workbench() {
               selection={selection}
               dirty={dirty}
               headBlocked={editsBlocked}
+              onCreationRisk={(request) => {
+                if (isCurrent(workGen, openWorkId)) {
+                  creationRisksRef.current.creator = request;
+                }
+              }}
               onDirtyGuard={(proceed) =>
                 requireClean(
                   proceed,
@@ -1641,6 +1696,7 @@ export function Workbench() {
                         requireClean(
                           () => openWork(work.workId),
                           "Save or discard your edits before switching works.",
+                  { sessionDeparture: "work" },
                         )
                       }
                     >
@@ -1798,6 +1854,7 @@ export function Workbench() {
                         busy || formInvalid || staleDraft || recovery.kind !== "none"
                       }
                       onClick={() => {
+                        if (confirm.beforeProceed && !confirm.beforeProceed()) return;
                         const proceed = confirm.proceed;
                         // Close the dialog before the save starts:
                         // leaving it open would let the author click
@@ -1818,6 +1875,7 @@ export function Workbench() {
                     className="ed-button"
                     disabled={busy || recovery.kind === "unknown"}
                     onClick={() => {
+                      if (confirm.beforeProceed && !confirm.beforeProceed()) return;
                       const proceed = confirm.proceed;
                       // The discard is refused while an operation
                       // is unresolved (the frozen request's
@@ -1966,12 +2024,18 @@ export function Workbench() {
             onPreviewRevision={(revisionId) =>
               setPreviewChoice({ kind: "revision", revisionId })
             }
-            onPlayRevision={(revisionId) =>
+            onPlayRevision={(revisionId) => {
+              if (playRevisionId === revisionId) return;
               requireClean(
-                () => setPlayRevisionId(revisionId),
+                () => {
+                  playEntryRef.current = {};
+                  creationRisksRef.current.play = null;
+                  setPlayRevisionId(revisionId);
+                },
                 "Save or discard your edits before playing a saved revision.",
-              )
-            }
+                { sessionDeparture: "play" },
+              );
+            }}
             onRestored={handleRestored}
             busy={busy}
             recoveryActive={recovery.kind !== "none"}
@@ -1994,7 +2058,18 @@ export function Workbench() {
               client={client}
               workId={openWorkId}
               revisionId={playRevisionId}
-              onClose={() => setPlayRevisionId(null)}
+              onClose={() => {
+                if (playEntryRef.current !== activePlayEntry) return;
+                playEntryRef.current = null;
+                creationRisksRef.current.play = null;
+                setPlayRevisionId(null);
+              }}
+              onCreationRisk={(request) => {
+                if (isCurrent(workGen, openWorkId) &&
+                    playEntryRef.current === activePlayEntry) {
+                  creationRisksRef.current.play = request;
+                }
+              }}
               onCleanupFailed={setCleanupFailure}
             />
           ) : null}
