@@ -1,3 +1,4 @@
+import { useRendererText } from "../copy";
 // Element renderers (D3 sections 2 and 4). Native accessible
 // buttons for interactive targets; display-only image/text never
 // dispatch. Disabled targets never dispatch actions in player mode;
@@ -124,6 +125,7 @@ export function ImageElement({
   element,
   assetResolver,
 }: ElementRendererProps) {
+  const t = useRendererText();
   const resolved = element.assetId
     ? assetResolver(element.assetId)
     : undefined;
@@ -142,9 +144,9 @@ export function ImageElement({
       <div
         className="lf-missing"
         role="img"
-        aria-label={element.alt ?? "Image unavailable"}
+        aria-label={element.alt ?? t("Image unavailable")}
       >
-        Image unavailable
+        {t("Image unavailable")}
       </div>
     );
   }

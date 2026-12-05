@@ -1,3 +1,4 @@
+import { useRendererText } from "../copy";
 // Scene layout (D3 sections 2, 4 and 5): header, scene canvas,
 // flow action area. The canvas is a relatively positioned container
 // sized to the displayed background image with an invariant aspect
@@ -199,6 +200,7 @@ function SceneCanvas({
     setStatus("failed");
   };
 
+  const t = useRendererText();
   const loaded = status === "loaded";
   const loadFailed = status === "failed";
 
@@ -225,8 +227,7 @@ function SceneCanvas({
     return (
       <>
         <div className="lf-scene-error" role="alert">
-          Scene background failed to load. Positioned elements are hidden
-          until the background can be displayed.
+          {t("Scene background failed to load. Positioned elements are hidden until the background can be displayed.")}
         </div>
         <FlowArea
           view={view}
@@ -259,7 +260,7 @@ function SceneCanvas({
         />
         {!loaded ? (
           <div className="lf-scene-loading" role="status">
-            Loading scene background…
+            {t("Loading scene background…")}
           </div>
         ) : (
           positioned.map((element) => (
@@ -303,6 +304,7 @@ export function SceneLayout({
   onSelect,
   selectedId,
 }: LayoutProps) {
+  const t = useRendererText();
   const layout = view.page.layout;
   const aspectRatio = layout.aspectRatio ?? 1;
   const background =
@@ -329,8 +331,7 @@ export function SceneLayout({
       {background === undefined ? (
         <>
           <div className="lf-scene-error" role="alert">
-            Scene background unavailable. Positioned elements are hidden
-            until the background can be displayed.
+            {t("Scene background unavailable. Positioned elements are hidden until the background can be displayed.")}
           </div>
           <FlowArea
             view={view}
@@ -348,8 +349,7 @@ export function SceneLayout({
         background.height !== expectedHeight ? (
         <>
           <div className="lf-scene-error" role="alert">
-            Scene background failed to load. Positioned elements are hidden
-            until the background can be displayed.
+            {t("Scene background failed to load. Positioned elements are hidden until the background can be displayed.")}
           </div>
           <FlowArea
             view={view}

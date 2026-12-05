@@ -1,3 +1,4 @@
+import { playStatus, usePlayText } from "./application/play-copy";
 import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { LoreFrameClient } from "./api";
 import { ApplicationToolbar, RouteControls } from "./application/chrome";
@@ -19,6 +20,7 @@ function Product() {
   const route = useSyncExternalStore(navigation.subscribe, navigation.getSnapshot);
   const failure = useSyncExternalStore(cleanup.subscribe, cleanup.getSnapshot);
   const { copy } = useLocale();
+  const t = usePlayText();
   useEffect(navigation.attach, [navigation]);
 
   return <ApplicationToolbar.Provider value={<RouteControls navigation={navigation} route={route} />}>
@@ -29,7 +31,7 @@ function Product() {
     </Suspense> :
       <AppShell title="LoreFrame" wide>
         {failure ? <div role="alert" className="ed-panel">
-          <p>{copy.cleanupFailed} {failure.sessionId}: {failure.message}</p>
+          <p>{copy.cleanupFailed} {failure.sessionId}: {playStatus(t, failure.message)}</p>
           <button type="button" className="ed-button" onClick={() => void cleanup.retry(failure)}>{copy.retryClose}</button>
         </div> : null}
         {route.kind === "gallery" ? <Gallery client={client} navigation={navigation} /> :

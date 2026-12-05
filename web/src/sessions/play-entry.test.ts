@@ -25,6 +25,27 @@ function setup() {
 }
 
 describe("play entry", () => {
+  it("hands off a restart only after an explicit successful close", async () => {
+    const { entry, create, close, onClose } = setup();
+    const detach = entry.attach();
+    const restart = vi.fn();
+    await vi.waitFor(() => expect(entry.getSnapshot().result).toBe(created));
+
+    close.mockRejectedValueOnce(new ApiError(409, { code: "busy", message: "not closed" }));
+    await entry.close(() => true, restart);
+    expect(entry.getSnapshot().result).toBe(created);
+    expect(restart).not.toHaveBeenCalled();
+
+    await entry.close(() => true, restart);
+    expect(entry.getSnapshot().result).toBeNull();
+    expect(restart).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledTimes(1);
+    detach();
+    await Promise.resolve();
+    expect(close.mock.calls).toEqual([["play"], ["play"]]);
+  });
+
   it("keeps one creation and does not close it during synchronous effect replay", async () => {
     const { entry, create, close } = setup();
     const firstDetach = entry.attach();

@@ -8,6 +8,7 @@
 // views surface a controlled error; never silently substitute
 // another kind.
 
+import { identityRendererText, RendererCopy, type RendererText } from "./copy";
 import type { ReactNode } from "react";
 import type { AssetResolver } from "./assets";
 import type { RenderMode } from "./components/ElementComponents";
@@ -26,6 +27,7 @@ export interface PageRendererProps {
   conversation?: ReactNode;
   /** Composer control (chat layout, player mode only). */
   composer?: ReactNode;
+  text?: RendererText;
 }
 
 export function PageRenderer({
@@ -37,6 +39,7 @@ export function PageRenderer({
   selectedId,
   conversation,
   composer,
+  text = identityRendererText,
 }: PageRendererProps) {
   let parsed;
   try {
@@ -53,7 +56,7 @@ export function PageRenderer({
         : "invalid PageView";
     return (
       <div className="lf-error" role="alert">
-        Cannot render this page: {message}
+        {text("Cannot render this page:")} {message}
       </div>
     );
   }
@@ -62,24 +65,26 @@ export function PageRenderer({
   if (!Layout) {
     return (
       <div className="lf-error" role="alert">
-        Cannot render this page: unsupported layout{" "}
+        {text("Cannot render this page:")} {text("unsupported layout")}{" "}
         {JSON.stringify(parsed.page.layout.kind)}
       </div>
     );
   }
 
   return (
-    <div className="lf-page">
-      <Layout
-        view={parsed}
-        mode={mode}
-        assetResolver={assetResolver}
-        onActivate={onActivate}
-        onSelect={onSelect}
-        selectedId={selectedId}
-        conversation={conversation}
-        composer={composer}
-      />
-    </div>
+    <RendererCopy.Provider value={text}>
+      <div className="lf-page">
+        <Layout
+          view={parsed}
+          mode={mode}
+          assetResolver={assetResolver}
+          onActivate={onActivate}
+          onSelect={onSelect}
+          selectedId={selectedId}
+          conversation={conversation}
+          composer={composer}
+        />
+      </div>
+    </RendererCopy.Provider>
   );
 }

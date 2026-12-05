@@ -72,11 +72,12 @@ test("creates only on explicit Start, retries the same creation, and preserves t
     await route.abort();
   }, { times: 1 });
   await page.getByRole("button", { name: "Start", exact: true }).click();
+  const created = page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/play-sessions" && response.request().method() === "POST" && response.ok());
   await page.getByRole("button", { name: "Retry the same request" }).click();
+  const { sessionId: id } = await (await created).json();
   const player = page.getByRole("region", { name: "Interactive player" });
   await expect(player).toBeVisible();
-  const sessionLabel = page.getByText(/Play session .*dialogue session/);
-  const id = (await sessionLabel.innerText()).match(/Play session ([^;]+);/)?.[1];
   expect(id).toBeTruthy();
   expect(bodies).toHaveLength(2);
   expect(bodies[0]).toBe(bodies[1]);
@@ -84,7 +85,9 @@ test("creates only on explicit Start, retries the same creation, and preserves t
 
   await page.getByLabel("Language").selectOption("zh-CN");
   await page.getByLabel("外观:").selectOption("dark");
+  await page.getByText("会话诊断详情", { exact: true }).click();
   await expect(page.getByText(new RegExp(`游玩会话 ${id}`))).toBeVisible();
+  await page.getByText("会话诊断详情", { exact: true }).click();
   expect(bodies).toHaveLength(2);
   const deletes: string[] = [];
   page.on("request", request => { if (request.method() === "DELETE") deletes.push(request.url()); });
@@ -96,7 +99,7 @@ test("creates only on explicit Start, retries the same creation, and preserves t
   await page.evaluate(() => window.history.back());
   await declined;
   await expect(page).toHaveURL(new RegExp(`/play/${workId}$`));
-  await expect(player).toBeVisible();
+  await expect(page.getByRole("region", { name: "互动玩家" })).toBeVisible();
   expect(deletes).toHaveLength(0);
   expect((await request.get(`/api/play-sessions/${id}`)).ok()).toBeTruthy();
 

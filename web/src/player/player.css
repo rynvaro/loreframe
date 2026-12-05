@@ -1,41 +1,55 @@
 .lf-player {
   display: grid;
-  gap: .75rem;
+  gap: var(--lf-space-3);
   min-width: 0;
 }
-
-.lf-player > *, .lf-player-inspection {
-  min-width: 0;
+.lf-player > *, .lf-player-stage > *, .lf-player-tools > *, .lf-player-inspection { min-width: 0; overflow-wrap: anywhere; }
+.lf-player-stage { display: grid; gap: var(--lf-space-3); align-items: start; }
+.lf-player-page, .lf-player-scene-journal, .lf-player-status, .lf-player-tools > details {
+  background: var(--lf-surface);
+  border: 1px solid var(--lf-border);
+  border-radius: var(--lf-radius);
+  padding: clamp(.65rem, 2vw, 1rem);
+}
+.lf-player-kicker { margin: 0 0 .4rem; color: var(--lf-text-muted); font-size: .75rem; letter-spacing: .08em; text-transform: uppercase; font-weight: 700; }
+.lf-player-page .lf-page { padding: 0; border: 0; background: transparent; }
+.lf-player .lf-chat-feed { max-height: min(46vh, 27rem); overflow-y: auto; overscroll-behavior: contain; }
+.lf-player .lf-chat-feed:focus-visible { outline: 2px solid var(--lf-accent); outline-offset: 2px; }
+.lf-player-feed { list-style: none; display: grid; gap: .55rem; padding: 0; margin: .35rem 0; white-space: pre-wrap; }
+.lf-player-voice, .lf-player-event, .lf-player-feedback {
+  padding: .65rem .8rem;
+  border-radius: var(--lf-radius);
+  background: var(--lf-surface);
+  border: 1px solid var(--lf-border);
   overflow-wrap: anywhere;
 }
-
-.lf-player-feed {
-  padding-inline-start: 1.4rem;
-  white-space: pre-wrap;
-}
-
-.lf-player-compose {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: .5rem;
-}
-
-.lf-player-compose label {
-  flex: 1 1 12rem;
-}
-
+.lf-player-voice { width: fit-content; max-width: min(92%, 55ch); }
+.lf-player-you { justify-self: end; background: var(--lf-surface-muted); }
+.lf-player-event { border: none; color: var(--lf-text-muted); font-size: .9rem; }
+.lf-player-feedback { margin: 0 0 .6rem; border-inline-start: .2rem solid var(--lf-accent); }
+.lf-player-compose { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; }
+.lf-player-compose label { flex: 1 1 12rem; color: var(--lf-text-muted); }
 .lf-player-compose textarea {
   box-sizing: border-box;
   display: block;
   width: 100%;
-  background: var(--lf-surface, Canvas);
-  color: var(--lf-text, CanvasText);
+  padding: .5rem;
+  border: 1px solid var(--lf-border);
+  border-radius: var(--lf-radius);
+  background: var(--lf-surface);
+  color: var(--lf-text);
   font: inherit;
 }
+.lf-player-compose button { min-height: 2.6rem; }
+.lf-player-tools { display: grid; gap: .5rem; }
+.lf-player summary { cursor: pointer; }
+.lf-player-inspection pre { max-height: 20rem; overflow: auto; white-space: pre-wrap; }
+.lf-player-status p { margin: .2rem 0; }
+.lf-player-status .ed-actions:empty { display: none; }
 
-.lf-player-inspection pre {
-  max-height: 20rem;
-  overflow: auto;
-  white-space: pre-wrap;
+@media (min-width: 65rem) {
+  .lf-public-play .lf-player-stage-scene:has(.lf-player-scene-journal) {
+    grid-template-columns: minmax(0, 3fr) minmax(13rem, 1fr);
+  }
+  .lf-public-play .lf-player-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

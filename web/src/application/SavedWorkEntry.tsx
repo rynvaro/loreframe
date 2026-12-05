@@ -1,3 +1,4 @@
+import { playStatus, usePlayText } from "./play-copy";
 import { createDepartureConsent } from "./departure-consent";
 import { useEffect, useRef, useState } from "react";
 import { describeApiError, type FrozenRequest, type LoreFrameClient, type WorkSummary } from "../api";
@@ -11,11 +12,13 @@ export function SavedWorkEntry({ workId, client, navigation, onCleanupFailed }: 
   workId: string; client: LoreFrameClient; navigation: Navigation; onCleanupFailed: (failure: CleanupFailure) => void;
 }) {
   const { copy } = useLocale();
+  const t = usePlayText();
   const [work, setWork] = useState<WorkSummary | null>(null);
   const [problem, setProblem] = useState<{ start: boolean; detail: string } | null>(null);
   const [lookup, setLookup] = useState(0);
   const [launching, setLaunching] = useState(false);
-  const [revisionId, setRevisionId] = useState<string | null>(null);
+  const [launch, setLaunch] = useState<{ serial: number; revisionId: string } | null>(null);
+  const serial = useRef(0);
   const [hasStarted, setHasStarted] = useState(false);
   const risk = useRef<FrozenRequest | null>(null);
   const live = useRef<object | null>(null);
@@ -57,7 +60,7 @@ export function SavedWorkEntry({ workId, client, navigation, onCleanupFailed }: 
       live.current = request;
       setWork(latest);
       setHasStarted(true);
-      setRevisionId(latest.headRevisionId);
+      setLaunch({ serial: ++serial.current, revisionId: latest.headRevisionId });
     } catch (error) {
       if (explicitRead.current === request) setProblem({ start: true, detail: describeApiError(error) });
     } finally {
@@ -68,33 +71,55 @@ export function SavedWorkEntry({ workId, client, navigation, onCleanupFailed }: 
     }
   };
 
-  return <>
-    <p className="lf-entry-link"><RouteLink path="/" navigation={navigation}>{copy.gallery}</RouteLink></p>
-    <section className="ed-panel" aria-label={copy.playEntry}>
-      {work ? <><h2>{work.title}</h2><p>{copy.savedRevision}: {work.headRevisionId}</p></> : null}
+  const finish = () => {
+    live.current = null;
+    risk.current = null;
+    setLaunch(null);
+  };
+
+  return <div className="lf-public-play">
+    <p className="lf-entry-link"><RouteLink path="/" navigation={navigation}>
+      <span aria-hidden="true">‹ </span>{t("Back to stories")}
+    </RouteLink></p>
+    {!launch ? <section className="ed-panel lf-play-intro" aria-label={copy.playEntry}>
+      {work ? <>
+        <p className="lf-player-kicker">{t("Interactive story")}</p>
+        <h2>{work.title}</h2>
+        <p>{t("Start a new session from the latest saved revision.")}</p>
+      </> : null}
       {!work && !problem ? <p role="status">{copy.loadingWork}</p> : null}
       {problem ? <div role="alert">
-        <p>{problem.start ? copy.startFailed : copy.workFailed} {problem.detail}</p>
+        <p>{problem.start ? copy.startFailed : copy.workFailed} {playStatus(t, problem.detail)}</p>
         {!problem.start ? <button type="button" className="ed-button" onClick={() => {
           setProblem(null);
           setLookup(value => value + 1);
         }}>{copy.retry}</button> : null}
       </div> : null}
-      {work && !revisionId ? <>
+      {work ? <>
         <button type="button" className="ed-button ed-button-primary" disabled={launching} onClick={() => void start()}>
           {hasStarted ? copy.restart : copy.start}
         </button>
         {launching ? <p role="status">{copy.preparing}</p> : null}
+        <details className="lf-play-identifiers">
+          <summary>{t("Session details")}</summary>
+          <p className="ed-status">{copy.savedRevision} {work.headRevisionId}.</p>
+        </details>
       </> : null}
-    </section>
-    {revisionId ? <PlayEntry client={client} workId={workId} revisionId={revisionId}
-      onClose={() => {
-        live.current = null;
-        risk.current = null;
-        setRevisionId(null);
+    </section> : null}
+    {launch ? <PlayEntry
+      key={launch.serial}
+      client={client}
+      workId={workId}
+      revisionId={launch.revisionId}
+      storyTitle={work?.title}
+      presentation="public"
+      onClose={finish}
+      onRestart={() => {
+        finish();
+        void start();
       }}
       onCreationRisk={request => { risk.current = request; }}
       onCleanupFailed={onCleanupFailed}
     /> : null}
-  </>;
+  </div>;
 }

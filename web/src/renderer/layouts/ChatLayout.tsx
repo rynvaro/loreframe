@@ -7,7 +7,8 @@
 // character's initial as a safe fallback when the avatar is absent
 // or its bytes fail to load.
 
-import { useState } from "react";
+import { useRendererText } from "../copy";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ElementRenderer } from "../ElementRenderer";
 import type { AssetResolver } from "../assets";
 import type { CharacterDisplay } from "../types";
@@ -63,7 +64,15 @@ export function ChatLayout({
   conversation,
   composer,
 }: LayoutProps) {
+  const t = useRendererText();
   const character = view.character;
+  const feedRef = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
+  useLayoutEffect(() => {
+    const feed = feedRef.current;
+    // Follow new replies only if the reader was already at the end.
+    if (mode === "player" && feed && followLatest.current) feed.scrollTop = feed.scrollHeight;
+  }, [conversation, mode]);
   return (
     <div className="lf-chat">
       <header className="lf-page-header">
@@ -78,10 +87,14 @@ export function ChatLayout({
           </span>
         )}
       </header>
-      <div className="lf-chat-feed" aria-label="Conversation">
+      <div className="lf-chat-feed" ref={feedRef} role="region" aria-label={t("Conversation")}
+        tabIndex={mode === "player" ? 0 : undefined}
+        onScroll={mode === "player" ? ({ currentTarget: feed }) => {
+          followLatest.current = feed.scrollHeight - feed.clientHeight - feed.scrollTop <= 4;
+        } : undefined}>
         {conversation ?? (
           <p className="lf-chat-feed-empty">
-            No conversation yet. The controller supplies the feed.
+            {t("No conversation yet. The controller supplies the feed.")}
           </p>
         )}
       </div>

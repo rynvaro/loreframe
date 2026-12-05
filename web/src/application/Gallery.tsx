@@ -1,3 +1,4 @@
+import { playStatus, usePlayText } from "./play-copy";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { describeApiError, type LoreFrameClient, type WorkSummary } from "../api";
 import { RouteLink } from "./chrome";
@@ -13,6 +14,7 @@ function CoverPlaceholder() {
 
 export function Gallery({ client, navigation }: { client: LoreFrameClient; navigation: Navigation }) {
   const { copy } = useLocale();
+  const t = usePlayText();
   const [works, setWorks] = useState<WorkSummary[]>([]);
   const [next, setNext] = useState<string>();
   const [failed, setFailed] = useState<{ message: string; cursor?: string } | null>(null);
@@ -41,27 +43,49 @@ export function Gallery({ client, navigation }: { client: LoreFrameClient; navig
     return () => { activeRequest.current = null; };
   }, [load]);
 
-  return <section aria-labelledby="saved-works-heading">
-    <h2 id="saved-works-heading">{copy.savedWorks}</h2>
-    <p>{copy.chooseWork}</p>
-    {loading ? <p role="status">{copy.loadingWorks}</p> : null}
-    {failed ? <div role="alert">
-      <p>{copy.worksFailed} {failed.message}</p>
-      <button type="button" className="ed-button" onClick={() => load(failed.cursor)}>{copy.retry}</button>
-    </div> : null}
-    {!loading && !failed && !works.length ? <div className="ed-panel">
-      <p>{copy.emptyWorks}</p>
-      <RouteLink path="/studio" navigation={navigation}>{copy.enterStudio}</RouteLink>
-    </div> : null}
-    {works.length > 0 ? <ul className="lf-work-gallery">
-      {works.map(work => <li key={work.workId} className="ed-panel lf-work-card">
-        <CoverPlaceholder />
-        <h3>{work.title}</h3>
-        <RouteLink path={playPath(work.workId)} navigation={navigation} label={`${copy.play}: ${work.title}`}>{copy.play}</RouteLink>
-      </li>)}
-    </ul> : null}
-    {next && !failed ? <button type="button" className="ed-button" disabled={loading} onClick={() => load(next)}>
-      {copy.moreWorks}
-    </button> : null}
-  </section>;
+  return <div className="lf-gallery">
+    <section className="lf-gallery-hero">
+      <div>
+        <p className="lf-gallery-eyebrow">{t("The story collection")}</p>
+        <h2>{t("A world of stories awaits.")}</h2>
+        <p>{t("Choose a story, meet its characters and discover what happens next.")}</p>
+        <p className="ed-status">{t("Saved stories · Play at your own pace")}</p>
+      </div>
+      <CoverPlaceholder />
+    </section>
+    <div className="lf-gallery-body">
+      <section aria-labelledby="saved-works-heading">
+        <h2 id="saved-works-heading">{copy.savedWorks}</h2>
+        {loading ? <p role="status">{copy.loadingWorks}</p> : null}
+        {failed ? <div role="alert">
+          <p>{copy.worksFailed} {playStatus(t, failed.message)}</p>
+          <button type="button" className="ed-button" onClick={() => load(failed.cursor)}>{copy.retry}</button>
+        </div> : null}
+        {!loading && !failed && !works.length ? <div className="ed-panel">
+          <p>{copy.emptyWorks}</p>
+          <RouteLink path="/studio" navigation={navigation}>{copy.enterStudio}</RouteLink>
+        </div> : null}
+        {works.length > 0 ? <ul className="lf-work-gallery">
+          {works.map(work => <li key={work.workId} className="ed-panel lf-work-card">
+            <CoverPlaceholder />
+            <h3>{work.title}</h3>
+            <p className="ed-status">{t("Interactive story")}</p>
+            <RouteLink path={playPath(work.workId)} navigation={navigation} label={`${copy.play}: ${work.title}`}>{t("Play story")}</RouteLink>
+          </li>)}
+        </ul> : null}
+        {next && !failed ? <button type="button" className="ed-button" disabled={loading} onClick={() => load(next)}>
+          {copy.moreWorks}
+        </button> : null}
+      </section>
+      <aside className="ed-panel lf-gallery-guide">
+        <h2>{t("How to play")}</h2>
+        <ol>
+          <li>{t("Choose a saved story.")}</li>
+          <li>{t("Talk to characters and explore scenes.")}</li>
+          <li>{t("Make choices and see the consequences.")}</li>
+        </ol>
+        <RouteLink path="/studio" navigation={navigation}>{t("Open Creator Studio")}</RouteLink>
+      </aside>
+    </div>
+  </div>;
 }

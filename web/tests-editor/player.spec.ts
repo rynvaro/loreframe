@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 
 test("plays a saved revision, navigates in the same session, and shows committed dialogue and diagnostics", async ({ page, request }) => {
   const created = await request.post("/api/works", { data: {
@@ -174,4 +176,203 @@ test("does not resend a committed capacity-limited reply after a failed feed ref
   await expect(composer).toHaveValue("");
   await expect(player.getByRole("alert")).toHaveCount(0);
   expect(posts).toBe(1);
+});
+
+async function capturePlayer(page: Page, name: string) {
+  const dir = process.env.LORE_PLAYER_EVIDENCE;
+  if (!dir) return;
+  mkdirSync(dir, { recursive: true });
+  await page.screenshot({ path: join(dir, name + ".png"), animations: "disabled" });
+}
+
+test.describe("public player experience", () => {
+  test.use({ viewport: { width: 1440, height: 960 }, hasTouch: true });
+
+  test("plays directly from the gallery, preserves a held action across preferences, and restarts explicitly", async ({ page, request }) => {
+    const made = await request.post("/api/works", { data: {
+      requestId: randomUUID(), title: "The Bookshop Letter", opening: "Mira welcomes you to the bookshop.",
+      character: { name: "Mira", persona: "A patient bookseller." },
+    } });
+    expect(made.ok(), await made.text()).toBeTruthy();
+    const { workId, revisionId } = await made.json();
+    const edited = await request.post(`/api/works/${workId}/revisions`, { data: {
+      requestId: randomUUID(), baseRevisionId: revisionId,
+      operations: [
+        { op: "upsert_asset", id: "art", asset: { kind: "image", catalogId: "bookshop_v1" } },
+        { op: "upsert_page", id: "room", page: { title: "Bookshop · Afternoon", layout: { kind: "scene", backgroundAssetId: "art", aspectRatio: 1.5 } } },
+        { op: "upsert_action", id: "open", action: { effects: [{ kind: "navigate", pageId: "room" }, { kind: "notify", text: "The parcel is on the table." }] } },
+        { op: "upsert_action", id: "return", action: { effects: [{ kind: "navigate", pageId: "chat" }] } },
+        { op: "upsert_element", pageId: "chat", element: { id: "open", kind: "button", actionId: "open", label: "Inspect the parcel" } },
+        { op: "upsert_element", pageId: "room", element: { id: "return", kind: "hotspot", actionId: "return", label: "Return to conversation", rect: { x: .12, y: .12, width: .3, height: .3 } } },
+      ],
+    } });
+    expect(edited.ok(), await edited.text()).toBeTruthy();
+    const saved = await edited.json();
+    const posts: string[] = [];
+    page.on("request", req => {
+      if (req.method() === "POST" && new URL(req.url()).pathname === "/api/play-sessions") posts.push(req.postData() ?? "");
+    });
+
+    await page.goto("/");
+    const card = page.getByRole("link", { name: "Play: The Bookshop Letter", exact: true });
+    await expect(card).toBeVisible();
+    await capturePlayer(page, "player-gallery-desktop");
+    await card.press("Enter");
+    await expect(page).toHaveURL(new RegExp(`/play/${workId}$`));
+    expect(posts).toHaveLength(0);
+    const introRevision = page.getByText(`Saved revision ${saved.revisionId}.`, { exact: true });
+    await expect(introRevision).toBeHidden();
+    await page.getByText("Session details", { exact: true }).press("Enter");
+    await expect(introRevision).toBeVisible();
+    const created = page.waitForResponse(response =>
+      new URL(response.url()).pathname === "/api/play-sessions" && response.request().method() === "POST" && response.ok());
+    await page.getByRole("button", { name: "Start", exact: true }).press("Enter");
+    const session = await (await created).json();
+    const player = page.getByRole("region", { name: "Interactive player" });
+    await expect(player.getByText("Mira welcomes you to the bookshop.", { exact: false })).toHaveCount(1);
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(posts[0])).toMatchObject({ workId, revisionId: saved.revisionId });
+    const details = page.locator("details.lf-play-identifiers");
+    await expect(details).not.toHaveAttribute("open");
+    for (const id of [saved.revisionId, session.sessionId, session.dialogueSessionId]) {
+      expect(id).toBeTruthy();
+      await expect(page.getByText(id, { exact: false })).toBeHidden();
+    }
+    await details.locator("summary").press("Enter");
+    for (const id of [saved.revisionId, session.sessionId, session.dialogueSessionId]) {
+      await expect(details.getByText(id, { exact: false })).toBeVisible();
+    }
+    await details.locator("summary").press("Enter");
+    await expect(page.getByText("Local dialogue inspection", { exact: true })).toHaveJSProperty("tagName", "SUMMARY");
+    await expect(page.locator(".lf-player-inspection")).not.toHaveAttribute("open");
+    await capturePlayer(page, "player-chat-desktop");
+
+    let ready!: () => void;
+    let release!: () => void;
+    const received = new Promise<void>(resolve => { ready = resolve; });
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/play-sessions/*/actions", async route => {
+      const response = await route.fetch();
+      expect(response.ok(), await response.text()).toBeTruthy();
+      ready();
+      await hold;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await player.getByRole("button", { name: "Inspect the parcel" }).press("Enter");
+    await received;
+    try {
+      await page.getByLabel("Language").selectOption("zh-CN");
+      await page.getByLabel("外观:").selectOption("dark");
+      await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
+      await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+      const localized = page.getByRole("region", { name: "互动玩家" });
+      await expect(localized.getByRole("button", { name: "Inspect the parcel" })).toBeDisabled();
+      await expect(details.locator("summary")).toHaveText("会话诊断详情");
+      await details.locator("summary").press("Enter");
+      await expect(details.getByText(session.sessionId, { exact: false })).toBeVisible();
+      await details.locator("summary").press("Enter");
+      expect(posts).toHaveLength(1);
+    } finally { release(); }
+    const localized = page.getByRole("region", { name: "互动玩家" });
+    await expect(localized.getByRole("heading", { name: "Bookshop · Afternoon" })).toBeVisible();
+    await expect(localized.getByRole("status").filter({ hasText: "The parcel is on the table." })).toBeVisible();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+    const art = localized.locator(".lf-scene-background");
+    await expect(art).toBeVisible();
+    await expect.poll(() => art.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+    const dimensions = await art.evaluate((element: HTMLImageElement) => ({
+      drawn: element.clientWidth / element.clientHeight, approved: element.naturalWidth / element.naturalHeight,
+    }));
+    expect(dimensions.drawn).toBeCloseTo(dimensions.approved, 1);
+    await capturePlayer(page, "player-scene-mobile-zh");
+    await localized.getByRole("button", { name: "Return to conversation" }).tap();
+    await expect(localized.getByText("Mira welcomes you to the bookshop.", { exact: false })).toHaveCount(1);
+    await expect(localized.getByLabel("发给角色的消息")).toBeVisible();
+    expect(posts).toHaveLength(1);
+
+    const advance = await request.post(`/api/works/${workId}/revisions`, { data: {
+      requestId: randomUUID(), baseRevisionId: saved.revisionId, operations: [{ op: "set_title", title: "The Second Letter" }],
+    } });
+    expect(advance.ok(), await advance.text()).toBeTruthy();
+    const next = await advance.json();
+    page.once("dialog", dialog => dialog.dismiss());
+    await page.getByRole("button", { name: "重新开始", exact: true }).tap();
+    await details.locator("summary").tap();
+    await expect(details.getByText(session.sessionId, { exact: false })).toBeVisible();
+    expect(posts).toHaveLength(1);
+
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", { name: "重新开始", exact: true }).tap();
+    await expect(page.getByRole("heading", { name: "The Second Letter" })).toBeVisible();
+    await expect(localized.getByLabel("发给角色的消息")).toBeVisible();
+    await expect(details).not.toHaveAttribute("open");
+    await expect.poll(() => posts.length).toBe(2);
+    expect(JSON.parse(posts[1])).toMatchObject({ workId, revisionId: next.revisionId });
+    expect((await request.get(`/api/play-sessions/${session.sessionId}`)).status()).toBe(404);
+  });
+
+  test("scrolls committed history with keyboard and touch without interrupting reading", async ({ page, request }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const made = await request.post("/api/works", { data: {
+      requestId: randomUUID(), title: "A long conversation", opening: "Welcome to the library.",
+      character: { name: "Mira", persona: "A patient librarian." },
+    } });
+    expect(made.ok(), await made.text()).toBeTruthy();
+    const { workId } = await made.json();
+    await page.goto(`/play/${workId}`);
+    await page.getByRole("button", { name: "Start", exact: true }).click();
+
+    const feed = page.getByRole("region", { name: "Conversation", exact: true });
+    const composer = page.getByLabel("Message to character");
+    const send = page.getByRole("button", { name: "Send to character" });
+    const scrollTop = () => feed.evaluate(element => element.scrollTop);
+    const distanceFromEnd = () => feed.evaluate(element => element.scrollHeight - element.clientHeight - element.scrollTop);
+    const submit = async (turn: number) => {
+      await composer.fill(`Library note ${turn}: ${"Tell me a little more about this place. ".repeat(6)}`);
+      await send.click();
+      await expect(feed.getByText("Hello there.", { exact: false })).toHaveCount(turn);
+      await expect(composer).toHaveValue("");
+    };
+
+    await submit(1);
+    await submit(2);
+    await submit(3);
+    await expect.poll(scrollTop).toBeGreaterThan(100);
+    await expect.poll(distanceFromEnd).toBeLessThanOrEqual(4);
+    await composer.press("Shift+Tab");
+    await expect(feed).toBeFocused();
+    await feed.press("Home");
+    await expect.poll(scrollTop).toBe(0);
+    await submit(4);
+    await expect.poll(scrollTop).toBe(0);
+    await feed.press("End");
+    await expect.poll(distanceFromEnd).toBeLessThanOrEqual(4);
+    await expect(feed.getByText("Hello there.", { exact: false }).last()).toBeInViewport();
+
+    await feed.scrollIntoViewIfNeeded();
+    const box = (await feed.boundingBox())!;
+    const x = Math.round(box.x + box.width / 2);
+    const touch = await page.context().newCDPSession(page);
+    const swipe = async (start: number, distance: number) => {
+      const y = Math.round(box.y + box.height * start);
+      await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      for (let step = 1; step <= 8; step++) {
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchMove", touchPoints: [{ x, y: Math.round(y + distance * step / 8) }],
+        });
+      }
+      await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    try {
+      await swipe(.25, 135);
+      await expect.poll(distanceFromEnd).toBeGreaterThan(50);
+      await swipe(.8, -240);
+      await expect.poll(distanceFromEnd).toBeLessThanOrEqual(4);
+    } finally {
+      await touch.detach();
+    }
+  });
 });
