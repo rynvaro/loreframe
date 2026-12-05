@@ -7,7 +7,7 @@
   <p>Imagine worlds. Shape stories. Play possibilities.</p>
 </div>
 
-> **Status:** Early development. The project is currently in its design and initialization phase. The capabilities below describe the intended scope, not implemented features.
+> **Status:** Foundation implemented (T01–T06, 6 of 14 tasks merged). The work model, change engine, SQLite repository, player runtime/PageView and Axiom foundation are available at the Go package level. Character/creator integration, HTTP APIs and the editor/player UI are still in development. Full real-provider and browser acceptance remains outstanding; see the [roadmap](docs/roadmap.md).
 
 ## What is Loreframe?
 
@@ -45,14 +45,15 @@ Loreframe is intended to build on [Axiom](https://github.com/rynvaro/axiom), an 
 
 Axiom handles generic model and tool execution. Loreframe owns storytelling-specific data, editing policy, scene rendering, and player state. The two projects evolve independently.
 
-## Initial roadmap
+## Implementation status
 
-- [ ] Define the work model and its versioning contract.
-- [ ] Implement a minimal player runtime and scene renderer.
-- [ ] Integrate Axiom and a real model provider.
-- [ ] Build the AI-assisted editing and change approval flow.
-- [ ] Add worldbook matching and context inspection.
-- [ ] Deliver an end-to-end playable example.
+- [x] T01–T06: project initialization, authored work/catalog, change engine, SQLite work services, player runtime/PageView, Axiom foundation.
+- [ ] T07–T09 and T11: character dialogue/worldbook, creator proposals, work/preview API and shared renderer (independently ready).
+- [ ] T10: creator and player session API.
+- [ ] T12–T13: editor and player UI, with shared System/Light/Dark appearance.
+- [ ] T14: end-to-end playable example and real-provider acceptance.
+
+Task completion means the scoped implementation PR is merged; it does not establish that later integration checks have passed.
 
 ## Design documents
 
@@ -126,7 +127,16 @@ layout/placement combinations are rejected), R-09 and S-09 (missing, corrupt
 or traversing assets fail clearly; digests pin approved bytes), S-13 for work
 schema versions, and the backend half of R-11 (descriptors and validator
 agree by construction; the frontend half belongs to T11). Historical
-revision retention and DB schema versions belong to T04.
+revision retention and DB schema versions are now implemented by T04.
+
+## Implemented backend foundations
+
+- `internal/work`: owned typed operation batches, final candidate validation, deterministic bounded diffs and work/revision/proposal services.
+- `internal/storage`: SQLite migrations, immutable revisions, atomic head compare-and-set, proposal approval/rejection, durable request-only and exact-origin replay, bounded list pages.
+- `internal/player`: pinned revision sessions, atomic actions, shared action/message request records, lifecycle fencing and display-safe PageView. Golden examples: [`chat.json`](internal/player/testdata/pageview/chat.json) and [`shop.json`](internal/player/testdata/pageview/shop.json). Dialogue integration is still pending; fake-dialogue tests do not establish live model behavior.
+- `internal/agent`: pinned Axiom runtime, request enrichment wrapper, provider bounds and opt-in trace foundation. Actual character/creator workflows and integrated terminal reconciliation are downstream tasks.
+
+The executable loads the approved catalog and migrates SQLite at startup; `/healthz` remains the available health endpoint. The frontend is still a scaffold, not a working editor/player. Keep API keys server-side.
 
 ## Dependency pins
 

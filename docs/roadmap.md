@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: D1–D8 accepted and merged in PR #1; review follow-ups #2–#7 resolved in PR #8. Implementation issues are created; implementation has not started. The implementation milestones below are verification gates, not mandatory serial stages. Priorities are dependency order, not delivery commitments. Keep design review separate from implementation and use small Issues/PRs. No Axiom Vision expansion is a prerequisite.
+Status: D1–D8 accepted and merged in PR #1; review follow-ups #2–#7 resolved in PR #8. T01–T06 are merged (6/14); T07, T08, T09 and T11 are ready. Appearance design R-12 was accepted in PR #34. Full integration and live-provider verification are still pending. The implementation milestones below are verification gates, not mandatory serial stages. Priorities are dependency order, not delivery commitments. Keep design review separate from implementation and use small Issues/PRs. No Axiom Vision expansion is a prerequisite.
 
 ## Milestone 0 — design baseline
 
@@ -19,20 +19,22 @@ Status: D1–D8 accepted and merged in PR #1; review follow-ups #2–#7 resolved
 - [x] Confirm Go + React/TypeScript + SQLite and Axiom source-inspection baseline effbb06. Actual dependency pin/build (T01) and combined-main regression/provider verification (T06) are implementation tasks, not design-merge prerequisites.
 - [x] Establish all fourteen [implementation issues](design/implementation-plan.md#3-dependency-based-work-breakdown) with prerequisite links.
 
-The [implementation plan](design/implementation-plan.md#3-dependency-based-work-breakdown) is the authoritative task-to-Issue mapping and dependency reference. The milestones below are integration/acceptance gates, not serial implementation barriers. The [issue backlog](https://github.com/rynvaro/loreframe/issues) tracks execution. T01 is ready but intentionally not started until maintainer authorization.
+The [implementation plan](design/implementation-plan.md#3-dependency-based-work-breakdown) is the authoritative task-to-Issue mapping and dependency reference. The milestones below are integration/acceptance gates, not serial implementation barriers. The [issue backlog](https://github.com/rynvaro/loreframe/issues) tracks execution. Implementation is authorized and underway. Merged task PRs are evidence of scoped implementation, not a claim of integrated acceptance.
 
 ## Implementation foundation — T01 and T06
 
-- [ ] [T01 / #9](https://github.com/rynvaro/loreframe/issues/9): initialize reproducible Go/React project, dependency pin, configuration, Makefile and local build/test/lint commands. No GitHub Actions or hosted CI.
-- [ ] [T06 / #15](https://github.com/rynvaro/loreframe/issues/15): independently verify pinned Axiom build, regression, fake-provider contracts, resource limits and opt-in real-provider smoke. May progress alongside T02.
+- [x] [T01 / #9](https://github.com/rynvaro/loreframe/issues/9): initialize reproducible Go/React project, dependency pin, configuration, Makefile and local build/test/lint commands. No GitHub Actions or hosted CI.
+- [x] [T06 / #15](https://github.com/rynvaro/loreframe/issues/15): pinned Axiom foundation, fake-provider contracts and scoped resource-limit verification merged.
+- [ ] Configured live-provider smoke and combined-main/integrated verification; do not infer live success from T06's fake-provider tests.
 
 ## Milestone 1 — work definition and revision repository (T02–T04)
 
 Related implementation issues: [T02 / #11](https://github.com/rynvaro/loreframe/issues/11), [T03 / #12](https://github.com/rynvaro/loreframe/issues/12), [T04 / #13](https://github.com/rynvaro/loreframe/issues/13).
 
-- [ ] Strict domain decoding/validation, seed fixture, create/reopen and manual edit using shared operations; verify relevant E-01 through E-05 checks.
-- [ ] SQLite snapshots, optimistic head checks, durable request identity and same-work constraints; T04 verifies the repository-level S-01–08 and S-13 contracts (T02 also checks work-schema compatibility and S-09 assets). Full S-14 creator retry/restart verification belongs to T08/T10; S-10–12 and remaining end-to-end checks are integration gates, not prerequisites of this independent milestone.
-- [ ] Test invalid references, missing targets, stale base, unknown types and atomic failure.
+- [x] Strict domain decoding/validation, seed fixture, work service create/reopen and manual edit using shared operations (package-level implementation).
+- [x] SQLite snapshots, optimistic head checks, durable request identity and same-work constraints; T04 verifies the repository-level S-01–08 and S-13 contracts (T02 also checks work-schema compatibility and S-09 assets). Full S-14 creator retry/restart verification belongs to T08/T10; S-10–12 and remaining end-to-end checks are integration gates, not prerequisites of this independent milestone.
+- [x] Package-level tests for invalid references, missing targets, stale base, unknown types and atomic failure are included in merged PRs.
+- [ ] Verify the work/editor/API paths against the integrated application.
 
 Gate: independent work data can be created, reopened, inspected and edited without model or frontend code changes.
 
@@ -41,7 +43,8 @@ Gate: independent work data can be created, reopened, inspected and edited witho
 Related implementation issues: [T05 / #14](https://github.com/rynvaro/loreframe/issues/14), [T11 / #20](https://github.com/rynvaro/loreframe/issues/20), [T09 / #18](https://github.com/rynvaro/loreframe/issues/18), [T10 / #19](https://github.com/rynvaro/loreframe/issues/19), [T13 / #22](https://github.com/rynvaro/loreframe/issues/22).
 
 - [ ] Start play at any selected revision; implement chat and scene layouts and component registry.
-- [ ] Server-side action execution and PageView projection, normalized mobile hotspots, state/event feedback and navigation; verify renderer checks R-01 through R-11 as applicable.
+- [x] Server-side action execution, state/events and PageView projection (T05).
+- [ ] Shared renderer, normalized mobile hotspots, state/event feedback and navigation; verify renderer checks R-01 through R-12 as applicable.
 - [ ] Preserve dialogue identity across navigation; test same action bound to button and hotspot, duplicate request and stale state; verify runtime checks P-01 through P-17 as applicable, including concurrency and bounded session lifecycle. Axiom-dependent checks complete in model integration.
 
 Gate: a fixture is playable, including a full chat-to-scene-to-chat sequence with shared state, using deterministic test dialogue until real provider integration.
@@ -78,7 +81,7 @@ Related implementation issues: [T14 / #23](https://github.com/rynvaro/loreframe/
 - [ ] Local revision: move button to hotspot while retaining action ID; approve and repeat full flow.
 - [ ] Lore revision: add/update independent conditional entry; prove matching and non-matching payloads; final version includes both edits.
 - [ ] Show failure recovery and playable older versions; reopen final work and edit a page/entry.
-- [ ] Demonstrate both layouts at phone width; add setup/config/verification guide and architecture summary with design tradeoffs and new-scene extension example.
+- [ ] Demonstrate both layouts at phone width and both appearance modes (R-12); add setup/config/verification guide and architecture summary with design tradeoffs and new-scene extension example.
 - [ ] Record actual end-to-end play and edit evidence; redact credentials and private content.
 
 Local verification through reproducible Makefile targets and PR evidence (no GitHub Actions): deterministic domain/transaction/runtime tests; Axiom integration with fake provider; browser tests for mobile navigation, approval, historical revision and state; one configured real-provider manual or opt-in integration run. No fabricated success from mocks. SSE is optional polish unless required by real usage; final results remain authoritative.

@@ -1,6 +1,6 @@
 # Implementation plan
 
-Status: **D8 accepted by the maintainer and merged in PR #1**. Scoped review follow-ups #2–#7 were resolved in PR #8. The D1–D7 scope is unchanged. The fourteen implementation issues are created; implementation has not started. This document defines the plan, not evidence of completed features. See [requirements](../requirements.md), [architecture](../architecture.md), [domain model](../domain-model.md), [renderer](renderer.md), [player runtime](player-runtime.md), [work editor](work-editor.md), [AI integration](ai-integration.md), [persistence and API](persistence-api.md) and [roadmap](../roadmap.md).
+Status: **D8 accepted by the maintainer and merged in PR #1**. Scoped review follow-ups #2–#7 were resolved in PR #8. D3 appearance refinement R-12 was accepted in PR #34. The fourteen implementation issues are created and implementation is underway. This document defines the plan, not evidence of completed features. See [requirements](../requirements.md), [architecture](../architecture.md), [domain model](../domain-model.md), [renderer](renderer.md), [player runtime](player-runtime.md), [work editor](work-editor.md), [AI integration](ai-integration.md), [persistence and API](persistence-api.md) and [roadmap](../roadmap.md).
 
 ## 1. Implementation principles
 
@@ -105,12 +105,12 @@ T01–T14 are stable planning IDs. The linked GitHub Issues in the table are the
 | [T08 / #17](https://github.com/rynvaro/loreframe/issues/17) | Creator agent and proposal generation | T03, T04, T06 | FR-03, AI-02–07/13, E-15, S-14 (durable origin/retry) |
 | [T09 / #18](https://github.com/rynvaro/loreframe/issues/18) | Work and preview API | T04, T05 | E-01–06/09–14, S-10/11 |
 | [T10 / #19](https://github.com/rynvaro/loreframe/issues/19) | Creator and player session API | T07, T08, T09 | P-08–17, S-10–12/14 |
-| [T11 / #20](https://github.com/rynvaro/loreframe/issues/20) | Shared frontend renderer | T02, reviewed T05 PageView contract | R-01–11 |
-| [T12 / #21](https://github.com/rynvaro/loreframe/issues/21) | Work editor frontend | T09, T10, T11 | E-01–15 |
-| [T13 / #22](https://github.com/rynvaro/loreframe/issues/22) | Player frontend | T10, T11 | FR-04–07, R-04–08, P-14–16 |
-| [T14 / #23](https://github.com/rynvaro/loreframe/issues/23) | End-to-end acceptance and delivery | T12, T13 | AC-01–07, AI-14, full regression |
+| [T11 / #20](https://github.com/rynvaro/loreframe/issues/20) | Shared frontend renderer | T02, reviewed T05 PageView contract | R-01–12 |
+| [T12 / #21](https://github.com/rynvaro/loreframe/issues/21) | Work editor frontend | T09, T10, T11 | E-01–15, R-12 |
+| [T13 / #22](https://github.com/rynvaro/loreframe/issues/22) | Player frontend | T10, T11 | FR-04–07, R-04–08, P-14–16, R-12 |
+| [T14 / #23](https://github.com/rynvaro/loreframe/issues/23) | End-to-end acceptance and delivery | T12, T13 | AC-01–07, AI-14, R-12, full regression |
 
-All 73 module-level checks (R-01–11, P-01–17, E-01–15, AI-01–16, S-01–14) remain authoritative in their source documents. Mapping above assigns primary implementation/verification responsibilities; a check can require several layers and is not declared passed by implementing only one layer.
+All 74 module-level checks (R-01–12, P-01–17, E-01–15, AI-01–16, S-01–14) remain authoritative in their source documents. Mapping above assigns primary implementation/verification responsibilities; a check can require several layers and is not declared passed by implementing only one layer.
 
 ### T01 — Project initialization
 
@@ -168,6 +168,17 @@ Implement play selected revision, session controller, shared renderer, feed, act
 
 Use the platform to create the required reference work and perform all AC-01–07 flows. Supply approved story artwork and anchors as data, not source changes; retain initial, scene, local interaction and final worldbook revisions. Exercise both worldbook match and miss with actual outgoing model messages, failure recovery and historical playback/reopen. Run full regression, startup/restart verification and mobile browser checks. Provide runnable source, config/verification instructions, concise one-to-two-page architecture summary plus diagram, two design tradeoffs, new-scene extension example and truthful recording or screenshot evidence. Do not commit private assessment materials or model credentials. No mocked output presented as real provider success. Verify integrated editor/player appearance consistency, persistence after reload, system preference, keyboard/touch access and unchanged scene artwork/geometry in both themes (R-12).
 
+### Integration handoff after T01–T06
+
+The merged foundations ([T01](https://github.com/rynvaro/loreframe/pull/25), [T02](https://github.com/rynvaro/loreframe/pull/26), [T03](https://github.com/rynvaro/loreframe/pull/31), [T04](https://github.com/rynvaro/loreframe/pull/33), [T05](https://github.com/rynvaro/loreframe/pull/32), [T06](https://github.com/rynvaro/loreframe/pull/27)) establish the following implementation handoff. This narrows integration work to the accepted D3–D7 contracts rather than introducing new infrastructure.
+
+- T07 owns the real player dialogue adapter, stable DialogueSessionID, immutable admission snapshot, actual terminal reconciliation and bounded Run/history/event correlation. Extend the narrow dialogue result/error contract only as needed for authoritative Run/message references and safe uncertain-outcome handling; do not duplicate the player gate. Context enrichment preserves request identity, original input, canonical history and tool permissions; enforce cumulative budgets and fail explicitly rather than silently dropping required context.
+- T08 owns creator admission and scoped tools, final successful candidate correlation, the shared `work.CreatorProposalFingerprint` and durable request-only lookup before admitting another Run. Persist through WorkService, whose exact-origin lookup and transaction guard own durable uniqueness. Enforce cumulative attempt/history/context budgets. No direct model writes or alternative proposal store.
+- T09 owns common strict HTTP DTO/error mapping (phase and call context), aggregate encoded response limits including bounded single-row list exceptions, preview via `player.BuildPageView` and controlled asset serving. Reuse T04 services; avoid SQL in handlers.
+- T10 wires a narrow revision reader adapter in composition, the real T07/T08 services and common T09 transport. Complete safe uncertain-outcome reconciliation/cleanup and event/feed references; no duplicate player session registry or retry authority. Before enabling creator debug traces with real credentials, verify redaction of secret-bearing JSON keys and nested serialized tool arguments/results; use a conservative unavailable trace when safe redaction cannot be established. Preserve the existing trace/request bounds and default-off debug setting.
+- T11 consumes the merged [chat](../../internal/player/testdata/pageview/chat.json) and [scene](../../internal/player/testdata/pageview/shop.json) golden fixtures and shared appearance design (D3 §8.1/R-12). T12 and T13 retain the exact normalized retry payload, including numeric literal identity where relevant; use one stable request ID for an uncertain delivery, reconcile authoritative state and do not automatically create another Run/session when its retry guarantee has ended. Player message retries include expectedStateSequence and stable Run/message correlation, not sequence alone.
+- T14 verifies combined-main local tests, integrated browser flows in both themes, durable restart and cancellation/replay behavior, actual configured provider acceptance and sanitized evidence. Keep unresolved checks visible; no simulated provider success.
+
 ## 4. Execution order and parallel work
 
 Suggested readiness waves (not effort or delivery estimates):
@@ -213,4 +224,4 @@ Defer all previously excluded functionality. Single-user loopback deployment wit
 
 The design documents were reviewed for the main ownership and data contracts, requirement/check coverage and dependency planning. Creator API session identity is the host-generated Axiom SessionID, so a persisted proposal can be found directly by source_session_id plus request_id after restart; player session identity remains distinct from its dialogue identity. Session creation idempotency is explicitly bounded by retained process-local creation records; closing never resurrects an old session. Exact Go/TypeScript DTOs, SQLite migration SQL, provider schema and enforceable cumulative budgets are implementation deliverables, not additional speculative design stages. PR #1 established the accepted baseline; scoped follow-up refinements are tracked separately, without a new design stage. The cross-document contract pass aligns session closing, request identity, proposal outcomes, preview selection and work/asset references. Local verification replaces hosted CI. Implementation verification and final rendered-diagram inspection remain outstanding.
 
-All fourteen implementation issues have been created with their prerequisite links. T01 is ready but must not start until the maintainer explicitly authorizes implementation. Track actual execution and verification in the linked issues and reviewed PRs.
+All fourteen implementation issues have been created with their prerequisite links. Implementation has been authorized; T01–T06 are merged. Track current execution and verification in the linked issues and reviewed PRs, and use the roadmap for aggregate progress. Do not interpret completed task scope as passing all cross-layer checks.
