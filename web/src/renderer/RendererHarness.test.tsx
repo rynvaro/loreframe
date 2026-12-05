@@ -1,13 +1,13 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import App from "./App";
-import { APPEARANCE_STORAGE_KEY } from "./renderer/theme";
+import RendererHarness from "./RendererHarness";
+import { APPEARANCE_STORAGE_KEY } from "./theme";
 
-describe("demo app", () => {
+describe("renderer harness", () => {
   it("switches fixtures, appearance and reports activation", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    render(<RendererHarness />);
     expect(screen.getByText("Messages")).toBeInTheDocument();
 
     await user.selectOptions(

@@ -1,6 +1,8 @@
 // Browser-level renderer checks: real layout, real image loading,
 // pointer hit testing, keyboard activation. These run against the
-// production demo harness (vite preview) with the merged fixtures.
+// production fixture harness (?harness=1, vite preview) with the
+// merged fixtures. The harness is test-only; the product entry is
+// the T12 workbench.
 
 import { expect, test, type Page } from "@playwright/test";
 
@@ -21,7 +23,7 @@ async function waitForSceneReady(page: Page): Promise<void> {
 }
 
 test("positioned button fills its authored rect", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/?harness=1");
   await selectFixture(page, "shop");
   await waitForSceneReady(page);
 
@@ -59,7 +61,7 @@ test("positioned button fills its authored rect", async ({ page }) => {
 test("pointer hits the hotspot through an image overlay", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/?harness=1");
   await selectFixture(page, "shop");
   await waitForSceneReady(page);
 
@@ -100,7 +102,7 @@ test("pointer hits the hotspot through an image overlay", async ({
 });
 
 test("keyboard activates a positioned hotspot", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/?harness=1");
   await selectFixture(page, "nook");
   const lamp = page.getByRole("button", { name: "Switch on the lamp" });
   await expect(lamp).toBeVisible();
@@ -115,7 +117,7 @@ test("small targets fall back to a flow button at phone width", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 320, height: 800 });
-  await page.goto("/");
+  await page.goto("/?harness=1");
   await selectFixture(page, "shop");
   const scene = await sceneBox(page);
   // The hotspot is 20% of the scene height; at this width that is
@@ -147,7 +149,7 @@ test("small enabled target falls back to a usable flow button", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 200, height: 800 });
-  await page.goto("/");
+  await page.goto("/?harness=1");
   await selectFixture(page, "nook");
   const scene = await sceneBox(page);
   // The lamp hotspot is 18% by 22% of the scene; at this width both
@@ -165,7 +167,7 @@ test("small enabled target falls back to a usable flow button", async ({
 test("broken background is a controlled error with no positioned activation", async ({
   page,
 }) => {
-  await page.goto("/?scenario=broken");
+  await page.goto("/?harness=1&scenario=broken");
   await selectFixture(page, "shop");
   await expect(page.getByRole("alert")).toContainText(/failed to load/);
   await expect(
@@ -197,7 +199,7 @@ test("a slow background loads, and navigation is not hijacked by a stale load", 
       // The image was unmounted before the response arrived.
     }
   });
-  await page.goto("/?scenario=slow");
+  await page.goto("/?harness=1&scenario=slow");
   await selectFixture(page, "shop");
   // While the background loads, nothing positioned is actionable.
   await expect(page.getByRole("status")).toContainText(/Loading scene/);
@@ -224,7 +226,7 @@ test("a slow background loads, and navigation is not hijacked by a stale load", 
 });
 
 test("missing background keeps flow buttons usable", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/?harness=1");
   await selectFixture(page, "shop");
   await waitForSceneReady(page);
   // The scene background loaded; the flow button is the fallback
@@ -234,7 +236,7 @@ test("missing background keeps flow buttons usable", async ({ page }) => {
 });
 
 test("scene text stays readable over artwork", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/?harness=1");
   await selectFixture(page, "nook");
   await expect(
     page.getByRole("button", { name: "Switch on the lamp" }),
