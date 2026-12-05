@@ -25,7 +25,8 @@
     "dev": "vite",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:e2e:editor": "playwright test --config playwright.editor.config.ts"
   },
   "type": "module",
   "version": "0.1.0"

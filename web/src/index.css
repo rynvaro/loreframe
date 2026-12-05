@@ -1,5 +1,6 @@
 @import "./renderer/tokens.css";
 @import "./renderer/renderer.css";
+@import "./editor/editor.css";
 
 :root {
   font-family: system-ui, sans-serif;

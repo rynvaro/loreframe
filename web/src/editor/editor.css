@@ -1,0 +1,308 @@
+/* Workbench styles (T12, D3 section 8.1). The workbench uses the
+shared semantic tokens from renderer/tokens.css only; no
+theme-specific colors are hard-coded here. The three-column desktop
+layout collapses to one column on narrow screens without hiding
+essential controls. */
+
+.ed-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  background: var(--lf-bg);
+  color: var(--lf-text);
+}
+
+.ed-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lf-space-2);
+  padding: var(--lf-space-2) var(--lf-space-3);
+  background: var(--lf-surface);
+  border-bottom: 1px solid var(--lf-border);
+}
+
+.ed-toolbar h1 {
+  font-size: 1.1rem;
+  margin: 0;
+  margin-right: var(--lf-space-2);
+}
+
+.ed-toolbar .ed-spacer {
+  flex: 1;
+}
+
+.ed-body {
+  display: grid;
+  grid-template-columns: 16rem minmax(0, 1fr) 22rem;
+  gap: var(--lf-space-3);
+  padding: var(--lf-space-3);
+  align-items: start;
+}
+
+@media (max-width: 70rem) {
+  .ed-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ed-panel {
+  background: var(--lf-surface);
+  border: 1px solid var(--lf-border);
+  border-radius: var(--lf-radius);
+  padding: var(--lf-space-3);
+}
+
+.ed-panel h2 {
+  font-size: 0.95rem;
+  margin: 0 0 var(--lf-space-2);
+}
+
+.ed-panel h3 {
+  font-size: 0.9rem;
+  margin: var(--lf-space-3) 0 var(--lf-space-1);
+}
+
+.ed-nav-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ed-nav-list li {
+  margin: 0;
+}
+
+.ed-nav-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--lf-radius-small);
+  color: var(--lf-text);
+  cursor: pointer;
+  padding: var(--lf-space-1) var(--lf-space-2);
+  font: inherit;
+}
+
+.ed-nav-item:hover {
+  background: var(--lf-surface-muted);
+}
+
+.ed-nav-item[aria-current="true"] {
+  border-color: var(--lf-accent);
+  background: var(--lf-surface-muted);
+}
+
+.ed-nav-kind {
+  color: var(--lf-text-muted);
+  font-size: 0.85rem;
+  margin: var(--lf-space-3) 0 var(--lf-space-1);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.ed-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lf-space-1);
+  margin-bottom: var(--lf-space-2);
+}
+
+.ed-field > label {
+  font-size: 0.85rem;
+  color: var(--lf-text-muted);
+}
+
+.ed-field input,
+.ed-field select,
+.ed-field textarea {
+  font: inherit;
+  color: var(--lf-text);
+  background: var(--lf-surface);
+  border: 1px solid var(--lf-border);
+  border-radius: var(--lf-radius-small);
+  padding: var(--lf-space-1) var(--lf-space-2);
+}
+
+.ed-field input:focus,
+.ed-field select:focus,
+.ed-field textarea:focus {
+  outline: 2px solid var(--lf-focus);
+  outline-offset: 1px;
+}
+
+.ed-field input[aria-invalid="true"],
+.ed-field select[aria-invalid="true"],
+.ed-field textarea[aria-invalid="true"] {
+  border-color: var(--lf-error);
+}
+
+.ed-field-error {
+  color: var(--lf-error);
+  font-size: 0.85rem;
+}
+
+.ed-field-hint {
+  color: var(--lf-text-muted);
+  font-size: 0.85rem;
+}
+
+.ed-button {
+  font: inherit;
+  color: var(--lf-text);
+  background: var(--lf-surface);
+  border: 1px solid var(--lf-border);
+  border-radius: var(--lf-radius-small);
+  padding: var(--lf-space-1) var(--lf-space-2);
+  cursor: pointer;
+}
+
+.ed-button:hover:not(:disabled) {
+  background: var(--lf-surface-muted);
+}
+
+.ed-button:disabled {
+  color: var(--lf-disabled);
+  cursor: not-allowed;
+}
+
+.ed-button-primary {
+  background: var(--lf-accent);
+  border-color: var(--lf-accent);
+  color: var(--lf-on-accent);
+}
+
+.ed-button-primary:hover:not(:disabled) {
+  background: var(--lf-accent);
+  color: var(--lf-on-accent);
+  filter: brightness(1.08);
+}
+
+.ed-button-danger {
+  color: var(--lf-error);
+  border-color: var(--lf-error);
+}
+
+.ed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lf-space-2);
+  margin-top: var(--lf-space-2);
+}
+
+.ed-status {
+  font-size: 0.9rem;
+  color: var(--lf-text-muted);
+}
+
+.ed-status-error {
+  color: var(--lf-error);
+}
+
+.ed-status-success {
+  color: var(--lf-success);
+}
+
+.ed-dirty {
+  font-size: 0.85rem;
+  color: var(--lf-warning);
+  font-weight: 600;
+}
+
+.ed-diff {
+  font-size: 0.9rem;
+}
+
+.ed-diff-change {
+  border: 1px solid var(--lf-border);
+  border-radius: var(--lf-radius-small);
+  padding: var(--lf-space-2);
+  margin-bottom: var(--lf-space-2);
+}
+
+.ed-diff-change .ed-diff-kind {
+  font-weight: 600;
+}
+
+.ed-diff-added {
+  color: var(--lf-success);
+}
+
+.ed-diff-removed {
+  color: var(--lf-error);
+}
+
+.ed-diff-updated {
+  color: var(--lf-warning);
+}
+
+.ed-diff pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--lf-surface-muted);
+  border-radius: var(--lf-radius-small);
+  padding: var(--lf-space-1);
+  font-size: 0.8rem;
+  margin: var(--lf-space-1) 0 0;
+}
+
+.ed-chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lf-space-2);
+  margin-bottom: var(--lf-space-2);
+}
+
+.ed-chat-message {
+  border: 1px solid var(--lf-border);
+  border-radius: var(--lf-radius-small);
+  padding: var(--lf-space-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ed-chat-message-user {
+  background: var(--lf-surface-muted);
+}
+
+.ed-chat-message-error {
+  border-color: var(--lf-error);
+  color: var(--lf-error);
+}
+
+.ed-confirm {
+  border: 1px solid var(--lf-warning);
+  border-radius: var(--lf-radius-small);
+  padding: var(--lf-space-2);
+  margin-top: var(--lf-space-2);
+}
+
+.ed-preview-source {
+  font-size: 0.85rem;
+  color: var(--lf-text-muted);
+  margin-bottom: var(--lf-space-2);
+}
+
+.ed-preview-source strong {
+  color: var(--lf-text);
+}
+
+.ed-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ed-list li {
+  display: flex;
+  align-items: center;
+  gap: var(--lf-space-2);
+  padding: var(--lf-space-1) 0;
+  border-bottom: 1px solid var(--lf-border);
+}
+
+.ed-list li:last-child {
+  border-bottom: none;
+}

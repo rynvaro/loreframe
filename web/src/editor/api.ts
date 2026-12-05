@@ -1,0 +1,875 @@
+// Thin shared typed API client (T12, D7 sections 6-7). The client
+// speaks the merged T09/T10 wire contracts exactly and invents no
+// second schema: DTO shapes below mirror internal/httpapi/dto.go and
+// internal/httpapi/sessions.go, and the preview/session envelopes are
+// pinned to the canonical internal/httpapi/testdata fixtures by
+// api.test.ts. T13 reuses this client and the application shell in
+// shell.tsx. All URLs are relative same-origin paths.
+//
+// Uncertain delivery (D7 section 4): a mutating call is built once
+// as a FrozenRequest — one requestId and one exact body string — and
+// retried, if at all, by resending that same frozen object. The
+// client never re-serializes a retry: JSON.parse + JSON.stringify
+// would destroy numeric literal identity (1.0 becomes 1, 1e3 becomes
+// 1000), so the frozen body text is the only payload a retry may
+// send. A fetch-level failure (no HTTP response received) raises
+// TransportError carrying the frozen request; the caller decides
+// whether the outcome is still safely retryable. An HTTP error
+// response raises ApiError with the server's typed code, details and
+// context. The client never fabricates a lost reply: a 404
+// session_not_found after a lost creator response means the outcome
+// is unknown unless the server returns a durable proposal replay.
+
+export type FetchFn = typeof fetch;
+
+export interface ApiErrorDetail {
+  path: string;
+  code: string;
+  message?: string;
+}
+
+export interface ApiErrorBody {
+  code: string;
+  message: string;
+  details?: ApiErrorDetail[];
+  context?: Record<string, unknown>;
+}
+
+/** One typed server error envelope (D7 section 8). */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details: ApiErrorDetail[];
+  readonly context: Record<string, unknown>;
+
+  constructor(status: number, body: ApiErrorBody) {
+    super(body.message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = body.code;
+    this.details = body.details ?? [];
+    this.context = body.context ?? {};
+  }
+}
+
+/**
+ * One frozen mutating request: a stable requestId and the exact body
+ * text to send. Build it once per logical request and reuse the same
+ * object for an uncertain retry; never rebuild it from parsed values.
+ */
+export interface FrozenRequest {
+  requestId: string;
+  method: "POST" | "DELETE";
+  url: string;
+  /** Exact JSON body text, or "" for an empty-body POST. */
+  body: string;
+}
+
+/**
+ * A fetch-level failure: no HTTP response was received, so the server
+ * outcome is unknown. Carries the frozen request so the caller can
+ * retry with byte-identical body and requestId when the retry
+ * guarantee still holds. The client itself never auto-retries.
+ */
+export class TransportError extends Error {
+  readonly frozen: FrozenRequest | null;
+
+  constructor(message: string, frozen: FrozenRequest | null) {
+    super(message);
+    this.name = "TransportError";
+    this.frozen = frozen;
+  }
+}
+
+/** One stable request ID for a logical request (D7 section 4). */
+export function newRequestId(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  return `req_${Date.now().toString(36)}_${Math.floor(Math.random() * 0xffffffff).toString(36)}`;
+}
+
+/**
+ * Freeze a JSON mutating request: serialize the payload exactly once.
+ * Callers that need raw-number preservation must build the body text
+ * themselves (see operations.buildManualSaveBody) and pass it via
+ * freezeRaw instead; never JSON.parse + JSON.stringify a frozen body.
+ */
+export function freezeJson(
+  method: "POST" | "DELETE",
+  url: string,
+  requestId: string,
+  payload: unknown,
+): FrozenRequest {
+  return { requestId, method, url, body: JSON.stringify(payload) };
+}
+
+/** Freeze an already-built exact body text (raw-number preserving). */
+export function freezeRaw(
+  method: "POST" | "DELETE",
+  url: string,
+  requestId: string,
+  body: string,
+): FrozenRequest {
+  return { requestId, method, url, body };
+}
+
+// ---------------------------------------------------------------------------
+// Wire types (mirror the Go DTOs; see the file header).
+// ---------------------------------------------------------------------------
+
+export interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface Predicate {
+  variable: string;
+  /** Raw JSON literal; parsed against the variable's declared type. */
+  equals: unknown;
+}
+
+export interface Condition {
+  all: Predicate[];
+}
+
+export interface Character {
+  name: string;
+  persona: string;
+  avatarAssetId?: string;
+}
+
+export interface Opening {
+  characterId: string;
+  text: string;
+}
+
+export type LayoutKind = "chat" | "scene";
+
+export interface Layout {
+  kind: LayoutKind;
+  characterId?: string;
+  backgroundAssetId?: string;
+  aspectRatio?: number;
+}
+
+export type ElementKind = "button" | "hotspot" | "image" | "text";
+
+export interface WorkElement {
+  id: string;
+  kind: ElementKind;
+  label?: string;
+  actionId?: string;
+  assetId?: string;
+  alt?: string;
+  text?: string;
+  rect?: Rect;
+  visibleWhen?: Condition;
+}
+
+export interface Page {
+  title: string;
+  layout: Layout;
+  elements: WorkElement[];
+}
+
+export type EffectKind = "set" | "navigate" | "notify";
+
+export interface Effect {
+  kind: EffectKind;
+  variable?: string;
+  /** Raw JSON literal for a set effect. */
+  value?: unknown;
+  pageId?: string;
+  text?: string;
+}
+
+export interface Action {
+  when?: Condition;
+  effects: Effect[];
+}
+
+export type VariableType = "boolean" | "integer" | "number" | "string";
+
+export interface Variable {
+  type: VariableType;
+  /** Raw JSON literal; parsed against type. */
+  default: unknown;
+}
+
+export interface WorldbookEntry {
+  enabled: boolean;
+  keywords: string[];
+  when?: Condition;
+  content: string;
+}
+
+export interface AssetRef {
+  kind: string;
+  catalogId: string;
+}
+
+export interface WorkDefinition {
+  schemaVersion: number;
+  title: string;
+  characters: Record<string, Character>;
+  opening: Opening;
+  entryPageId: string;
+  variables: Record<string, Variable>;
+  pages: Record<string, Page>;
+  actions: Record<string, Action>;
+  worldbook: Record<string, WorldbookEntry>;
+  assets: Record<string, AssetRef>;
+}
+
+export type OperationName =
+  | "set_title"
+  | "upsert_character"
+  | "set_opening"
+  | "set_entry_page"
+  | "upsert_variable"
+  | "upsert_page"
+  | "upsert_element"
+  | "remove_element"
+  | "upsert_action"
+  | "upsert_worldbook_entry"
+  | "upsert_asset";
+
+/**
+ * One typed domain operation (D5 section 4). The client builds
+ * operations as structured values for editing, but the save body is
+ * serialized once by operations.serializeOperations, which preserves
+ * raw numeric literals; the parsed form is never re-serialized for a
+ * retry.
+ */
+export interface Operation {
+  op: OperationName;
+  id?: string;
+  pageId?: string;
+  elementId?: string;
+  title?: string;
+  character?: Character;
+  opening?: Opening;
+  page?: { title: string; layout: Layout };
+  element?: WorkElement;
+  action?: Action;
+  variable?: Variable;
+  entry?: WorldbookEntry;
+  asset?: AssetRef;
+}
+
+export interface WorkSummary {
+  workId: string;
+  headRevisionId: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RevisionSummary {
+  workId: string;
+  revisionId: string;
+  parentRevisionId?: string;
+  source: string;
+  title: string;
+  createdAt: string;
+}
+
+export interface RevisionDetail extends RevisionSummary {
+  definition: WorkDefinition;
+}
+
+export interface RevisionResponse {
+  workId: string;
+  revisionId: string;
+  parentRevisionId: string;
+}
+
+export interface ResourceChange {
+  kind: string;
+  id?: string;
+  pageId?: string;
+  status: "added" | "updated" | "removed";
+  fields?: string[];
+  before?: unknown;
+  after?: unknown;
+  unchangedActionId?: string;
+}
+
+export interface ElementOrderChange {
+  pageId: string;
+  before: string[];
+  after: string[];
+}
+
+export interface Diff {
+  changes: ResourceChange[];
+  elementOrder: ElementOrderChange[];
+}
+
+export interface ValidationReport {
+  valid: boolean;
+  details?: ApiErrorDetail[];
+}
+
+export interface ProposalSummary {
+  proposalId: string;
+  workId: string;
+  baseRevisionId: string;
+  status: "pending" | "applied" | "rejected" | "conflicted";
+  appliedRevisionId?: string;
+  createdAt: string;
+  resolvedAt?: string;
+}
+
+export interface ProposalDetail extends ProposalSummary {
+  sourceSessionId: string;
+  sourceRunId: string;
+  requestId: string;
+  candidate: WorkDefinition;
+  operations: Operation[];
+  diff: Diff;
+  validation: ValidationReport;
+}
+
+export interface ProposalOutcome {
+  proposalId: string;
+  status: string;
+  appliedRevisionId?: string;
+}
+
+export interface ListPage<T> {
+  items: T[];
+  nextCursor?: string;
+}
+
+export type PreviewSourceKind = "revision" | "manual" | "proposal";
+
+export interface PreviewSource {
+  kind: PreviewSourceKind;
+  revisionId?: string;
+  baseRevisionId?: string;
+  proposalId?: string;
+  /** Raw operations JSON text for a manual source (never re-serialized). */
+  operationsText?: string;
+}
+
+export interface PreviewSourceIdentity {
+  kind: PreviewSourceKind;
+  revisionId?: string;
+  baseRevisionId?: string;
+  proposalId?: string;
+  proposalStatus?: string;
+}
+
+export interface PreviewResponse {
+  source: PreviewSourceIdentity;
+  /** PageView JSON; strictly decoded by the renderer (parsePageView). */
+  pageView: unknown;
+  chatInputDisabled: boolean;
+}
+
+export interface CreatorSession {
+  sessionId: string;
+  workId: string;
+  attempts: number;
+  pending: boolean;
+  pendingRunId?: string;
+  createdAt: string;
+  lastActivityAt: string;
+}
+
+export interface RunRef {
+  sessionId: string;
+  runId: string;
+}
+
+export interface CreatorMessageResponse {
+  runRef: RunRef;
+  runStatus: string;
+  outcome: "answer" | "proposal_saved" | string;
+  reply?: string;
+  proposalId?: string;
+  proposalStatus?: string;
+  diagnostic?: string;
+}
+
+export interface CreatorSelection {
+  kind?: string;
+  id?: string;
+  parentPageId?: string;
+}
+
+export interface PlayStartResult {
+  sessionId: string;
+  dialogueSessionId: string;
+  workId: string;
+  revisionId: string;
+  state: Record<string, unknown>;
+  view: unknown;
+}
+
+export interface PlaySessionSnapshot {
+  sessionId: string;
+  workId: string;
+  revisionId: string;
+  dialogueSessionId: string;
+  state: Record<string, unknown>;
+  view: unknown;
+  busy: boolean;
+  actionCount: number;
+  turnCount: number;
+  eventCount: number;
+}
+
+export interface AssetSummary {
+  catalogId: string;
+  kind: string;
+  width: number;
+  height: number;
+  aspectRatio: number;
+  description?: string;
+  anchors?: Record<string, Rect>;
+}
+
+export interface LayoutCapability {
+  kind: string;
+  description: string;
+  requiredFields: string[];
+  forbiddenFields: string[];
+  flowOnly: boolean;
+}
+
+export interface ComponentLayoutRule {
+  layout: string;
+  rect: "prohibited" | "optional" | "required";
+}
+
+export interface ComponentCapability {
+  kind: string;
+  description: string;
+  requiredFields: string[];
+  optionalFields: string[];
+  interaction: string;
+  layouts: ComponentLayoutRule[];
+}
+
+export interface EffectCapability {
+  kind: string;
+  description: string;
+  requiredFields: string[];
+  forbiddenFields: string[];
+}
+
+export interface VariableTypeCapability {
+  type: string;
+  description: string;
+}
+
+export interface CapabilitySet {
+  schemaVersion: number;
+  layouts: LayoutCapability[];
+  components: ComponentCapability[];
+  effects: EffectCapability[];
+  variableTypes: VariableTypeCapability[];
+}
+
+// ---------------------------------------------------------------------------
+// Client
+// ---------------------------------------------------------------------------
+
+export class LoreFrameClient {
+  private readonly fetchFn: FetchFn;
+
+  /**
+   * The default fetch is wrapped, not stored bare: extracting the
+   * global `fetch` and calling it detached throws "Illegal
+   * invocation" in a real browser. The wrapper invokes the global
+   * directly, so the receiver stays correct.
+   */
+  constructor(fetchFn: FetchFn = (...args) => fetch(...args)) {
+    this.fetchFn = fetchFn;
+  }
+
+  private async send<T>(
+    frozen: FrozenRequest | null,
+    method: string,
+    url: string,
+    body?: string,
+  ): Promise<T> {
+    let response: Response;
+    try {
+      response = await this.fetchFn(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body,
+      });
+    } catch (error) {
+      throw new TransportError(
+        `request to ${url} failed before a response was received: ${error instanceof Error ? error.message : String(error)}`,
+        frozen,
+      );
+    }
+    if (!response.ok) {
+      throw await this.toApiError(response);
+    }
+    if (response.status === 204) {
+      return undefined as T;
+    }
+    return (await response.json()) as T;
+  }
+
+  private async toApiError(response: Response): Promise<ApiError> {
+    let parsed: unknown = null;
+    try {
+      parsed = await response.json();
+    } catch {
+      parsed = null;
+    }
+    const envelope =
+      parsed !== null &&
+      typeof parsed === "object" &&
+      "error" in parsed &&
+      (parsed as { error: unknown }).error !== null &&
+      typeof (parsed as { error: unknown }).error === "object"
+        ? ((parsed as { error: ApiErrorBody }).error as ApiErrorBody)
+        : null;
+    if (envelope && typeof envelope.code === "string") {
+      return new ApiError(response.status, envelope);
+    }
+    return new ApiError(response.status, {
+      code: "unknown_error",
+      message: `request failed with HTTP ${response.status} and no typed error envelope`,
+    });
+  }
+
+  private async get<T>(url: string): Promise<T> {
+    let response: Response;
+    try {
+      response = await this.fetchFn(url, { method: "GET" });
+    } catch (error) {
+      throw new TransportError(
+        `request to ${url} failed before a response was received: ${error instanceof Error ? error.message : String(error)}`,
+        null,
+      );
+    }
+    if (!response.ok) {
+      throw await this.toApiError(response);
+    }
+    return (await response.json()) as T;
+  }
+
+  // -- works -------------------------------------------------------------
+
+  listWorks(limit?: number, cursor?: string): Promise<ListPage<WorkSummary>> {
+    const params = new URLSearchParams();
+    if (limit !== undefined) params.set("limit", String(limit));
+    if (cursor) params.set("cursor", cursor);
+    const query = params.toString();
+    return this.get<ListPage<WorkSummary>>(
+      `/api/works${query ? `?${query}` : ""}`,
+    );
+  }
+
+  /** Create a work from a frozen request (stable requestId, exact body). */
+  createWork(frozen: FrozenRequest): Promise<RevisionResponse> {
+    return this.send<RevisionResponse>(frozen, "POST", frozen.url, frozen.body);
+  }
+
+  getWork(workId: string): Promise<WorkSummary> {
+    return this.get<WorkSummary>(`/api/works/${encodeURIComponent(workId)}`);
+  }
+
+  listRevisions(
+    workId: string,
+    limit?: number,
+    cursor?: string,
+  ): Promise<ListPage<RevisionSummary>> {
+    const params = new URLSearchParams();
+    if (limit !== undefined) params.set("limit", String(limit));
+    if (cursor) params.set("cursor", cursor);
+    const query = params.toString();
+    return this.get<ListPage<RevisionSummary>>(
+      `/api/works/${encodeURIComponent(workId)}/revisions${query ? `?${query}` : ""}`,
+    );
+  }
+
+  getRevision(workId: string, revisionId: string): Promise<RevisionDetail> {
+    return this.get<RevisionDetail>(
+      `/api/works/${encodeURIComponent(workId)}/revisions/${encodeURIComponent(revisionId)}`,
+    );
+  }
+
+  /**
+   * Save the edit buffer as a new revision. The body is the exact
+   * frozen save text built by operations.buildManualSaveBody; the
+   * client sends it verbatim and never re-serializes it.
+   */
+  saveRevision(workId: string, frozen: FrozenRequest): Promise<RevisionResponse> {
+    return this.send<RevisionResponse>(
+      frozen,
+      "POST",
+      `/api/works/${encodeURIComponent(workId)}/revisions`,
+      frozen.body,
+    );
+  }
+
+  restoreRevision(
+    workId: string,
+    frozen: FrozenRequest,
+  ): Promise<RevisionResponse> {
+    return this.send<RevisionResponse>(
+      frozen,
+      "POST",
+      `/api/works/${encodeURIComponent(workId)}/restore`,
+      frozen.body,
+    );
+  }
+
+  preview(
+    workId: string,
+    pageId: string | undefined,
+    source: PreviewSource,
+  ): Promise<PreviewResponse> {
+    // The preview body is built here, not frozen: a preview is a
+    // read-only projection, never a durable write, so it carries no
+    // retry identity. The operations text for a manual source is
+    // inserted verbatim (raw-number preserving) rather than parsed.
+    const sourceJson =
+      source.kind === "manual" && source.operationsText !== undefined
+        ? `{"kind":"manual","baseRevisionId":${JSON.stringify(source.baseRevisionId)},"operations":${source.operationsText}}`
+        : JSON.stringify({
+            kind: source.kind,
+            ...(source.revisionId !== undefined
+              ? { revisionId: source.revisionId }
+              : {}),
+            ...(source.baseRevisionId !== undefined &&
+            source.kind !== "manual"
+              ? { baseRevisionId: source.baseRevisionId }
+              : {}),
+            ...(source.proposalId !== undefined
+              ? { proposalId: source.proposalId }
+              : {}),
+          });
+    const body = pageId
+      ? `{"pageId":${JSON.stringify(pageId)},"source":${sourceJson}}`
+      : `{"source":${sourceJson}}`;
+    return this.send<PreviewResponse>(
+      null,
+      "POST",
+      `/api/works/${encodeURIComponent(workId)}/preview`,
+      body,
+    );
+  }
+
+  listProposals(
+    workId: string,
+    limit?: number,
+    cursor?: string,
+  ): Promise<ListPage<ProposalSummary>> {
+    const params = new URLSearchParams();
+    if (limit !== undefined) params.set("limit", String(limit));
+    if (cursor) params.set("cursor", cursor);
+    const query = params.toString();
+    return this.get<ListPage<ProposalSummary>>(
+      `/api/works/${encodeURIComponent(workId)}/proposals${query ? `?${query}` : ""}`,
+    );
+  }
+
+  getProposal(proposalId: string): Promise<ProposalDetail> {
+    return this.get<ProposalDetail>(
+      `/api/proposals/${encodeURIComponent(proposalId)}`,
+    );
+  }
+
+  /** Explicit approval: empty body, exact proposal path identity. */
+  applyProposal(proposalId: string): Promise<ProposalOutcome> {
+    return this.send<ProposalOutcome>(
+      null,
+      "POST",
+      `/api/proposals/${encodeURIComponent(proposalId)}/apply`,
+      "",
+    );
+  }
+
+  /** Explicit rejection: empty body, exact proposal path identity. */
+  rejectProposal(proposalId: string): Promise<ProposalOutcome> {
+    return this.send<ProposalOutcome>(
+      null,
+      "POST",
+      `/api/proposals/${encodeURIComponent(proposalId)}/reject`,
+      "",
+    );
+  }
+
+  // -- creator sessions ----------------------------------------------------
+
+  createCreatorSession(workId: string, frozen: FrozenRequest): Promise<CreatorSession> {
+    return this.send<CreatorSession>(
+      frozen,
+      "POST",
+      `/api/works/${encodeURIComponent(workId)}/creator-sessions`,
+      frozen.body,
+    );
+  }
+
+  getCreatorSession(sessionId: string): Promise<CreatorSession> {
+    return this.get<CreatorSession>(
+      `/api/creator-sessions/${encodeURIComponent(sessionId)}`,
+    );
+  }
+
+  /**
+   * Send one creator message from its frozen body. On TransportError
+   * the caller may retry with the same frozen request: the server
+   * replays the retained outcome or, after the session disappears,
+   * the durable proposal, without starting another Run. The caller
+   * must never silently create a fresh session or rerun a lost
+   * message when the retry guarantee has ended.
+   */
+  sendCreatorMessage(
+    sessionId: string,
+    frozen: FrozenRequest,
+  ): Promise<CreatorMessageResponse> {
+    return this.send<CreatorMessageResponse>(
+      frozen,
+      "POST",
+      `/api/creator-sessions/${encodeURIComponent(sessionId)}/messages`,
+      frozen.body,
+    );
+  }
+
+  closeCreatorSession(sessionId: string): Promise<void> {
+    return this.send<void>(
+      null,
+      "DELETE",
+      `/api/creator-sessions/${encodeURIComponent(sessionId)}`,
+    );
+  }
+
+  // -- play sessions (entry contract; the player controller is T13) -------
+
+  createPlaySession(frozen: FrozenRequest): Promise<PlayStartResult> {
+    return this.send<PlayStartResult>(
+      frozen,
+      "POST",
+      "/api/play-sessions",
+      frozen.body,
+    );
+  }
+
+  getPlaySession(sessionId: string): Promise<PlaySessionSnapshot> {
+    return this.get<PlaySessionSnapshot>(
+      `/api/play-sessions/${encodeURIComponent(sessionId)}`,
+    );
+  }
+
+  closePlaySession(sessionId: string): Promise<void> {
+    return this.send<void>(
+      null,
+      "DELETE",
+      `/api/play-sessions/${encodeURIComponent(sessionId)}`,
+    );
+  }
+
+  // -- capabilities and assets ---------------------------------------------
+
+  getCapabilities(): Promise<CapabilitySet> {
+    return this.get<CapabilitySet>("/api/capabilities");
+  }
+
+  listAssets(): Promise<ListPage<AssetSummary>> {
+    return this.get<ListPage<AssetSummary>>("/api/assets");
+  }
+}
+
+/** Build a create-work frozen request (stable requestId, exact body). */
+export function freezeCreateWork(input: {
+  title: string;
+  characterName: string;
+  characterPersona: string;
+  avatarCatalogId?: string;
+  opening: string;
+}): FrozenRequest {
+  const requestId = newRequestId();
+  return freezeJson("POST", "/api/works", requestId, {
+    requestId,
+    title: input.title,
+    character: {
+      name: input.characterName,
+      persona: input.characterPersona,
+      ...(input.avatarCatalogId
+        ? { avatarCatalogId: input.avatarCatalogId }
+        : {}),
+    },
+    opening: input.opening,
+  });
+}
+
+/** Build a restore frozen request (stable requestId, exact body). */
+export function freezeRestore(
+  workId: string,
+  baseRevisionId: string,
+  sourceRevisionId: string,
+): FrozenRequest {
+  const requestId = newRequestId();
+  return freezeJson(
+    "POST",
+    `/api/works/${encodeURIComponent(workId)}/restore`,
+    requestId,
+    { requestId, baseRevisionId, sourceRevisionId },
+  );
+}
+
+/** Build a creator-session creation frozen request. */
+export function freezeCreateCreatorSession(workId: string): FrozenRequest {
+  const requestId = newRequestId();
+  return freezeJson(
+    "POST",
+    `/api/works/${encodeURIComponent(workId)}/creator-sessions`,
+    requestId,
+    { requestId },
+  );
+}
+
+/**
+ * Build a creator message frozen request. Selection is omitted when
+ * absent, never null (D7 section 7).
+ */
+export function freezeCreatorMessage(
+  sessionId: string,
+  baseRevisionId: string,
+  input: string,
+  selection?: CreatorSelection,
+): FrozenRequest {
+  const requestId = newRequestId();
+  return freezeJson(
+    "POST",
+    `/api/creator-sessions/${encodeURIComponent(sessionId)}/messages`,
+    requestId,
+    {
+      requestId,
+      baseRevisionId,
+      input,
+      ...(selection ? { selection } : {}),
+    },
+  );
+}
+
+/** Build a play-session creation frozen request. */
+export function freezeCreatePlaySession(
+  workId: string,
+  revisionId: string,
+): FrozenRequest {
+  const requestId = newRequestId();
+  return freezeJson("POST", "/api/play-sessions", requestId, {
+    requestId,
+    workId,
+    revisionId,
+  });
+}
