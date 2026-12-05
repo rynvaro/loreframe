@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +24,9 @@ func TestLoadConfigDefaults(t *testing.T) {
 	}
 	if cfg.DatabasePath != "./data/loreframe.db" {
 		t.Errorf("DatabasePath = %q, want %q", cfg.DatabasePath, "./data/loreframe.db")
+	}
+	if cfg.AssetCatalogPath != "./assets/catalog.json" {
+		t.Errorf("AssetCatalogPath = %q, want %q", cfg.AssetCatalogPath, "./assets/catalog.json")
 	}
 	if cfg.LLMBaseURL != "https://api.openai.com/v1" {
 		t.Errorf("LLMBaseURL = %q, want %q", cfg.LLMBaseURL, "https://api.openai.com/v1")
@@ -296,5 +301,68 @@ func TestServeListenerError(t *testing.T) {
 	server := &http.Server{Handler: newHandler(db), ReadHeaderTimeout: 5 * time.Second}
 	if err := serve(context.Background(), server, listener, 5*time.Second); err == nil {
 		t.Error("serve with a closed listener returned nil, want an error")
+	}
+}
+
+// TestRunStartsWithMigrations verifies startup wiring: run loads the
+// asset catalog, opens and migrates the database, serves, and shuts
+// down cleanly on cancellation.
+func TestRunStartsWithMigrations(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "loreframe.db")
+	cfg := Config{
+		Addr:             "127.0.0.1:0",
+		DatabasePath:     dbPath,
+		AssetCatalogPath: filepath.Join("..", "..", "assets", "catalog.json"),
+		LLMBaseURL:       "https://api.openai.com/v1",
+	}
+	logger := log.New(io.Discard, "", 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, cfg, logger) }()
+
+	// Wait until migrations have committed (the version row exists),
+	// which means startup is past database work and the server is
+	// serving; only then cancel, so the cancel cannot land inside
+	// Ping or Migrate and surface as a startup error.
+	deadline := time.Now().Add(10 * time.Second)
+	ready := false
+	for !ready {
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatal("run did not apply migrations")
+		}
+		probe, err := sql.Open("sqlite", dbPath)
+		if err == nil {
+			var version string
+			if err := probe.QueryRow("SELECT value FROM schema_meta WHERE key = 'version'").Scan(&version); err == nil && version == "1" {
+				ready = true
+			}
+			_ = probe.Close()
+		}
+		if !ready {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("run returned error: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("run did not return after cancel")
+	}
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var version string
+	if err := db.QueryRow("SELECT value FROM schema_meta WHERE key = 'version'").Scan(&version); err != nil {
+		t.Fatalf("schema version after run: %v", err)
+	}
+	if version != "1" {
+		t.Fatalf("schema version = %q, want 1", version)
 	}
 }

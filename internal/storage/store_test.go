@@ -1,0 +1,841 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/rynvaro/loreframe/internal/assets"
+	"github.com/rynvaro/loreframe/internal/work"
+)
+
+func testCatalog(t *testing.T) *assets.Catalog {
+	t.Helper()
+	cat, err := assets.Load(filepath.Join("..", "..", "assets", "catalog.json"))
+	if err != nil {
+		t.Fatalf("load catalog: %v", err)
+	}
+	return cat
+}
+
+func openTestStore(t *testing.T, opts ...Option) *Store {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "test.db")
+	s, err := Open(context.Background(), path, append([]Option{WithCatalog(testCatalog(t))}, opts...)...)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+// baseDefinition loads the Quiet Bookshop fixture as a validated base.
+func baseDefinition(t *testing.T) *work.WorkDefinition {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "works", "quiet-bookshop", "work.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	def, err := work.DecodeAndValidate(data, testCatalog(t))
+	if err != nil {
+		t.Fatalf("decode base fixture: %v", err)
+	}
+	return def
+}
+
+func titleOps(title string) []work.Operation {
+	return []work.Operation{{Op: work.OpSetTitle, Title: title}}
+}
+
+func mustCreate(t *testing.T, s *Store, reqID string) (*work.Work, *work.Revision) {
+	t.Helper()
+	def := baseDefinition(t)
+	hash := ""
+	if reqID != "" {
+		h, err := work.Fingerprint(mustJSON(t, map[string]any{"kind": "create", "title": def.Title}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash = h
+	}
+	w, r, err := s.CreateWork(context.Background(), work.CreateWorkRequest{Definition: def, RequestID: reqID, RequestHash: hash})
+	if err != nil {
+		t.Fatalf("create work: %v", err)
+	}
+	return w, r
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func mustSave(t *testing.T, s *Store, workID, baseID, reqID string, ops []work.Operation) *work.Revision {
+	t.Helper()
+	base, err := s.Revision(context.Background(), workID, baseID)
+	if err != nil {
+		t.Fatalf("read base: %v", err)
+	}
+	cand, err := work.ApplyBatch(base.Definition, ops, testCatalog(t))
+	if err != nil {
+		t.Fatalf("apply batch: %v", err)
+	}
+	hash := ""
+	if reqID != "" {
+		h, err := fingerprintSave(baseID, ops)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash = h
+	}
+	rev, err := s.CommitRevision(context.Background(), work.CommitRevisionRequest{
+		WorkID: workID, BaseRevisionID: baseID, Definition: cand,
+		Source: work.ChangeSourceManual, RequestID: reqID, RequestHash: hash,
+	})
+	if err != nil {
+		t.Fatalf("commit revision: %v", err)
+	}
+	return rev
+}
+
+func fingerprintSave(baseID string, ops []work.Operation) (string, error) {
+	data, err := json.Marshal(struct {
+		Kind           string           `json:"kind"`
+		BaseRevisionID string           `json:"baseRevisionId"`
+		Operations     []work.Operation `json:"operations"`
+	}{"manual", baseID, ops})
+	if err != nil {
+		return "", err
+	}
+	return work.Fingerprint(data)
+}
+
+// mustProposal builds a validated proposal input from a base revision
+// and saves it through the store.
+func mustProposal(t *testing.T, s *Store, workID, baseID, sessionID, runID, reqID string, ops []work.Operation) *work.Proposal {
+	t.Helper()
+	base, err := s.Revision(context.Background(), workID, baseID)
+	if err != nil {
+		t.Fatalf("read base: %v", err)
+	}
+	cand, err := work.ApplyBatch(base.Definition, ops, testCatalog(t))
+	if err != nil {
+		t.Fatalf("apply batch: %v", err)
+	}
+	diff, err := work.ComputeDiff(base.Definition, cand)
+	if err != nil {
+		t.Fatalf("compute diff: %v", err)
+	}
+	data, err := json.Marshal(struct {
+		Kind           string           `json:"kind"`
+		BaseRevisionID string           `json:"baseRevisionId"`
+		Operations     []work.Operation `json:"operations"`
+	}{"proposal", baseID, ops})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := work.Fingerprint(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prop, err := s.SaveProposal(context.Background(), work.SaveProposalRequest{
+		WorkID: workID, BaseRevisionID: baseID, Candidate: cand, Operations: ops,
+		Diff: diff, Validation: &work.ValidationReport{Valid: true},
+		SourceSessionID: sessionID, SourceRunID: runID, RequestID: reqID, RequestHash: hash,
+	})
+	if err != nil {
+		t.Fatalf("save proposal: %v", err)
+	}
+	return prop
+}
+
+func repoCode(t *testing.T, err error) string {
+	t.Helper()
+	var re *work.RepositoryError
+	if !errors.As(err, &re) {
+		t.Fatalf("want RepositoryError, got %T (%v)", err, err)
+	}
+	return re.Code
+}
+
+func countRows(t *testing.T, db *sql.DB, query string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow(query, args...).Scan(&n); err != nil {
+		t.Fatalf("count rows: %v", err)
+	}
+	return n
+}
+
+// TestMigrateFreshAndIdempotent opens a fresh database, checks the
+// schema version and tables, and reopens it without changes.
+func TestMigrateFreshAndIdempotent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	s, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatalf("open fresh: %v", err)
+	}
+	var version string
+	if err := s.DB().QueryRow("SELECT value FROM schema_meta WHERE key = 'version'").Scan(&version); err != nil {
+		t.Fatalf("schema version: %v", err)
+	}
+	if version != "1" {
+		t.Fatalf("schema version = %q, want 1", version)
+	}
+	for _, table := range []string{"works", "work_revisions", "change_proposals"} {
+		if countRows(t, s.DB(), "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", table) != 1 {
+			t.Fatalf("table %s missing", table)
+		}
+	}
+	_ = s.Close()
+	if _, err := Open(context.Background(), path); err != nil {
+		t.Fatalf("reopen migrated database: %v", err)
+	}
+}
+
+// TestMigrateNewerSchemaFails (S-13) verifies that a database with a
+// newer schema version fails startup clearly.
+func TestMigrateNewerSchemaFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	s, err := Open(context.Background(), path, WithCatalog(testCatalog(t)))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	_ = s.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("UPDATE schema_meta SET value = '99' WHERE key = 'version'"); err != nil {
+		t.Fatalf("bump version: %v", err)
+	}
+	if _, err := Open(context.Background(), path); err == nil {
+		t.Fatal("open with schema version 99 returned nil, want an error")
+	} else if !strings.Contains(err.Error(), "newer") {
+		t.Fatalf("error %v does not mention a newer schema", err)
+	}
+}
+
+// TestCreateWorkAtomic (S-01) covers atomic creation, replay and
+// fingerprint conflict.
+func TestCreateWorkAtomic(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	w, r, err := s.CreateWork(ctx, work.CreateWorkRequest{Definition: baseDefinition(t), RequestID: "req-1", RequestHash: "hash-1"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if w.HeadRevisionID != r.ID {
+		t.Fatalf("head = %q, want revision %q", w.HeadRevisionID, r.ID)
+	}
+	if r.ParentRevisionID != "" || r.Source != work.ChangeSourceCreate {
+		t.Fatalf("initial revision = %+v, want no parent and source create", r)
+	}
+	// Identical replay returns the original identities.
+	w2, r2, err := s.CreateWork(ctx, work.CreateWorkRequest{Definition: baseDefinition(t), RequestID: "req-1", RequestHash: "hash-1"})
+	if err != nil {
+		t.Fatalf("replay create: %v", err)
+	}
+	if w2.ID != w.ID || r2.ID != r.ID {
+		t.Fatalf("replay returned %s/%s, want %s/%s", w2.ID, r2.ID, w.ID, r.ID)
+	}
+	// Same request ID, different fingerprint conflicts.
+	if _, _, err := s.CreateWork(ctx, work.CreateWorkRequest{Definition: baseDefinition(t), RequestID: "req-1", RequestHash: "hash-2"}); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("mismatched replay: got %v, want idempotency_conflict", err)
+	}
+	// Only one work exists: the conflict created nothing.
+	if n := countRows(t, s.DB(), "SELECT COUNT(*) FROM works"); n != 1 {
+		t.Fatalf("works = %d, want 1", n)
+	}
+}
+
+// TestRestartSurvives (S-02) covers close + reopen: saved work,
+// revision history and pending proposals remain.
+func TestRestartSurvives(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "test.db")
+	s, err := Open(ctx, path, WithCatalog(testCatalog(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, r1 := mustCreate(t, s, "req-create")
+	r2 := mustSave(t, s, w.ID, r1.ID, "req-save", titleOps("Renamed"))
+	prop := mustProposal(t, s, w.ID, r2.ID, "sess-1", "run-1", "req-prop", titleOps("Proposed"))
+	_ = s.Close()
+
+	s2, err := Open(ctx, path, WithCatalog(testCatalog(t)))
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer s2.Close()
+	got, err := s2.Work(ctx, w.ID)
+	if err != nil || got.HeadRevisionID != r2.ID {
+		t.Fatalf("work after restart = %+v err %v, want head %s", got, err, r2.ID)
+	}
+	if _, err := s2.Revision(ctx, w.ID, r1.ID); err != nil {
+		t.Fatalf("initial revision after restart: %v", err)
+	}
+	gotProp, err := s2.Proposal(ctx, prop.ID)
+	if err != nil || gotProp.Status != work.ProposalPending {
+		t.Fatalf("proposal after restart = %+v err %v, want pending", gotProp, err)
+	}
+	revs, next, err := s2.ListRevisions(ctx, w.ID, 10, "")
+	if err != nil || len(revs) != 2 || next != "" {
+		t.Fatalf("revisions after restart = %d next %q err %v, want 2 and no next page", len(revs), next, err)
+	}
+}
+
+// TestRevisionImmutable (S-03) verifies the triggers abort UPDATE and
+// DELETE on historical snapshots and that old snapshots stay
+// independently readable after later saves.
+func TestRevisionImmutable(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	w, r1 := mustCreate(t, s, "req-create")
+	r2 := mustSave(t, s, w.ID, r1.ID, "req-save", titleOps("Second"))
+	if _, err := s.DB().Exec("UPDATE work_revisions SET definition_json = '{}' WHERE id = ?", r1.ID); err == nil {
+		t.Fatal("UPDATE on work_revisions succeeded, want the trigger to abort it")
+	}
+	if _, err := s.DB().Exec("DELETE FROM work_revisions WHERE id = ?", r1.ID); err == nil {
+		t.Fatal("DELETE on work_revisions succeeded, want the trigger to abort it")
+	}
+	old, err := s.Revision(ctx, w.ID, r1.ID)
+	if err != nil || old.Definition.Title != baseDefinition(t).Title {
+		t.Fatalf("old revision after later save = %+v err %v", old, err)
+	}
+	if _, err := s.Revision(ctx, w.ID, r2.ID); err != nil {
+		t.Fatalf("head revision unreadable: %v", err)
+	}
+}
+
+// TestCrossWorkFK (S-04) verifies foreign keys and CHECK constraints
+// reject cross-work references and invalid states.
+func TestCrossWorkFK(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	w1, r1 := mustCreate(t, s, "req-1")
+	w2, _ := mustCreate(t, s, "req-2")
+	db := s.DB()
+	defJSON, _ := json.Marshal(baseDefinition(t))
+	// Cross-work parent.
+	if _, err := db.Exec("INSERT INTO work_revisions (id, work_id, parent_revision_id, definition_json, change_source, created_at) VALUES ('rev_x', ?, ?, ?, 'manual', 1)",
+		w2.ID, r1.ID, defJSON); err == nil {
+		t.Fatal("cross-work parent insert succeeded, want a foreign key failure")
+	}
+	// Cross-work proposal base.
+	if _, err := db.Exec("INSERT INTO change_proposals (id, work_id, base_revision_id, candidate_json, operations_json, diff_json, validation_json, status, source_session_id, source_run_id, request_id, request_hash, created_at) VALUES ('prop_x', ?, ?, ?, '[]', '{}', '{}', 'pending', 's', 'r', 'q', 'h', 1)",
+		w2.ID, r1.ID, defJSON); err == nil {
+		t.Fatal("cross-work proposal base insert succeeded, want a foreign key failure")
+	}
+	// Invalid proposal status.
+	if _, err := db.Exec("INSERT INTO change_proposals (id, work_id, base_revision_id, candidate_json, operations_json, diff_json, validation_json, status, source_session_id, source_run_id, request_id, request_hash, created_at) VALUES ('prop_y', ?, ?, ?, '[]', '{}', '{}', 'bogus', 's', 'r', 'q', 'h', 1)",
+		w1.ID, r1.ID, defJSON); err == nil {
+		t.Fatal("bogus proposal status insert succeeded, want a CHECK failure")
+	}
+	// Applied without an applied revision.
+	if _, err := db.Exec("INSERT INTO change_proposals (id, work_id, base_revision_id, candidate_json, operations_json, diff_json, validation_json, status, source_session_id, source_run_id, request_id, request_hash, created_at) VALUES ('prop_z', ?, ?, ?, '[]', '{}', '{}', 'applied', 's', 'r', 'q', 'h', 1)",
+		w1.ID, r1.ID, defJSON); err == nil {
+		t.Fatal("applied proposal without applied_revision_id succeeded, want a CHECK failure")
+	}
+	// Resolved timestamp on a pending proposal.
+	if _, err := db.Exec("INSERT INTO change_proposals (id, work_id, base_revision_id, candidate_json, operations_json, diff_json, validation_json, status, source_session_id, source_run_id, request_id, request_hash, created_at, resolved_at) VALUES ('prop_w', ?, ?, ?, '[]', '{}', '{}', 'pending', 's', 'r', 'q', 'h', 1, 1)",
+		w1.ID, r1.ID, defJSON); err == nil {
+		t.Fatal("pending proposal with resolved_at succeeded, want a CHECK failure")
+	}
+	// Manual revision with a NULL parent.
+	if _, err := db.Exec("INSERT INTO work_revisions (id, work_id, parent_revision_id, definition_json, change_source, created_at) VALUES ('rev_y', ?, NULL, ?, 'manual', 1)",
+		w1.ID, defJSON); err == nil {
+		t.Fatal("manual revision with NULL parent succeeded, want a CHECK failure")
+	}
+	// Head pointing at a missing revision.
+	if _, err := db.Exec("UPDATE works SET head_revision_id = 'rev_missing' WHERE id = ?", w1.ID); err == nil {
+		t.Fatal("head update to a missing revision succeeded, want a foreign key failure")
+	}
+	// Repository-level cross-work base: commit with another work's base
+	// reads as not found, not as a stale head.
+	if _, err := s.CommitRevision(ctx, work.CommitRevisionRequest{WorkID: w2.ID, BaseRevisionID: r1.ID, Definition: baseDefinition(t), Source: work.ChangeSourceManual}); repoCode(t, err) != work.CodeRevisionNotFound {
+		t.Fatalf("cross-work base commit: got %v, want revision_not_found", err)
+	}
+	// A base that does not exist at all is also not found.
+	if _, err := s.CommitRevision(ctx, work.CommitRevisionRequest{WorkID: w1.ID, BaseRevisionID: "rev_missing", Definition: baseDefinition(t), Source: work.ChangeSourceManual}); repoCode(t, err) != work.CodeRevisionNotFound {
+		t.Fatalf("missing base commit: got %v, want revision_not_found", err)
+	}
+}
+
+// TestConcurrentCommitsOneWinner (S-05) runs concurrent expected-head
+// commits: exactly one wins and the rest are stale_revision, never a
+// lock error.
+func TestConcurrentCommitsOneWinner(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	w, r1 := mustCreate(t, s, "req-create")
+	const racers = 8
+	var wg sync.WaitGroup
+	results := make(chan error, racers)
+	for i := 0; i < racers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			base, err := s.Revision(ctx, w.ID, r1.ID)
+			if err != nil {
+				results <- err
+				return
+			}
+			cand, err := work.ApplyBatch(base.Definition, titleOps(fmt.Sprintf("Racer %d", i)), testCatalog(t))
+			if err != nil {
+				results <- err
+				return
+			}
+			_, err = s.CommitRevision(ctx, work.CommitRevisionRequest{
+				WorkID: w.ID, BaseRevisionID: r1.ID, Definition: cand, Source: work.ChangeSourceManual,
+			})
+			results <- err
+		}(i)
+	}
+	wg.Wait()
+	close(results)
+	wins, stale := 0, 0
+	for err := range results {
+		switch {
+		case err == nil:
+			wins++
+		case repoCode(t, err) == work.CodeStaleRevision:
+			stale++
+		default:
+			t.Fatalf("unexpected commit error: %v", err)
+		}
+	}
+	if wins != 1 || stale != racers-1 {
+		t.Fatalf("wins = %d stale = %d, want 1 winner and %d stale", wins, stale, racers-1)
+	}
+	if n := countRows(t, s.DB(), "SELECT COUNT(*) FROM work_revisions WHERE work_id = ?", w.ID); n != 2 {
+		t.Fatalf("revisions = %d, want 2", n)
+	}
+}
+
+// TestLockContentionIsStorageError verifies that SQLite lock
+// contention surfaces as storage_failed, not stale_revision.
+func TestLockContentionIsStorageError(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "test.db")
+	s, err := Open(ctx, path, WithCatalog(testCatalog(t)), WithBusyTimeout(50*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	w, r1 := mustCreate(t, s, "req-create")
+	base, err := s.Revision(ctx, w.ID, r1.ID)
+	if err != nil {
+		t.Fatalf("read base: %v", err)
+	}
+	cand, err := work.ApplyBatch(base.Definition, titleOps("Locked"), testCatalog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	raw.SetMaxOpenConns(1)
+	conn, err := raw.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN EXCLUSIVE"); err != nil {
+		t.Fatalf("exclusive lock: %v", err)
+	}
+	defer conn.ExecContext(ctx, "ROLLBACK")
+	_, err = s.CommitRevision(ctx, work.CommitRevisionRequest{
+		WorkID: w.ID, BaseRevisionID: r1.ID, Definition: cand, Source: work.ChangeSourceManual,
+	})
+	if repoCode(t, err) != work.CodeStorageFailed {
+		t.Fatalf("commit under exclusive lock: got %v, want storage_failed", err)
+	}
+}
+
+// TestApplyRejectAtomic (S-06) covers atomic apply/reject, concurrent
+// approval vs rejection, stale conflict and applied replay.
+func TestApplyRejectAtomic(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	w, r1 := mustCreate(t, s, "req-create")
+	prop := mustProposal(t, s, w.ID, r1.ID, "sess-1", "run-1", "req-prop", titleOps("Proposed"))
+
+	// Concurrent apply and reject: exactly one wins.
+	var wg sync.WaitGroup
+	applyErr := make(chan error, 1)
+	rejectErr := make(chan error, 1)
+	wg.Add(2)
+	go func() { defer wg.Done(); _, _, err := s.ApplyProposal(ctx, prop.ID); applyErr <- err }()
+	go func() { defer wg.Done(); _, err := s.RejectProposal(ctx, prop.ID); rejectErr <- err }()
+	wg.Wait()
+	close(applyErr)
+	close(rejectErr)
+	aErr, rErr := <-applyErr, <-rejectErr
+	wins := 0
+	for _, err := range []error{aErr, rErr} {
+		if err == nil {
+			wins++
+		} else if repoCode(t, err) != work.CodeProposalTerminal {
+			t.Fatalf("loser error: got %v, want proposal_terminal", err)
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("apply/reject race: %d winners, want exactly 1", wins)
+	}
+	final, err := s.Proposal(ctx, prop.ID)
+	if err != nil || !final.IsTerminal() {
+		t.Fatalf("proposal after race = %+v err %v, want a terminal status", final, err)
+	}
+
+	// Stale apply: proposal based on r1 while the head is now r2.
+	w2, r1b := mustCreate(t, s, "req-create-2")
+	r2 := mustSave(t, s, w2.ID, r1b.ID, "req-save-2", titleOps("Head moved"))
+	stale := mustProposal(t, s, w2.ID, r1b.ID, "sess-2", "run-2", "req-prop-2", titleOps("Stale"))
+	_, _, err = s.ApplyProposal(ctx, stale.ID)
+	if repoCode(t, err) != work.CodeStaleRevision {
+		t.Fatalf("stale apply: got %v, want stale_revision", err)
+	}
+	var re *work.RepositoryError
+	errors.As(err, &re)
+	if re.ProposalStatus != string(work.ProposalConflicted) || re.CurrentHeadRevision != r2.ID {
+		t.Fatalf("stale error context = %+v, want conflicted at head %s", re, r2.ID)
+	}
+	after, err := s.Proposal(ctx, stale.ID)
+	if err != nil || after.Status != work.ProposalConflicted || after.ResolvedAt.IsZero() {
+		t.Fatalf("stale proposal = %+v err %v, want conflicted with resolved_at", after, err)
+	}
+	if n := countRows(t, s.DB(), "SELECT COUNT(*) FROM work_revisions WHERE work_id = ?", w2.ID); n != 2 {
+		t.Fatalf("revisions after stale apply = %d, want 2 (no new revision)", n)
+	}
+	// Re-applying a conflicted proposal conflicts; rejecting it too.
+	if _, _, err := s.ApplyProposal(ctx, stale.ID); repoCode(t, err) != work.CodeProposalTerminal {
+		t.Fatalf("re-apply conflicted: got %v, want proposal_terminal", err)
+	}
+	if _, err := s.RejectProposal(ctx, stale.ID); repoCode(t, err) != work.CodeProposalTerminal {
+		t.Fatalf("reject conflicted: got %v, want proposal_terminal", err)
+	}
+
+	// Applied replay returns the original revision even after the
+	// head advances.
+	w3, r1c := mustCreate(t, s, "req-create-3")
+	applied := mustProposal(t, s, w3.ID, r1c.ID, "sess-3", "run-3", "req-prop-3", titleOps("Applied"))
+	p1, rev1, err := s.ApplyProposal(ctx, applied.ID)
+	if err != nil || p1.Status != work.ProposalApplied || rev1 == nil {
+		t.Fatalf("apply: prop %+v rev %+v err %v", p1, rev1, err)
+	}
+	if rev1.ParentRevisionID != r1c.ID || rev1.Source != work.ChangeSourceAI {
+		t.Fatalf("applied revision = %+v, want parent %s source ai", rev1, r1c.ID)
+	}
+	mustSave(t, s, w3.ID, rev1.ID, "req-save-3", titleOps("Head advanced"))
+	p2, rev2, err := s.ApplyProposal(ctx, applied.ID)
+	if err != nil || rev2.ID != rev1.ID || p2.Status != work.ProposalApplied {
+		t.Fatalf("applied replay: prop %+v rev %+v err %v, want revision %s", p2, rev2, err, rev1.ID)
+	}
+	if n := countRows(t, s.DB(), "SELECT COUNT(*) FROM work_revisions WHERE work_id = ?", w3.ID); n != 3 {
+		t.Fatalf("revisions after applied replay = %d, want 3", n)
+	}
+}
+
+// TestRejectIdempotent covers repeated rejection and rejection of a
+// missing proposal.
+func TestRejectIdempotent(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	w, r1 := mustCreate(t, s, "req-create")
+	prop := mustProposal(t, s, w.ID, r1.ID, "sess-1", "run-1", "req-prop", titleOps("Nope"))
+	p1, err := s.RejectProposal(ctx, prop.ID)
+	if err != nil || p1.Status != work.ProposalRejected {
+		t.Fatalf("reject: %+v err %v", p1, err)
+	}
+	p2, err := s.RejectProposal(ctx, prop.ID)
+	if err != nil || p2.Status != work.ProposalRejected || !p2.ResolvedAt.Equal(p1.ResolvedAt) {
+		t.Fatalf("repeated reject: %+v err %v, want the same rejected proposal", p2, err)
+	}
+	if _, err := s.RejectProposal(ctx, "prop_missing"); repoCode(t, err) != work.CodeProposalNotFound {
+		t.Fatalf("reject missing: got %v, want proposal_not_found", err)
+	}
+	if _, _, err := s.ApplyProposal(ctx, prop.ID); repoCode(t, err) != work.CodeProposalTerminal {
+		t.Fatalf("apply rejected: got %v, want proposal_terminal", err)
+	}
+}
+
+// TestDuplicateReplay (S-07) covers duplicate save/restore/apply and
+// mismatched-ID conflicts, plus duplicate proposal save by both
+// uniqueness scopes.
+func TestDuplicateReplay(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	w, r1 := mustCreate(t, s, "req-create")
+
+	// Duplicate manual save: same request, same ops -> same revision.
+	rev1 := mustSave(t, s, w.ID, r1.ID, "req-save", titleOps("Saved"))
+	rev1b := mustSave(t, s, w.ID, r1.ID, "req-save", titleOps("Saved"))
+	if rev1b.ID != rev1.ID {
+		t.Fatalf("duplicate save returned %s, want %s", rev1b.ID, rev1.ID)
+	}
+	// Same request ID, different ops -> conflict.
+	base, _ := s.Revision(ctx, w.ID, r1.ID)
+	cand, _ := work.ApplyBatch(base.Definition, titleOps("Different"), testCatalog(t))
+	hash, _ := fingerprintSave(r1.ID, titleOps("Different"))
+	if _, err := s.CommitRevision(ctx, work.CommitRevisionRequest{WorkID: w.ID, BaseRevisionID: r1.ID, Definition: cand, Source: work.ChangeSourceManual, RequestID: "req-save", RequestHash: hash}); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("mismatched save replay: got %v, want idempotency_conflict", err)
+	}
+
+	// Duplicate restore: same request, same source -> same revision.
+	restored := mustRestore(t, s, w.ID, rev1.ID, r1.ID, "req-restore")
+	restored2 := mustRestore(t, s, w.ID, rev1.ID, r1.ID, "req-restore")
+	if restored2.ID != restored.ID {
+		t.Fatalf("duplicate restore returned %s, want %s", restored2.ID, restored.ID)
+	}
+	// Restore with a different source under the same request conflicts.
+	if _, err := s.CommitRevision(ctx, work.CommitRevisionRequest{WorkID: w.ID, BaseRevisionID: rev1.ID, Definition: baseDefinition(t), Source: work.ChangeSourceRestore, RequestID: "req-restore", RequestHash: "other-hash"}); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("mismatched restore replay: got %v, want idempotency_conflict", err)
+	}
+
+	// Duplicate proposal save by (session, request).
+	prop := mustProposal(t, s, w.ID, restored.ID, "sess-9", "run-9", "req-prop-9", titleOps("P"))
+	prop2 := mustProposal(t, s, w.ID, restored.ID, "sess-9", "run-9", "req-prop-9", titleOps("P"))
+	if prop2.ID != prop.ID {
+		t.Fatalf("duplicate proposal save returned %s, want %s", prop2.ID, prop.ID)
+	}
+	// Same (session, request), different content -> conflict.
+	if _, err := s.SaveProposal(ctx, proposalInput(t, s, w.ID, restored.ID, "sess-9", "run-9", "req-prop-9", titleOps("Other"))); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("mismatched proposal replay: got %v, want idempotency_conflict", err)
+	}
+	// Same (session, run), different request, same content -> the
+	// same durable result (one proposal per Run).
+	prop3 := mustProposal(t, s, w.ID, restored.ID, "sess-9", "run-9", "req-prop-9b", titleOps("P"))
+	if prop3.ID != prop.ID {
+		t.Fatalf("same-run same-content save returned %s, want %s", prop3.ID, prop.ID)
+	}
+	// Same (session, run), different request, different content ->
+	// conflict.
+	if _, err := s.SaveProposal(ctx, proposalInput(t, s, w.ID, restored.ID, "sess-9", "run-9", "req-prop-9c", titleOps("Other"))); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("same-run different-content save: got %v, want idempotency_conflict", err)
+	}
+}
+
+func mustRestore(t *testing.T, s *Store, workID, baseID, sourceID, reqID string) *work.Revision {
+	t.Helper()
+	source, err := s.Revision(context.Background(), workID, sourceID)
+	if err != nil {
+		t.Fatalf("read source: %v", err)
+	}
+	hash := ""
+	if reqID != "" {
+		h, err := fingerprintRestore(baseID, sourceID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash = h
+	}
+	rev, err := s.CommitRevision(context.Background(), work.CommitRevisionRequest{
+		WorkID: workID, BaseRevisionID: baseID, Definition: source.Definition,
+		Source: work.ChangeSourceRestore, RequestID: reqID, RequestHash: hash,
+	})
+	if err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	return rev
+}
+
+func fingerprintRestore(baseID, sourceID string) (string, error) {
+	data, err := json.Marshal(struct {
+		Kind             string `json:"kind"`
+		BaseRevisionID   string `json:"baseRevisionId"`
+		SourceRevisionID string `json:"sourceRevisionId"`
+	}{"restore", baseID, sourceID})
+	if err != nil {
+		return "", err
+	}
+	return work.Fingerprint(data)
+}
+
+// proposalInput builds a SaveProposalRequest for direct store calls.
+func proposalInput(t *testing.T, s *Store, workID, baseID, sessionID, runID, reqID string, ops []work.Operation) work.SaveProposalRequest {
+	t.Helper()
+	base, err := s.Revision(context.Background(), workID, baseID)
+	if err != nil {
+		t.Fatalf("read base: %v", err)
+	}
+	cand, err := work.ApplyBatch(base.Definition, ops, testCatalog(t))
+	if err != nil {
+		t.Fatalf("apply batch: %v", err)
+	}
+	diff, err := work.ComputeDiff(base.Definition, cand)
+	if err != nil {
+		t.Fatalf("compute diff: %v", err)
+	}
+	data, err := json.Marshal(struct {
+		Kind           string           `json:"kind"`
+		BaseRevisionID string           `json:"baseRevisionId"`
+		Operations     []work.Operation `json:"operations"`
+	}{"proposal", baseID, ops})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := work.Fingerprint(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return work.SaveProposalRequest{
+		WorkID: workID, BaseRevisionID: baseID, Candidate: cand, Operations: ops,
+		Diff: diff, Validation: &work.ValidationReport{Valid: true},
+		SourceSessionID: sessionID, SourceRunID: runID, RequestID: reqID, RequestHash: hash,
+	}
+}
+
+// TestFaultInjectionRollback (S-08) injects a failure after the
+// revision insert: the transaction rolls back, the previous head stays
+// playable and a later commit succeeds.
+func TestFaultInjectionRollback(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	w, r1 := mustCreate(t, s, "req-create")
+	base, err := s.Revision(ctx, w.ID, r1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cand, err := work.ApplyBatch(base.Definition, titleOps("Doomed"), testCatalog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.fault = func() error { return fmt.Errorf("injected fault") }
+	_, err = s.CommitRevision(ctx, work.CommitRevisionRequest{
+		WorkID: w.ID, BaseRevisionID: r1.ID, Definition: cand, Source: work.ChangeSourceManual,
+	})
+	if err == nil || err.Error() != "injected fault" {
+		t.Fatalf("commit with injected fault: got %v, want the injected error", err)
+	}
+	s.fault = nil
+	if n := countRows(t, s.DB(), "SELECT COUNT(*) FROM work_revisions WHERE work_id = ?", w.ID); n != 1 {
+		t.Fatalf("revisions after failed commit = %d, want 1", n)
+	}
+	head, err := s.Work(ctx, w.ID)
+	if err != nil || head.HeadRevisionID != r1.ID {
+		t.Fatalf("head after failed commit = %+v err %v, want %s", head, err, r1.ID)
+	}
+	if _, err := s.Revision(ctx, w.ID, r1.ID); err != nil {
+		t.Fatalf("previous revision unreadable after rollback: %v", err)
+	}
+	// The work is still playable: a later commit succeeds.
+	mustSave(t, s, w.ID, r1.ID, "req-save-after", titleOps("Recovered"))
+
+	// Same for apply: a fault after the revision insert rolls the
+	// whole apply back, leaving the proposal pending.
+	w2, r1b := mustCreate(t, s, "req-create-2")
+	prop := mustProposal(t, s, w2.ID, r1b.ID, "sess-f", "run-f", "req-prop-f", titleOps("Apply"))
+	s.fault = func() error { return fmt.Errorf("injected fault") }
+	if _, _, err := s.ApplyProposal(ctx, prop.ID); err == nil || err.Error() != "injected fault" {
+		t.Fatalf("apply with injected fault: got %v, want the injected error", err)
+	}
+	s.fault = nil
+	after, err := s.Proposal(ctx, prop.ID)
+	if err != nil || after.Status != work.ProposalPending {
+		t.Fatalf("proposal after failed apply = %+v err %v, want pending", after, err)
+	}
+	if n := countRows(t, s.DB(), "SELECT COUNT(*) FROM work_revisions WHERE work_id = ?", w2.ID); n != 1 {
+		t.Fatalf("revisions after failed apply = %d, want 1", n)
+	}
+	if _, _, err := s.ApplyProposal(ctx, prop.ID); err != nil {
+		t.Fatalf("apply after fault cleared: %v", err)
+	}
+}
+
+// TestPagination pages through works, revisions and proposals with a
+// small limit and verifies stable order, no gaps and no duplicates.
+func TestPagination(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	var workIDs []string
+	for i := 0; i < 5; i++ {
+		w, r1 := mustCreate(t, s, fmt.Sprintf("req-create-%d", i))
+		workIDs = append(workIDs, w.ID)
+		mustSave(t, s, w.ID, r1.ID, fmt.Sprintf("req-save-%d", i), titleOps("Second"))
+		mustProposal(t, s, w.ID, r1.ID, fmt.Sprintf("sess-%d", i), fmt.Sprintf("run-%d", i), fmt.Sprintf("req-prop-%d", i), titleOps("P"))
+	}
+	// Works, limit 2.
+	var seen []string
+	cursor := ""
+	for {
+		page, next, err := s.ListWorks(ctx, 2, cursor)
+		if err != nil {
+			t.Fatalf("list works: %v", err)
+		}
+		for _, w := range page {
+			seen = append(seen, w.ID)
+		}
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	if fmt.Sprint(seen) != fmt.Sprint(workIDs) {
+		t.Fatalf("paged works = %v, want %v", seen, workIDs)
+	}
+	// Revisions of the first work, limit 1.
+	revs, next, err := s.ListRevisions(ctx, workIDs[0], 1, "")
+	if err != nil || len(revs) != 1 || next == "" {
+		t.Fatalf("first revision page = %d next %q err %v", len(revs), next, err)
+	}
+	revs2, next2, err := s.ListRevisions(ctx, workIDs[0], 1, next)
+	if err != nil || len(revs2) != 1 || next2 != "" {
+		t.Fatalf("second revision page = %d next %q err %v", len(revs2), next2, err)
+	}
+	if revs[0].ID == revs2[0].ID {
+		t.Fatal("pagination returned the same revision twice")
+	}
+	// Proposals filtered by status.
+	props, next, err := s.ListProposals(ctx, workIDs[0], work.ProposalPending, 10, "")
+	if err != nil || len(props) != 1 || next != "" {
+		t.Fatalf("pending proposals = %d next %q err %v, want 1", len(props), next, err)
+	}
+	applied, _, err := s.ListProposals(ctx, workIDs[0], work.ProposalApplied, 10, "")
+	if err != nil || len(applied) != 0 {
+		t.Fatalf("applied proposals = %d, want 0", len(applied))
+	}
+	// Invalid cursor.
+	if _, _, err := s.ListWorks(ctx, 10, "!!!not-base64"); repoCode(t, err) != work.CodeInvalidInput {
+		t.Fatalf("invalid cursor: got %v, want invalid_input", err)
+	}
+	// Missing work lists as not found.
+	if _, _, err := s.ListRevisions(ctx, "work_missing", 10, ""); repoCode(t, err) != work.CodeWorkNotFound {
+		t.Fatalf("list revisions of missing work: got %v, want work_not_found", err)
+	}
+}
+
+// TestUnsupportedWorkSchema (S-13) verifies that a stored revision
+// with an unsupported schema version fails clearly on read.
+func TestUnsupportedWorkSchema(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	w, r1 := mustCreate(t, s, "req-create")
+	bad := `{"schemaVersion":999,"title":"Bad","characters":{},"opening":{"characterId":"x","text":"x"},"entryPageId":"p","variables":{},"pages":{},"actions":{},"worldbook":{},"assets":{}}`
+	if _, err := s.DB().Exec("INSERT INTO work_revisions (id, work_id, parent_revision_id, definition_json, change_source, created_at) VALUES ('rev_bad', ?, ?, ?, 'manual', 1)",
+		w.ID, r1.ID, bad); err != nil {
+		t.Fatalf("insert bad-schema revision: %v", err)
+	}
+	if _, err := s.Revision(ctx, w.ID, "rev_bad"); repoCode(t, err) != work.CodeStorageFailed {
+		t.Fatalf("read bad-schema revision: got %v, want storage_failed", err)
+	}
+	// The work itself is still playable through its head.
+	if _, err := s.Revision(ctx, w.ID, r1.ID); err != nil {
+		t.Fatalf("head revision unreadable: %v", err)
+	}
+}

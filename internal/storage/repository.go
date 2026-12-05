@@ -1,0 +1,942 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+
+	"github.com/rynvaro/loreframe/internal/work"
+)
+
+// Compile-time check that Store implements work.Repository.
+var _ work.Repository = (*Store)(nil)
+
+// listCursor is the opaque keyset cursor for bounded pagination: the
+// rowid after which the next page starts. Rowids are monotonic with
+// insertion and rows are never deleted, so the cursor is stable.
+type listCursor struct {
+	RowID int64 `json:"s"`
+}
+
+func encodeCursor(rowID int64) string {
+	data, _ := json.Marshal(listCursor{RowID: rowID})
+	return base64.RawURLEncoding.EncodeToString(data)
+}
+
+func decodeCursor(cursor string) (int64, error) {
+	if cursor == "" {
+		return 0, nil
+	}
+	data, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return 0, work.NewRepositoryError(work.CodeInvalidInput, "invalid list cursor")
+	}
+	var c listCursor
+	if err := json.Unmarshal(data, &c); err != nil || c.RowID < 0 {
+		return 0, work.NewRepositoryError(work.CodeInvalidInput, "invalid list cursor")
+	}
+	return c.RowID, nil
+}
+
+// listLimit normalizes a caller limit to the bounded page size.
+func listLimit(limit int) int {
+	if limit <= 0 {
+		return work.DefaultListLimit
+	}
+	if limit > work.MaxListLimit {
+		return work.MaxListLimit
+	}
+	return limit
+}
+
+// scanWork maps a works row.
+func scanWork(row *sql.Row) (*work.Work, error) {
+	var w work.Work
+	var created, updated int64
+	if err := row.Scan(&w.ID, &w.HeadRevisionID, &created, &updated); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, work.NewRepositoryError(work.CodeWorkNotFound, "work not found")
+		}
+		return nil, storageFailed("read work")
+	}
+	w.CreatedAt = millisToTime(created)
+	w.UpdatedAt = millisToTime(updated)
+	return &w, nil
+}
+
+// validateStored verifies a decoded snapshot is still a valid
+// definition (structural validation; no catalog). A stored snapshot
+// that no longer validates — for example an unsupported
+// schemaVersion — is a storage integrity failure, failing clearly on
+// read (S-13) instead of being silently served.
+func validateStored(def *work.WorkDefinition) error {
+	if err := work.Validate(def, nil); err != nil {
+		return work.NewRepositoryError(work.CodeStorageFailed, "stored definition failed validation")
+	}
+	return nil
+}
+
+// scanRevision maps a work_revisions row. The stored definition is
+// strictly decoded; a snapshot that no longer decodes is a storage
+// integrity failure, not a validation problem.
+func scanRevision(row *sql.Row) (*work.Revision, error) {
+	var r work.Revision
+	var parent, reqID, reqHash sql.NullString
+	var defJSON []byte
+	var created int64
+	var source string
+	if err := row.Scan(&r.ID, &r.WorkID, &parent, &defJSON, &source, &reqID, &reqHash, &created); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, work.NewRepositoryError(work.CodeRevisionNotFound, "revision not found")
+		}
+		return nil, storageFailed("read revision")
+	}
+	def, err := work.Decode(defJSON)
+	if err != nil {
+		return nil, work.NewRepositoryError(work.CodeStorageFailed, "stored revision cannot be decoded")
+	}
+	if err := validateStored(def); err != nil {
+		return nil, err
+	}
+	r.ParentRevisionID = parent.String
+	r.Definition = def
+	r.Source = work.ChangeSource(source)
+	r.RequestID = reqID.String
+	r.RequestHash = reqHash.String
+	r.CreatedAt = millisToTime(created)
+	return &r, nil
+}
+
+// scanProposal maps a change_proposals row. Stored candidate,
+// operations, diff and validation JSON are decoded strictly; corrupt
+// stored content is a storage failure.
+func scanProposal(row *sql.Row) (*work.Proposal, error) {
+	var p work.Proposal
+	var applied sql.NullString
+	var candJSON, opsJSON, diffJSON, valJSON []byte
+	var created int64
+	var resolvedMs sql.NullInt64
+	var status string
+	if err := row.Scan(&p.ID, &p.WorkID, &p.BaseRevisionID, &candJSON, &opsJSON, &diffJSON, &valJSON,
+		&status, &applied, &p.SourceSessionID, &p.SourceRunID, &p.RequestID, &p.RequestHash,
+		&created, &resolvedMs); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, work.NewRepositoryError(work.CodeProposalNotFound, "proposal not found")
+		}
+		return nil, storageFailed("read proposal")
+	}
+	cand, err := work.Decode(candJSON)
+	if err != nil {
+		return nil, work.NewRepositoryError(work.CodeStorageFailed, "stored proposal candidate cannot be decoded")
+	}
+	if err := validateStored(cand); err != nil {
+		return nil, err
+	}
+	ops, err := work.DecodeOperations(opsJSON)
+	if err != nil {
+		return nil, work.NewRepositoryError(work.CodeStorageFailed, "stored proposal operations cannot be decoded")
+	}
+	var diff work.Diff
+	if err := json.Unmarshal(diffJSON, &diff); err != nil {
+		return nil, work.NewRepositoryError(work.CodeStorageFailed, "stored proposal diff cannot be decoded")
+	}
+	var validation work.ValidationReport
+	if err := json.Unmarshal(valJSON, &validation); err != nil {
+		return nil, work.NewRepositoryError(work.CodeStorageFailed, "stored proposal validation cannot be decoded")
+	}
+	p.Candidate = cand
+	p.Operations = ops
+	p.Diff = &diff
+	p.Validation = &validation
+	p.Status = work.ProposalStatus(status)
+	p.AppliedRevisionID = applied.String
+	p.CreatedAt = millisToTime(created)
+	if resolvedMs.Valid {
+		p.ResolvedAt = millisToTime(resolvedMs.Int64)
+	}
+	return &p, nil
+}
+
+// requireWork fails with work_not_found when id does not exist.
+func (s *Store) requireWork(ctx context.Context, tx *sql.Tx, workID string) error {
+	var one int
+	var err error
+	if tx != nil {
+		err = tx.QueryRowContext(ctx, "SELECT 1 FROM works WHERE id = ?", workID).Scan(&one)
+	} else {
+		err = s.db.QueryRowContext(ctx, "SELECT 1 FROM works WHERE id = ?", workID).Scan(&one)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return work.NewRepositoryError(work.CodeWorkNotFound, "work not found")
+	}
+	if err != nil {
+		return storageFailed("read work")
+	}
+	return nil
+}
+
+// headRevisionID reads the current head of a work inside a
+// transaction. It fails with work_not_found when the work is absent.
+func headRevisionID(ctx context.Context, tx *sql.Tx, workID string) (string, error) {
+	var head string
+	err := tx.QueryRowContext(ctx, "SELECT head_revision_id FROM works WHERE id = ?", workID).Scan(&head)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", work.NewRepositoryError(work.CodeWorkNotFound, "work not found")
+	}
+	if err != nil {
+		return "", storageFailed("read work head")
+	}
+	return head, nil
+}
+
+// revalidate decodes and validates a definition inside the
+// transaction, rechecking the exact candidate the service validated
+// before the transaction. A validation failure is returned as-is;
+// a definition that cannot be decoded is a storage failure.
+func (s *Store) revalidate(def *work.WorkDefinition) error {
+	if def == nil {
+		return work.NewRepositoryError(work.CodeInvalidInput, "definition is required")
+	}
+	if err := work.Validate(def, s.catalog); err != nil {
+		return err
+	}
+	return nil
+}
+
+// CreateWork inserts a work and its first revision in one
+// transaction. A repeated create with the same request ID returns the
+// original work and revision when the fingerprint matches, and
+// idempotency_conflict when it differs.
+func (s *Store) CreateWork(ctx context.Context, in work.CreateWorkRequest) (*work.Work, *work.Revision, error) {
+	if err := checkRequestID(in.RequestID, in.RequestHash); err != nil {
+		return nil, nil, err
+	}
+	defJSON, err := definitionJSON(in.Definition)
+	if err != nil {
+		return nil, nil, err
+	}
+	var outWork *work.Work
+	var outRev *work.Revision
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		if in.RequestID != "" {
+			var revID, hash string
+			qerr := tx.QueryRowContext(ctx,
+				"SELECT id, request_hash FROM work_revisions WHERE change_source = 'create' AND request_id = ?",
+				in.RequestID).Scan(&revID, &hash)
+			if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+				return storageFailed("replay create")
+			}
+			if qerr == nil {
+				if hash != in.RequestHash {
+					return work.NewRepositoryError(work.CodeIdempotencyConflict,
+						"request ID was already used with different content")
+				}
+				rev, rerr := loadRevisionTx(ctx, tx, revID)
+				if rerr != nil {
+					return rerr
+				}
+				w, werr := loadWorkTx(ctx, tx, rev.WorkID)
+				if werr != nil {
+					return werr
+				}
+				outWork, outRev = w, rev
+				return nil
+			}
+		}
+		if err := s.revalidate(in.Definition); err != nil {
+			return err
+		}
+		workID, err := newID("work_")
+		if err != nil {
+			return err
+		}
+		revID, err := newID("rev_")
+		if err != nil {
+			return err
+		}
+		now := s.nowMillis()
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO works (id, head_revision_id, created_at, updated_at) VALUES (?, ?, ?, ?)",
+			workID, revID, now, now); err != nil {
+			return s.mapError(err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO work_revisions (id, work_id, parent_revision_id, definition_json, change_source, request_id, request_hash, created_at) VALUES (?, ?, NULL, ?, 'create', ?, ?, ?)",
+			revID, workID, defJSON, nullString(in.RequestID), nullString(in.RequestHash), now); err != nil {
+			return s.mapError(err)
+		}
+		outWork = &work.Work{ID: workID, HeadRevisionID: revID, CreatedAt: millisToTime(now), UpdatedAt: millisToTime(now)}
+		outRev = &work.Revision{ID: revID, WorkID: workID, Definition: in.Definition,
+			Source: work.ChangeSourceCreate, RequestID: in.RequestID, RequestHash: in.RequestHash, CreatedAt: millisToTime(now)}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return outWork, outRev, nil
+}
+
+// loadWorkTx reads a work inside a transaction.
+func loadWorkTx(ctx context.Context, tx *sql.Tx, workID string) (*work.Work, error) {
+	return scanWork(tx.QueryRowContext(ctx,
+		"SELECT id, head_revision_id, created_at, updated_at FROM works WHERE id = ?", workID))
+}
+
+// loadRevisionTx reads a revision by its global ID inside a
+// transaction. The caller must already know the revision belongs to
+// the expected work; use loadRevisionOfWorkTx when scoping matters.
+func loadRevisionTx(ctx context.Context, tx *sql.Tx, revID string) (*work.Revision, error) {
+	return scanRevision(tx.QueryRowContext(ctx,
+		"SELECT id, work_id, parent_revision_id, definition_json, change_source, request_id, request_hash, created_at FROM work_revisions WHERE id = ?",
+		revID))
+}
+
+// loadRevisionOfWorkTx reads a revision scoped to one work inside a
+// transaction. A revision of another work reads as not found.
+func loadRevisionOfWorkTx(ctx context.Context, tx *sql.Tx, workID, revID string) (*work.Revision, error) {
+	rev, err := scanRevision(tx.QueryRowContext(ctx,
+		"SELECT id, work_id, parent_revision_id, definition_json, change_source, request_id, request_hash, created_at FROM work_revisions WHERE id = ? AND work_id = ?",
+		revID, workID))
+	if err != nil {
+		return nil, err
+	}
+	return rev, nil
+}
+
+// loadProposalTx reads a proposal inside a transaction.
+func loadProposalTx(ctx context.Context, tx *sql.Tx, proposalID string) (*work.Proposal, error) {
+	return scanProposal(tx.QueryRowContext(ctx,
+		"SELECT id, work_id, base_revision_id, candidate_json, operations_json, diff_json, validation_json, status, applied_revision_id, source_session_id, source_run_id, request_id, request_hash, created_at, resolved_at FROM change_proposals WHERE id = ?",
+		proposalID))
+}
+
+// Work reads one work by ID.
+func (s *Store) Work(ctx context.Context, workID string) (*work.Work, error) {
+	if workID == "" {
+		return nil, work.NewRepositoryError(work.CodeInvalidInput, "work ID is required")
+	}
+	w, err := scanWork(s.db.QueryRowContext(ctx,
+		"SELECT id, head_revision_id, created_at, updated_at FROM works WHERE id = ?", workID))
+	if err != nil {
+		return nil, err
+	}
+	return w, nil
+}
+
+// ListWorks lists works in creation order with bounded pagination.
+func (s *Store) ListWorks(ctx context.Context, limit int, cursor string) ([]work.Work, string, error) {
+	after, err := decodeCursor(cursor)
+	if err != nil {
+		return nil, "", err
+	}
+	n := listLimit(limit)
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT rowid, id, head_revision_id, created_at, updated_at FROM works WHERE rowid > ? ORDER BY rowid ASC LIMIT ?",
+		after, n+1)
+	if err != nil {
+		return nil, "", storageFailed("list works")
+	}
+	defer rows.Close()
+	var out []work.Work
+	var rowids []int64
+	for rows.Next() {
+		var w work.Work
+		var created, updated int64
+		var rowid int64
+		if err := rows.Scan(&rowid, &w.ID, &w.HeadRevisionID, &created, &updated); err != nil {
+			return nil, "", storageFailed("list works")
+		}
+		w.CreatedAt = millisToTime(created)
+		w.UpdatedAt = millisToTime(updated)
+		out = append(out, w)
+		rowids = append(rowids, rowid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", storageFailed("list works")
+	}
+	next := ""
+	if len(out) > n {
+		out = out[:n]
+		next = encodeCursor(rowids[n-1])
+	}
+	if out == nil {
+		out = []work.Work{}
+	}
+	return out, next, nil
+}
+
+// Revision reads one exact immutable snapshot.
+func (s *Store) Revision(ctx context.Context, workID, revisionID string) (*work.Revision, error) {
+	if workID == "" || revisionID == "" {
+		return nil, work.NewRepositoryError(work.CodeInvalidInput, "work ID and revision ID are required")
+	}
+	rev, err := scanRevision(s.db.QueryRowContext(ctx,
+		"SELECT id, work_id, parent_revision_id, definition_json, change_source, request_id, request_hash, created_at FROM work_revisions WHERE id = ? AND work_id = ?",
+		revisionID, workID))
+	if err != nil {
+		return nil, err
+	}
+	return rev, nil
+}
+
+// ListRevisions lists a work's revisions in creation order with
+// bounded pagination.
+func (s *Store) ListRevisions(ctx context.Context, workID string, limit int, cursor string) ([]work.Revision, string, error) {
+	if err := s.requireWork(ctx, nil, workID); err != nil {
+		return nil, "", err
+	}
+	after, err := decodeCursor(cursor)
+	if err != nil {
+		return nil, "", err
+	}
+	n := listLimit(limit)
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT rowid, id, work_id, parent_revision_id, definition_json, change_source, request_id, request_hash, created_at FROM work_revisions WHERE work_id = ? AND rowid > ? ORDER BY rowid ASC LIMIT ?",
+		workID, after, n+1)
+	if err != nil {
+		return nil, "", storageFailed("list revisions")
+	}
+	defer rows.Close()
+	var out []work.Revision
+	var rowids []int64
+	for rows.Next() {
+		var r work.Revision
+		var parent, reqID, reqHash sql.NullString
+		var defJSON []byte
+		var created int64
+		var source string
+		var rowid int64
+		if err := rows.Scan(&rowid, &r.ID, &r.WorkID, &parent, &defJSON, &source, &reqID, &reqHash, &created); err != nil {
+			return nil, "", storageFailed("list revisions")
+		}
+		def, derr := work.Decode(defJSON)
+		if derr != nil {
+			return nil, "", work.NewRepositoryError(work.CodeStorageFailed, "stored revision cannot be decoded")
+		}
+		if err := validateStored(def); err != nil {
+			return nil, "", err
+		}
+		r.ParentRevisionID = parent.String
+		r.Definition = def
+		r.Source = work.ChangeSource(source)
+		r.RequestID = reqID.String
+		r.RequestHash = reqHash.String
+		r.CreatedAt = millisToTime(created)
+		out = append(out, r)
+		rowids = append(rowids, rowid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", storageFailed("list revisions")
+	}
+	next := ""
+	if len(out) > n {
+		out = out[:n]
+		next = encodeCursor(rowids[n-1])
+	}
+	if out == nil {
+		out = []work.Revision{}
+	}
+	return out, next, nil
+}
+
+// CommitRevision inserts a revision and compare-and-sets the work
+// head in one transaction. A repeated commit with the same request ID
+// returns the original revision when the fingerprint matches, and
+// idempotency_conflict when it differs. A moved head rejects the
+// commit as stale_revision with no silent rebase.
+func (s *Store) CommitRevision(ctx context.Context, in work.CommitRevisionRequest) (*work.Revision, error) {
+	if in.WorkID == "" || in.BaseRevisionID == "" {
+		return nil, work.NewRepositoryError(work.CodeInvalidInput, "work ID and base revision ID are required")
+	}
+	if in.Source != work.ChangeSourceManual && in.Source != work.ChangeSourceRestore {
+		return nil, work.NewRepositoryError(work.CodeInvalidInput, "commit source must be manual or restore")
+	}
+	if err := checkRequestID(in.RequestID, in.RequestHash); err != nil {
+		return nil, err
+	}
+	defJSON, err := definitionJSON(in.Definition)
+	if err != nil {
+		return nil, err
+	}
+	var out *work.Revision
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		if in.RequestID != "" {
+			var revID, hash string
+			qerr := tx.QueryRowContext(ctx,
+				"SELECT id, request_hash FROM work_revisions WHERE work_id = ? AND request_id = ? AND change_source IN ('manual', 'restore')",
+				in.WorkID, in.RequestID).Scan(&revID, &hash)
+			if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+				return storageFailed("replay commit")
+			}
+			if qerr == nil {
+				if hash != in.RequestHash {
+					return work.NewRepositoryError(work.CodeIdempotencyConflict,
+						"request ID was already used with different content")
+				}
+				rev, rerr := loadRevisionOfWorkTx(ctx, tx, in.WorkID, revID)
+				if rerr != nil {
+					return rerr
+				}
+				out = rev
+				return nil
+			}
+		}
+		head, err := headRevisionID(ctx, tx, in.WorkID)
+		if err != nil {
+			return err
+		}
+		if _, err := loadRevisionOfWorkTx(ctx, tx, in.WorkID, in.BaseRevisionID); err != nil {
+			return err
+		}
+		if err := s.revalidate(in.Definition); err != nil {
+			return err
+		}
+		if head != in.BaseRevisionID {
+			return &work.RepositoryError{Code: work.CodeStaleRevision,
+				Message:             "base revision is not the current head",
+				WorkID:              in.WorkID,
+				CurrentHeadRevision: head}
+		}
+		revID, err := newID("rev_")
+		if err != nil {
+			return err
+		}
+		now := s.nowMillis()
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO work_revisions (id, work_id, parent_revision_id, definition_json, change_source, request_id, request_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+			revID, in.WorkID, in.BaseRevisionID, defJSON, string(in.Source), nullString(in.RequestID), nullString(in.RequestHash), now); err != nil {
+			return s.mapError(err)
+		}
+		if err := s.injectFault(); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx,
+			"UPDATE works SET head_revision_id = ?, updated_at = ? WHERE id = ? AND head_revision_id = ?",
+			revID, now, in.WorkID, in.BaseRevisionID)
+		if err != nil {
+			return s.mapError(err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return storageFailed("compare-and-set work head")
+		}
+		if affected != 1 {
+			return &work.RepositoryError{Code: work.CodeStaleRevision,
+				Message:             "base revision is not the current head",
+				WorkID:              in.WorkID,
+				CurrentHeadRevision: head}
+		}
+		out = &work.Revision{ID: revID, WorkID: in.WorkID, ParentRevisionID: in.BaseRevisionID,
+			Definition: in.Definition, Source: in.Source, RequestID: in.RequestID,
+			RequestHash: in.RequestHash, CreatedAt: millisToTime(now)}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SaveProposal persists a validated proposal as pending. A repeated
+// save in the same (source_session_id, request_id) or
+// (source_session_id, source_run_id) scope returns the original
+// proposal when the fingerprint matches, and idempotency_conflict
+// when it differs. The base revision must exist but need not be the
+// current head; a stale base may stay pending for review.
+func (s *Store) SaveProposal(ctx context.Context, in work.SaveProposalRequest) (*work.Proposal, error) {
+	if in.WorkID == "" || in.BaseRevisionID == "" {
+		return nil, work.NewRepositoryError(work.CodeInvalidInput, "work ID and base revision ID are required")
+	}
+	if in.RequestID == "" {
+		return nil, work.NewRepositoryError(work.CodeInvalidInput, "request ID is required for a proposal")
+	}
+	if err := checkRequestID(in.RequestID, in.RequestHash); err != nil {
+		return nil, err
+	}
+	if in.SourceSessionID == "" || in.SourceRunID == "" {
+		return nil, work.NewRepositoryError(work.CodeInvalidInput, "proposal source session and run IDs are required")
+	}
+	if in.Candidate == nil || in.Diff == nil || in.Validation == nil {
+		return nil, work.NewRepositoryError(work.CodeInvalidInput, "proposal candidate, diff and validation are required")
+	}
+	if !in.Validation.Valid {
+		return nil, work.NewRepositoryError(work.CodeInvalidInput, "only a valid candidate can be saved as a proposal")
+	}
+	candJSON, err := definitionJSON(in.Candidate)
+	if err != nil {
+		return nil, err
+	}
+	opsJSON, err := json.Marshal(in.Operations)
+	if err != nil {
+		return nil, work.NewRepositoryError(work.CodeInvalidInput, "proposal operations cannot be serialized")
+	}
+	diffJSON, err := json.Marshal(in.Diff)
+	if err != nil {
+		return nil, work.NewRepositoryError(work.CodeInvalidInput, "proposal diff cannot be serialized")
+	}
+	valJSON, err := json.Marshal(in.Validation)
+	if err != nil {
+		return nil, work.NewRepositoryError(work.CodeInvalidInput, "proposal validation cannot be serialized")
+	}
+	var out *work.Proposal
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		for _, scope := range []struct{ name, column, value string }{
+			{"request", "request_id", in.RequestID},
+			{"run", "source_run_id", in.SourceRunID},
+		} {
+			var propID, hash string
+			qerr := tx.QueryRowContext(ctx,
+				"SELECT id, request_hash FROM change_proposals WHERE source_session_id = ? AND "+scope.column+" = ?",
+				in.SourceSessionID, scope.value).Scan(&propID, &hash)
+			if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+				return storageFailed("replay proposal")
+			}
+			if qerr == nil {
+				if hash != in.RequestHash {
+					return work.NewRepositoryError(work.CodeIdempotencyConflict,
+						"proposal scope "+scope.name+" was already used with different content")
+				}
+				prop, perr := loadProposalTx(ctx, tx, propID)
+				if perr != nil {
+					return perr
+				}
+				out = prop
+				return nil
+			}
+		}
+		if err := s.requireWork(ctx, tx, in.WorkID); err != nil {
+			return err
+		}
+		if _, err := loadRevisionOfWorkTx(ctx, tx, in.WorkID, in.BaseRevisionID); err != nil {
+			return err
+		}
+		if err := s.revalidate(in.Candidate); err != nil {
+			return err
+		}
+		propID, err := newID("prop_")
+		if err != nil {
+			return err
+		}
+		now := s.nowMillis()
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO change_proposals (id, work_id, base_revision_id, candidate_json, operations_json, diff_json, validation_json, status, applied_revision_id, source_session_id, source_run_id, request_id, request_hash, created_at, resolved_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, ?, ?, NULL)",
+			propID, in.WorkID, in.BaseRevisionID, candJSON, opsJSON, diffJSON, valJSON,
+			in.SourceSessionID, in.SourceRunID, in.RequestID, in.RequestHash, now); err != nil {
+			return s.mapError(err)
+		}
+		out = &work.Proposal{ID: propID, WorkID: in.WorkID, BaseRevisionID: in.BaseRevisionID,
+			Candidate: in.Candidate, Operations: in.Operations, Diff: in.Diff, Validation: in.Validation,
+			Status: work.ProposalPending, SourceSessionID: in.SourceSessionID, SourceRunID: in.SourceRunID,
+			RequestID: in.RequestID, RequestHash: in.RequestHash, CreatedAt: millisToTime(now)}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Proposal reads one proposal by ID.
+func (s *Store) Proposal(ctx context.Context, proposalID string) (*work.Proposal, error) {
+	if proposalID == "" {
+		return nil, work.NewRepositoryError(work.CodeInvalidInput, "proposal ID is required")
+	}
+	prop, err := scanProposal(s.db.QueryRowContext(ctx,
+		"SELECT id, work_id, base_revision_id, candidate_json, operations_json, diff_json, validation_json, status, applied_revision_id, source_session_id, source_run_id, request_id, request_hash, created_at, resolved_at FROM change_proposals WHERE id = ?",
+		proposalID))
+	if err != nil {
+		return nil, err
+	}
+	return prop, nil
+}
+
+// ListProposals lists a work's proposals in creation order with
+// bounded pagination, optionally filtered by lifecycle status.
+func (s *Store) ListProposals(ctx context.Context, workID string, status work.ProposalStatus, limit int, cursor string) ([]work.Proposal, string, error) {
+	if err := s.requireWork(ctx, nil, workID); err != nil {
+		return nil, "", err
+	}
+	if status != "" && status != work.ProposalPending && status != work.ProposalApplied &&
+		status != work.ProposalRejected && status != work.ProposalConflicted {
+		return nil, "", work.NewRepositoryError(work.CodeInvalidInput, "unknown proposal status")
+	}
+	after, err := decodeCursor(cursor)
+	if err != nil {
+		return nil, "", err
+	}
+	n := listLimit(limit)
+	query := "SELECT rowid, id, work_id, base_revision_id, candidate_json, operations_json, diff_json, validation_json, status, applied_revision_id, source_session_id, source_run_id, request_id, request_hash, created_at, resolved_at FROM change_proposals WHERE work_id = ? AND rowid > ?"
+	args := []any{workID, after}
+	if status != "" {
+		query += " AND status = ?"
+		args = append(args, string(status))
+	}
+	query += " ORDER BY rowid ASC LIMIT ?"
+	args = append(args, n+1)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, "", storageFailed("list proposals")
+	}
+	defer rows.Close()
+	var out []work.Proposal
+	var rowids []int64
+	for rows.Next() {
+		var rowid int64
+		var p work.Proposal
+		var applied sql.NullString
+		var candJSON, opsJSON, diffJSON, valJSON []byte
+		var created int64
+		var resolvedMs sql.NullInt64
+		var st string
+		if err := rows.Scan(&rowid, &p.ID, &p.WorkID, &p.BaseRevisionID, &candJSON, &opsJSON, &diffJSON, &valJSON,
+			&st, &applied, &p.SourceSessionID, &p.SourceRunID, &p.RequestID, &p.RequestHash,
+			&created, &resolvedMs); err != nil {
+			return nil, "", storageFailed("list proposals")
+		}
+		cand, cerr := work.Decode(candJSON)
+		if cerr != nil {
+			return nil, "", work.NewRepositoryError(work.CodeStorageFailed, "stored proposal candidate cannot be decoded")
+		}
+		if err := validateStored(cand); err != nil {
+			return nil, "", err
+		}
+		ops, oerr := work.DecodeOperations(opsJSON)
+		if oerr != nil {
+			return nil, "", work.NewRepositoryError(work.CodeStorageFailed, "stored proposal operations cannot be decoded")
+		}
+		var diff work.Diff
+		if err := json.Unmarshal(diffJSON, &diff); err != nil {
+			return nil, "", work.NewRepositoryError(work.CodeStorageFailed, "stored proposal diff cannot be decoded")
+		}
+		var validation work.ValidationReport
+		if err := json.Unmarshal(valJSON, &validation); err != nil {
+			return nil, "", work.NewRepositoryError(work.CodeStorageFailed, "stored proposal validation cannot be decoded")
+		}
+		p.Candidate = cand
+		p.Operations = ops
+		p.Diff = &diff
+		p.Validation = &validation
+		p.Status = work.ProposalStatus(st)
+		p.AppliedRevisionID = applied.String
+		p.CreatedAt = millisToTime(created)
+		if resolvedMs.Valid {
+			p.ResolvedAt = millisToTime(resolvedMs.Int64)
+		}
+		out = append(out, p)
+		rowids = append(rowids, rowid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", storageFailed("list proposals")
+	}
+	next := ""
+	if len(out) > n {
+		out = out[:n]
+		next = encodeCursor(rowids[n-1])
+	}
+	if out == nil {
+		out = []work.Proposal{}
+	}
+	return out, next, nil
+}
+
+// terminalReplay returns the stored outcome for a proposal that
+// already reached a terminal status: the applied revision for an
+// applied proposal, or proposal_terminal for rejected/conflicted.
+func terminalReplay(ctx context.Context, tx *sql.Tx, prop *work.Proposal) (*work.Proposal, *work.Revision, error) {
+	switch prop.Status {
+	case work.ProposalApplied:
+		rev, err := loadRevisionTx(ctx, tx, prop.AppliedRevisionID)
+		if err != nil {
+			return nil, nil, err
+		}
+		return prop, rev, nil
+	case work.ProposalRejected, work.ProposalConflicted:
+		return nil, nil, &work.RepositoryError{Code: work.CodeProposalTerminal,
+			Message:        "proposal already reached a terminal status",
+			ProposalID:     prop.ID,
+			ProposalStatus: string(prop.Status),
+			WorkID:         prop.WorkID}
+	default:
+		return nil, nil, work.NewRepositoryError(work.CodeStorageFailed, "unknown proposal status")
+	}
+}
+
+// ApplyProposal applies a pending proposal in one transaction: it
+// revalidates the immutable candidate, inserts a revision,
+// compare-and-sets the head and marks the proposal applied. A stale
+// head commits only pending -> conflicted with no new revision.
+// Replaying an applied proposal returns its existing revision even
+// after the head advances.
+func (s *Store) ApplyProposal(ctx context.Context, proposalID string) (*work.Proposal, *work.Revision, error) {
+	if proposalID == "" {
+		return nil, nil, work.NewRepositoryError(work.CodeInvalidInput, "proposal ID is required")
+	}
+	var outProp *work.Proposal
+	var outRev *work.Revision
+	// staleErr is set by the stale-head branch: the pending ->
+	// conflicted update must commit, and the stale_revision error is
+	// reported only after the commit succeeds. Returning it from the
+	// transaction function would roll the marking back.
+	var staleErr error
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		prop, err := loadProposalTx(ctx, tx, proposalID)
+		if err != nil {
+			return err
+		}
+		if prop.IsTerminal() {
+			p, r, err := terminalReplay(ctx, tx, prop)
+			if err != nil {
+				return err
+			}
+			outProp, outRev = p, r
+			return nil
+		}
+		head, err := headRevisionID(ctx, tx, prop.WorkID)
+		if err != nil {
+			return err
+		}
+		if err := s.revalidate(prop.Candidate); err != nil {
+			return err
+		}
+		now := s.nowMillis()
+		if head != prop.BaseRevisionID {
+			res, err := tx.ExecContext(ctx,
+				"UPDATE change_proposals SET status = 'conflicted', resolved_at = ? WHERE id = ? AND status = 'pending'",
+				now, prop.ID)
+			if err != nil {
+				return s.mapError(err)
+			}
+			affected, err := res.RowsAffected()
+			if err != nil {
+				return storageFailed("mark proposal conflicted")
+			}
+			if affected != 1 {
+				return work.NewRepositoryError(work.CodeProposalTerminal, "proposal changed concurrently")
+			}
+			prop.Status = work.ProposalConflicted
+			prop.ResolvedAt = millisToTime(now)
+			outProp = prop
+			staleErr = &work.RepositoryError{Code: work.CodeStaleRevision,
+				Message:             "proposal base is not the current head",
+				ProposalID:          prop.ID,
+				ProposalStatus:      string(work.ProposalConflicted),
+				WorkID:              prop.WorkID,
+				CurrentHeadRevision: head}
+			return nil
+		}
+		revID, err := newID("rev_")
+		if err != nil {
+			return err
+		}
+		candJSON, err := definitionJSON(prop.Candidate)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO work_revisions (id, work_id, parent_revision_id, definition_json, change_source, request_id, request_hash, created_at) VALUES (?, ?, ?, ?, 'ai', NULL, NULL, ?)",
+			revID, prop.WorkID, prop.BaseRevisionID, candJSON, now); err != nil {
+			return s.mapError(err)
+		}
+		if err := s.injectFault(); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx,
+			"UPDATE works SET head_revision_id = ?, updated_at = ? WHERE id = ? AND head_revision_id = ?",
+			revID, now, prop.WorkID, prop.BaseRevisionID)
+		if err != nil {
+			return s.mapError(err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return storageFailed("compare-and-set work head")
+		}
+		if affected != 1 {
+			// The head moved after the check: roll back, leaving
+			// the proposal pending and the old head intact. A retry
+			// takes the stale path above and marks it conflicted.
+			return &work.RepositoryError{Code: work.CodeStaleRevision,
+				Message:             "proposal base is not the current head",
+				ProposalID:          prop.ID,
+				ProposalStatus:      string(work.ProposalPending),
+				WorkID:              prop.WorkID,
+				CurrentHeadRevision: head}
+		}
+		res, err = tx.ExecContext(ctx,
+			"UPDATE change_proposals SET status = 'applied', applied_revision_id = ?, resolved_at = ? WHERE id = ? AND status = 'pending'",
+			revID, now, prop.ID)
+		if err != nil {
+			return s.mapError(err)
+		}
+		affected, err = res.RowsAffected()
+		if err != nil {
+			return storageFailed("mark proposal applied")
+		}
+		if affected != 1 {
+			return work.NewRepositoryError(work.CodeProposalTerminal, "proposal changed concurrently")
+		}
+		prop.Status = work.ProposalApplied
+		prop.AppliedRevisionID = revID
+		prop.ResolvedAt = millisToTime(now)
+		outProp = prop
+		outRev = &work.Revision{ID: revID, WorkID: prop.WorkID, ParentRevisionID: prop.BaseRevisionID,
+			Definition: prop.Candidate, Source: work.ChangeSourceAI, CreatedAt: millisToTime(now)}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if staleErr != nil {
+		return nil, nil, staleErr
+	}
+	return outProp, outRev, nil
+}
+
+// RejectProposal marks a pending proposal rejected. Repeated rejection
+// is idempotent; other terminal statuses conflict.
+func (s *Store) RejectProposal(ctx context.Context, proposalID string) (*work.Proposal, error) {
+	if proposalID == "" {
+		return nil, work.NewRepositoryError(work.CodeInvalidInput, "proposal ID is required")
+	}
+	var out *work.Proposal
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		prop, err := loadProposalTx(ctx, tx, proposalID)
+		if err != nil {
+			return err
+		}
+		if prop.Status == work.ProposalRejected {
+			out = prop
+			return nil
+		}
+		if prop.IsTerminal() {
+			return &work.RepositoryError{Code: work.CodeProposalTerminal,
+				Message:        "proposal already reached a terminal status",
+				ProposalID:     prop.ID,
+				ProposalStatus: string(prop.Status),
+				WorkID:         prop.WorkID}
+		}
+		now := s.nowMillis()
+		res, err := tx.ExecContext(ctx,
+			"UPDATE change_proposals SET status = 'rejected', resolved_at = ? WHERE id = ? AND status = 'pending'",
+			now, prop.ID)
+		if err != nil {
+			return s.mapError(err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return storageFailed("mark proposal rejected")
+		}
+		if affected != 1 {
+			return work.NewRepositoryError(work.CodeProposalTerminal, "proposal changed concurrently")
+		}
+		prop.Status = work.ProposalRejected
+		prop.ResolvedAt = millisToTime(now)
+		out = prop
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
