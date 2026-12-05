@@ -8,6 +8,7 @@
 import { useState } from "react";
 import {
   ApiError,
+  describeApiError,
   freezeCreateWork,
   LoreFrameClient,
   TransportError,
@@ -61,7 +62,7 @@ export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkPr
         return;
       }
       if (err instanceof ApiError) {
-        setError(`${err.code}: ${err.message}`);
+        setError(describeApiError(err));
       } else {
         setError(String(err));
       }
@@ -138,20 +139,33 @@ export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkPr
         <button
           type="button"
           className="ed-button ed-button-primary"
-          disabled={pending || !title || !characterName || !persona || !opening}
+          disabled={pending || lostFrozen !== null || !title || !characterName || !persona || !opening}
           onClick={() => void submit()}
         >
           {pending ? "Creating…" : "Create work"}
         </button>
         {lostFrozen ? (
-          <button
-            type="button"
-            className="ed-button"
-            disabled={pending}
-            onClick={() => void submit(lostFrozen)}
-          >
-            Retry with the same request
-          </button>
+          <>
+            <button
+              type="button"
+              className="ed-button"
+              disabled={pending}
+              onClick={() => void submit(lostFrozen)}
+            >
+              Retry with the same request
+            </button>
+            <button
+              type="button"
+              className="ed-button"
+              disabled={pending}
+              onClick={() => {
+                setLostFrozen(null);
+                setError(null);
+              }}
+            >
+              Discard lost request
+            </button>
+          </>
         ) : null}
         <button type="button" className="ed-button" onClick={onCancel}>
           Cancel

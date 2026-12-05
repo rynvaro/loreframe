@@ -5,12 +5,17 @@
 // from the working definition and emits one domain operation per
 // valid change; the workbench replaces the matching buffer operation,
 // so typing never floods the buffer with duplicate operations.
-// Invalid input shows an inline error and emits nothing. Numeric
+// Invalid input shows an inline error and emits nothing, and the
+// form reports its validity upward so the workbench can block save,
+// preview and navigation while any field is invalid. Numeric
 // literals the author types (aspect ratio, rect coordinates, raw
 // JSON values) are kept as RawNumber values so the frozen save body
-// carries the exact literal; see operations.ts.
+// carries the exact literal; see operations.ts. Asset references
+// are work-local keys (D2 section 2.2), resolved against the
+// declared assets with their catalog metadata shown; only the asset
+// form itself chooses catalog IDs.
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type {
   Action,
   AssetRef,
@@ -32,6 +37,9 @@ import type {
   WorldbookEntry,
 } from "./api";
 import {
+  isRawNumber,
+  literalText,
+  parseLiteral,
   rawNumber,
   setEntryPageOp,
   setOpeningOp,
@@ -125,25 +133,79 @@ function Field({
 }
 
 /**
- * Parse a raw JSON literal the author typed: a JSON number stays a
- * RawNumber (literal identity preserved); any other valid JSON value
- * is parsed. Returns an error message instead of throwing.
+ * A field reports its validity under a stable key; PropertyForms
+ * aggregates the keys and tells the workbench whether the whole
+ * form is valid. Invalid draft input therefore blocks save,
+ * preview and navigation instead of being silently dropped, and a
+ * remount reports its fresh validity to the parent.
  */
-export function parseLiteral(
-  text: string,
-): { value: unknown; error: string | null } {
-  const trimmed = text.trim();
-  if (trimmed === "") {
-    return { value: undefined, error: "a value is required" };
-  }
-  if (validateRawNumber(trimmed) === null) {
-    return { value: rawNumber(trimmed), error: null };
-  }
-  try {
-    return { value: JSON.parse(trimmed) as unknown, error: null };
-  } catch {
-    return { value: undefined, error: `not valid JSON: ${trimmed}` };
-  }
+export type ValidityReport = (key: string, valid: boolean) => void;
+
+function useReportValidity(
+  key: string,
+  valid: boolean,
+  report?: ValidityReport,
+) {
+  useEffect(() => {
+    report?.(key, valid);
+  }, [key, valid, report]);
+}
+
+/**
+ * One select over the work's declared asset keys (D2 section 2.2):
+ * an authored resource references a work-local key, never a
+ * catalog ID directly; the option shows the resolved catalog
+ * metadata so the author picks by key and sees what it resolves
+ * to. A value that is not a declared key (older or hand-edited
+ * data) is shown as-is so it is never silently dropped.
+ */
+function AssetKeySelect({
+  label,
+  value,
+  assetRefs,
+  catalog,
+  allowEmpty,
+  emptyLabel,
+  onChange,
+}: {
+  label: string;
+  value: string | undefined;
+  assetRefs: Record<string, AssetRef>;
+  catalog: AssetSummary[];
+  allowEmpty: boolean;
+  emptyLabel?: string;
+  onChange: (value: string | undefined) => void;
+}) {
+  const byCatalogId = new Map(catalog.map((a) => [a.catalogId, a]));
+  const keys = Object.keys(assetRefs).sort();
+  const known = value !== undefined && value !== "" && keys.includes(value);
+  return (
+    <Field label={label}>
+      <select
+        value={value ?? ""}
+        onChange={(event) => {
+          const next = event.target.value;
+          onChange(next === "" ? undefined : next);
+        }}
+      >
+        {allowEmpty ? <option value="">{emptyLabel ?? "None"}</option> : null}
+        {keys.map((key) => {
+          const ref = assetRefs[key];
+          const meta = byCatalogId.get(ref.catalogId);
+          return (
+            <option key={key} value={key}>
+              {meta
+                ? `${key} → ${ref.catalogId} (${meta.width}x${meta.height})`
+                : `${key} → ${ref.catalogId}`}
+            </option>
+          );
+        })}
+        {!known && value ? (
+          <option value={value}>{value} (not a declared asset)</option>
+        ) : null}
+      </select>
+    </Field>
+  );
 }
 
 /** A numeric text input that keeps the exact literal the author typed. */
@@ -152,15 +214,24 @@ function NumberField({
   value,
   onChange,
   hint,
+  validityKey,
+  onValidityChange,
 }: {
   label: string;
   value: number | RawNumber;
   onChange: (value: RawNumber) => void;
   hint?: string;
+  validityKey?: string;
+  onValidityChange?: ValidityReport;
 }) {
-  const initial = typeof value === "number" ? String(value) : value.raw;
+  const initial = literalText(value);
   const [text, setText] = useState(initial);
   const [error, setError] = useState<string | null>(null);
+  useReportValidity(
+    validityKey ?? `number:${label}`,
+    error === null,
+    onValidityChange,
+  );
   return (
     <Field label={label} error={error} hint={hint}>
       <input
@@ -171,7 +242,14 @@ function NumberField({
         onChange={(event) => {
           const next = event.target.value;
           setText(next);
-          const problem = validateRawNumber(next);
+          // validateRawNumber accepts the literal form; a finite
+          // value is also required (1e9999 is a valid literal but
+          // not a usable number).
+          const problem =
+            validateRawNumber(next) ??
+            (Number.isFinite(Number(next))
+              ? null
+              : `expected a finite number, got ${next}`);
           setError(problem);
           if (problem === null) {
             onChange(rawNumber(next));
@@ -187,11 +265,15 @@ function ConditionEditor({
   condition,
   variables,
   onChange,
+  validityPrefix,
+  onValidityChange,
 }: {
   label: string;
   condition: Condition | undefined;
   variables: Record<string, Variable>;
   onChange: (condition: Condition | undefined) => void;
+  validityPrefix?: string;
+  onValidityChange?: ValidityReport;
 }) {
   const variableIds = Object.keys(variables).sort();
   const predicates = condition?.all ?? [];
@@ -214,6 +296,8 @@ function ConditionEditor({
           predicate={predicate}
           variableIds={variableIds}
           variables={variables}
+          validityKey={`${validityPrefix ?? "predicate"}:${index}`}
+          onValidityChange={onValidityChange}
           onChange={(next) => {
             const rows = predicates.map((p, i) => (i === index ? next : p));
             replace(rows);
@@ -244,19 +328,37 @@ function PredicateRow({
   variables,
   onChange,
   onRemove,
+  validityKey,
+  onValidityChange,
 }: {
   predicate: Predicate;
   variableIds: string[];
   variables: Record<string, Variable>;
   onChange: (next: Predicate) => void;
   onRemove: () => void;
+  validityKey?: string;
+  onValidityChange?: ValidityReport;
 }) {
-  const initialText =
-    typeof predicate.equals === "string"
-      ? JSON.stringify(predicate.equals)
-      : String(predicate.equals ?? "");
+  const initialText = literalText(predicate.equals);
   const [text, setText] = useState(initialText);
   const [error, setError] = useState<string | null>(null);
+  useReportValidity(
+    validityKey ?? `predicate:${predicate.variable}`,
+    error === null,
+    onValidityChange,
+  );
+  // The expected type follows the selected variable; a literal
+  // that does not fit it (a fraction for an integer variable) is
+  // invalid here, not silently kept as the previous value.
+  const expectedType = variables[predicate.variable]?.type;
+  // Re-validate when the selected variable (and therefore the
+  // expected type) changes: the typed text may no longer fit.
+  useEffect(() => {
+    setError(parseLiteral(text, expectedType).error);
+    // Only the type change re-validates; text changes are handled
+    // by the input handler.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expectedType]);
   return (
     <div className="ed-field">
       <label>
@@ -284,7 +386,7 @@ function PredicateRow({
           onChange={(event) => {
             const next = event.target.value;
             setText(next);
-            const parsed = parseLiteral(next);
+            const parsed = parseLiteral(next, expectedType);
             setError(parsed.error);
             if (parsed.error === null) {
               onChange({ ...predicate, equals: parsed.value });
@@ -311,6 +413,8 @@ export interface PropertyFormsProps {
   capabilities: CapabilitySet | null;
   onOperation: (op: Operation) => void;
   onRemoveElement: (pageId: string, elementId: string) => void;
+  /** Reports whether the whole form is currently valid. */
+  onValidityChange?: (valid: boolean) => void;
 }
 
 const FALLBACK_EFFECT_KINDS: EffectKind[] = ["set", "navigate", "notify"];
@@ -328,6 +432,7 @@ export function PropertyForms({
   capabilities,
   onOperation,
   onRemoveElement,
+  onValidityChange,
 }: PropertyFormsProps) {
   const effectKinds: EffectKind[] =
     capabilities?.effects.map((e) => e.kind as EffectKind) ??
@@ -335,6 +440,30 @@ export function PropertyForms({
   const variableTypes: VariableType[] =
     capabilities?.variableTypes.map((v) => v.type as VariableType) ??
     FALLBACK_VARIABLE_TYPES;
+  // Invalid draft input is tracked per field; the workbench blocks
+  // save/preview/navigation while any key is invalid. The set
+  // resets with the form (a new selection remounts it), so a
+  // previous form's invalid keys never leak into the next one.
+  const [invalidKeys, setInvalidKeys] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
+  const reportValidity = useCallback<ValidityReport>((key, valid) => {
+    setInvalidKeys((prev) => {
+      if (valid === !prev.has(key)) {
+        return prev;
+      }
+      const next = new Set(prev);
+      if (valid) {
+        next.delete(key);
+      } else {
+        next.add(key);
+      }
+      return next;
+    });
+  }, []);
+  useEffect(() => {
+    onValidityChange?.(invalidKeys.size === 0);
+  }, [invalidKeys, onValidityChange]);
 
   switch (selection.kind) {
     case "work": {
@@ -351,6 +480,7 @@ export function PropertyForms({
       return (
         <CharacterForm
           character={character}
+          assetRefs={definition.assets}
           assets={assets}
           onChange={(next) =>
             onOperation(upsertCharacterOp(selection.id, next))
@@ -383,7 +513,9 @@ export function PropertyForms({
         <PageForm
           page={page}
           characters={definition.characters}
+          assetRefs={definition.assets}
           assets={assets}
+          onValidityChange={reportValidity}
           onChange={(next) =>
             onOperation(
               upsertPageOp(selection.id, { title: next.title, layout: next.layout }),
@@ -401,8 +533,10 @@ export function PropertyForms({
           element={element}
           pageLayout={page.layout.kind}
           actions={definition.actions}
+          assetRefs={definition.assets}
           assets={assets}
           variables={definition.variables}
+          onValidityChange={reportValidity}
           onChange={(next) =>
             onOperation(upsertElementOp(selection.pageId, next))
           }
@@ -419,6 +553,7 @@ export function PropertyForms({
           variables={definition.variables}
           pages={definition.pages}
           effectKinds={effectKinds}
+          onValidityChange={reportValidity}
           onChange={(next) => onOperation(upsertActionOp(selection.id, next))}
         />
       );
@@ -430,6 +565,7 @@ export function PropertyForms({
         <VariableForm
           variable={variable}
           variableTypes={variableTypes}
+          onValidityChange={reportValidity}
           onChange={(next) =>
             onOperation(upsertVariableOp(selection.id, next))
           }
@@ -443,6 +579,7 @@ export function PropertyForms({
         <WorldbookForm
           entry={entry}
           variables={definition.variables}
+          onValidityChange={reportValidity}
           onChange={(next) =>
             onOperation(upsertWorldbookOp(selection.id, next))
           }
@@ -483,10 +620,12 @@ function WorkTitleForm({
 
 function CharacterForm({
   character,
+  assetRefs,
   assets,
   onChange,
 }: {
   character: Character;
+  assetRefs: Record<string, AssetRef>;
   assets: AssetSummary[];
   onChange: (next: Character) => void;
 }) {
@@ -510,25 +649,17 @@ function CharacterForm({
           }
         />
       </Field>
-      <Field label="Avatar asset (optional)">
-        <select
-          value={character.avatarAssetId ?? ""}
-          onChange={(event) => {
-            const value = event.target.value;
-            onChange({
-              ...character,
-              ...(value ? { avatarAssetId: value } : { avatarAssetId: undefined }),
-            });
-          }}
-        >
-          <option value="">No avatar</option>
-          {assets.map((a) => (
-            <option key={a.catalogId} value={a.catalogId}>
-              {a.catalogId} ({a.width}x{a.height})
-            </option>
-          ))}
-        </select>
-      </Field>
+      <AssetKeySelect
+        label="Avatar asset (optional)"
+        value={character.avatarAssetId}
+        assetRefs={assetRefs}
+        catalog={assets}
+        allowEmpty
+        emptyLabel="No avatar"
+        onChange={(value) =>
+          onChange({ ...character, avatarAssetId: value })
+        }
+      />
     </>
   );
 }
@@ -603,17 +734,27 @@ function EntryPageForm({
 function PageForm({
   page,
   characters,
+  assetRefs,
   assets,
   onChange,
+  onValidityChange,
 }: {
   page: WorkDefinition["pages"][string];
   characters: Record<string, Character>;
+  assetRefs: Record<string, AssetRef>;
   assets: AssetSummary[];
   onChange: (next: WorkDefinition["pages"][string]) => void;
+  onValidityChange?: ValidityReport;
 }) {
   const layout = page.layout;
   const setLayout = (next: Layout) =>
     onChange({ ...page, layout: next });
+  // A RawNumber aspect ratio (author-typed, e.g. 1.5) is preserved
+  // as-is; only a missing or non-numeric value falls back to 1.5.
+  const aspectRatio =
+    typeof layout.aspectRatio === "number" || isRawNumber(layout.aspectRatio)
+      ? layout.aspectRatio
+      : 1.5;
   return (
     <>
       <Field label="Page title">
@@ -638,10 +779,7 @@ function PageForm({
                 : {
                     kind,
                     backgroundAssetId: layout.backgroundAssetId ?? "",
-                    aspectRatio:
-                      typeof layout.aspectRatio === "number"
-                        ? layout.aspectRatio
-                        : 1.5,
+                    aspectRatio,
                   },
             );
           }}
@@ -669,32 +807,26 @@ function PageForm({
         </Field>
       ) : (
         <>
-          <Field label="Background asset">
-            <select
-              value={layout.backgroundAssetId ?? ""}
-              onChange={(event) =>
-                setLayout({ ...layout, backgroundAssetId: event.target.value })
-              }
-            >
-              <option value="">Select an approved asset</option>
-              {assets.map((a) => (
-                <option key={a.catalogId} value={a.catalogId}>
-                  {a.catalogId} ({a.width}x{a.height})
-                </option>
-              ))}
-            </select>
-          </Field>
+          <AssetKeySelect
+            label="Background asset"
+            value={layout.backgroundAssetId}
+            assetRefs={assetRefs}
+            catalog={assets}
+            allowEmpty
+            emptyLabel="Select an approved asset"
+            onChange={(value) =>
+              setLayout({ ...layout, backgroundAssetId: value })
+            }
+          />
           <NumberField
             label="Aspect ratio (width / height)"
-            value={
-              typeof layout.aspectRatio === "number"
-                ? layout.aspectRatio
-                : 1.5
-            }
+            value={aspectRatio}
             onChange={(value) =>
               setLayout({ ...layout, aspectRatio: value as unknown as number })
             }
             hint="Must match the background asset's intrinsic ratio."
+            validityKey="page:aspectRatio"
+            onValidityChange={onValidityChange}
           />
         </>
       )}
@@ -706,23 +838,71 @@ function ElementForm({
   element,
   pageLayout,
   actions,
+  assetRefs,
   assets,
   variables,
   onChange,
   onRemove,
+  onValidityChange,
 }: {
   element: WorkElement;
   pageLayout: "chat" | "scene";
   actions: Record<string, Action>;
+  assetRefs: Record<string, AssetRef>;
   assets: AssetSummary[];
   variables: Record<string, Variable>;
   onChange: (next: WorkElement) => void;
   onRemove: () => void;
+  onValidityChange?: ValidityReport;
 }) {
   const setRect = (patch: Partial<Record<"x" | "y" | "width" | "height", RawNumber>>) => {
     const current = element.rect ?? { x: 0, y: 0, width: 0.1, height: 0.1 };
     const next = { ...current, ...patch } as unknown as WorkElement["rect"];
     onChange({ ...element, rect: next });
+  };
+  // A kind switch builds a fresh payload for the new kind instead
+  // of spreading the old one: a text element's text must not
+  // survive as a button's stray field, and a button's label and
+  // action survive the button<->hotspot conversion because the
+  // element and its action identity are the same target. The
+  // rectangle is kept when the new kind can carry one; a chat
+  // layout never shows a rectangle, so a leftover rect is always
+  // removable below instead of being silently kept.
+  const switchKind = (kind: ElementKind) => {
+    const base = {
+      id: element.id,
+      ...(element.visibleWhen ? { visibleWhen: element.visibleWhen } : {}),
+      ...(element.rect ? { rect: element.rect } : {}),
+    };
+    switch (kind) {
+      case "button":
+        onChange({
+          ...base,
+          kind,
+          label: element.label ?? "",
+          actionId: element.actionId,
+        });
+        break;
+      case "hotspot":
+        onChange({
+          ...base,
+          kind,
+          label: element.label,
+          actionId: element.actionId,
+        });
+        break;
+      case "image":
+        onChange({
+          ...base,
+          kind,
+          assetId: element.assetId,
+          alt: element.alt,
+        });
+        break;
+      case "text":
+        onChange({ ...base, kind, text: element.text ?? "" });
+        break;
+    }
   };
   return (
     <>
@@ -730,8 +910,7 @@ function ElementForm({
         <select
           value={element.kind}
           onChange={(event) => {
-            const kind = event.target.value as ElementKind;
-            onChange({ ...element, kind });
+            switchKind(event.target.value as ElementKind);
           }}
         >
           <option value="button">button</option>
@@ -772,21 +951,15 @@ function ElementForm({
       )}
       {element.kind === "image" && (
         <>
-          <Field label="Asset">
-            <select
-              value={element.assetId ?? ""}
-              onChange={(event) =>
-                onChange({ ...element, assetId: event.target.value })
-              }
-            >
-              <option value="">Select an approved asset</option>
-              {assets.map((a) => (
-                <option key={a.catalogId} value={a.catalogId}>
-                  {a.catalogId} ({a.width}x{a.height})
-                </option>
-              ))}
-            </select>
-          </Field>
+          <AssetKeySelect
+            label="Asset"
+            value={element.assetId}
+            assetRefs={assetRefs}
+            catalog={assets}
+            allowEmpty
+            emptyLabel="Select an approved asset"
+            onChange={(value) => onChange({ ...element, assetId: value })}
+          />
           <Field label="Alt text (empty for decorative images)">
             <input
               type="text"
@@ -809,13 +982,16 @@ function ElementForm({
           />
         </Field>
       )}
-      {pageLayout === "scene" && (
+      {element.rect ? (
         <div>
           <div className="ed-field">
             <span>Rectangle (normalized, 0–1)</span>
             <span className="ed-field-hint">
               x/y nonnegative, width/height positive, x+width and y+height
               at most 1.
+              {pageLayout === "chat"
+                ? " Chat layout does not use rectangles; remove it to convert."
+                : ""}
             </span>
           </div>
           {(["x", "y", "width", "height"] as const).map((field) => (
@@ -826,14 +1002,42 @@ function ElementForm({
                 (element.rect?.[field] as number | RawNumber | undefined) ?? 0
               }
               onChange={(value) => setRect({ [field]: value })}
+              validityKey={`element:rect:${field}`}
+              onValidityChange={onValidityChange}
             />
           ))}
+          <div className="ed-actions">
+            <button
+              type="button"
+              className="ed-button"
+              onClick={() => onChange({ ...element, rect: undefined })}
+            >
+              Remove rectangle
+            </button>
+          </div>
         </div>
-      )}
+      ) : pageLayout === "scene" ? (
+        <div className="ed-actions">
+          <button
+            type="button"
+            className="ed-button"
+            onClick={() =>
+              onChange({
+                ...element,
+                rect: { x: 0, y: 0, width: 0.1, height: 0.1 },
+              })
+            }
+          >
+            Add rectangle
+          </button>
+        </div>
+      ) : null}
       <ConditionEditor
         label="Visible when"
         condition={element.visibleWhen}
         variables={variables}
+        validityPrefix="element:visibleWhen"
+        onValidityChange={onValidityChange}
         onChange={(condition) =>
           onChange({ ...element, visibleWhen: condition })
         }
@@ -853,12 +1057,14 @@ function ActionForm({
   pages,
   effectKinds,
   onChange,
+  onValidityChange,
 }: {
   action: Action;
   variables: Record<string, Variable>;
   pages: Record<string, WorkDefinition["pages"][string]>;
   effectKinds: EffectKind[];
   onChange: (next: Action) => void;
+  onValidityChange?: ValidityReport;
 }) {
   const updateEffect = (index: number, next: Effect) => {
     const effects = action.effects.map((e, i) => (i === index ? next : e));
@@ -870,6 +1076,8 @@ function ActionForm({
         label="Run when"
         condition={action.when}
         variables={variables}
+        validityPrefix="action:when"
+        onValidityChange={onValidityChange}
         onChange={(condition) => onChange({ ...action, when: condition })}
       />
       <h3>Effects</h3>
@@ -918,6 +1126,13 @@ function ActionForm({
               </Field>
               <EffectValueField
                 value={effect.value}
+                expectedType={
+                  effect.variable
+                    ? variables[effect.variable]?.type
+                    : undefined
+                }
+                validityKey={`action:effect:${index}`}
+                onValidityChange={onValidityChange}
                 onChange={(value) =>
                   updateEffect(index, { ...effect, value })
                 }
@@ -989,18 +1204,30 @@ function ActionForm({
 function EffectValueField({
   value,
   onChange,
+  expectedType,
+  validityKey,
+  onValidityChange,
 }: {
   value: unknown;
   onChange: (value: unknown) => void;
+  expectedType?: VariableType;
+  validityKey?: string;
+  onValidityChange?: ValidityReport;
 }) {
-  const initial =
-    value === undefined
-      ? ""
-      : typeof value === "string"
-        ? JSON.stringify(value)
-        : JSON.stringify(value);
+  const initial = value === undefined ? "" : literalText(value);
   const [text, setText] = useState(initial);
   const [error, setError] = useState<string | null>(null);
+  useReportValidity(
+    validityKey ?? "effect:value",
+    error === null,
+    onValidityChange,
+  );
+  // Re-validate when the target variable (and therefore the
+  // expected type) changes.
+  useEffect(() => {
+    setError(parseLiteral(text, expectedType).error);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expectedType]);
   return (
     <Field label="Value (JSON literal)" error={error}>
       <input
@@ -1010,7 +1237,7 @@ function EffectValueField({
         onChange={(event) => {
           const next = event.target.value;
           setText(next);
-          const parsed = parseLiteral(next);
+          const parsed = parseLiteral(next, expectedType);
           setError(parsed.error);
           if (parsed.error === null) {
             onChange(parsed.value);
@@ -1025,19 +1252,24 @@ function VariableForm({
   variable,
   variableTypes,
   onChange,
+  onValidityChange,
 }: {
   variable: Variable;
   variableTypes: VariableType[];
   onChange: (next: Variable) => void;
+  onValidityChange?: ValidityReport;
 }) {
   const initial =
-    variable.default === undefined
-      ? ""
-      : typeof variable.default === "string"
-        ? JSON.stringify(variable.default)
-        : JSON.stringify(variable.default);
+    variable.default === undefined ? "" : literalText(variable.default);
   const [text, setText] = useState(initial);
   const [error, setError] = useState<string | null>(null);
+  useReportValidity("variable:default", error === null, onValidityChange);
+  // Re-validate when the declared type changes: the typed text may
+  // no longer fit (1e-2 is a valid number default, not an integer).
+  useEffect(() => {
+    setError(parseLiteral(text, variable.type).error);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [variable.type]);
   return (
     <>
       <Field label="Type">
@@ -1069,7 +1301,7 @@ function VariableForm({
           onChange={(event) => {
             const next = event.target.value;
             setText(next);
-            const parsed = parseLiteral(next);
+            const parsed = parseLiteral(next, variable.type);
             setError(parsed.error);
             if (parsed.error === null) {
               onChange({ ...variable, default: parsed.value });
@@ -1085,11 +1317,34 @@ function WorldbookForm({
   entry,
   variables,
   onChange,
+  onValidityChange,
 }: {
   entry: WorldbookEntry;
   variables: Record<string, Variable>;
   onChange: (next: WorldbookEntry) => void;
+  onValidityChange?: ValidityReport;
 }) {
+  // Keywords stay editable text until the author deliberately
+  // finishes the field: parsing on every keystroke rejoins the
+  // list and eats the trailing comma, so a second keyword can
+  // never be typed.
+  const [keywordText, setKeywordText] = useState(entry.keywords.join(", "));
+  const [editingKeywords, setEditingKeywords] = useState(false);
+  useEffect(() => {
+    if (!editingKeywords) {
+      setKeywordText(entry.keywords.join(", "));
+    }
+  }, [entry.keywords, editingKeywords]);
+  const commitKeywords = () => {
+    setEditingKeywords(false);
+    const parsed = keywordText
+      .split(",")
+      .map((k) => k.trim())
+      .filter((k) => k !== "");
+    if (JSON.stringify(parsed) !== JSON.stringify(entry.keywords)) {
+      onChange({ ...entry, keywords: parsed });
+    }
+  };
   return (
     <>
       <Field label="Enabled">
@@ -1104,16 +1359,10 @@ function WorldbookForm({
       <Field label="Keywords (comma-separated)">
         <input
           type="text"
-          value={entry.keywords.join(", ")}
-          onChange={(event) =>
-            onChange({
-              ...entry,
-              keywords: event.target.value
-                .split(",")
-                .map((k) => k.trim())
-                .filter((k) => k !== ""),
-            })
-          }
+          value={keywordText}
+          onFocus={() => setEditingKeywords(true)}
+          onChange={(event) => setKeywordText(event.target.value)}
+          onBlur={commitKeywords}
         />
       </Field>
       <Field label="Content">
@@ -1129,6 +1378,8 @@ function WorldbookForm({
         label="Applies when"
         condition={entry.when}
         variables={variables}
+        validityPrefix="worldbook:when"
+        onValidityChange={onValidityChange}
         onChange={(condition) => onChange({ ...entry, when: condition })}
       />
     </>

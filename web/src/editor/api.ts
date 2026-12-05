@@ -53,6 +53,29 @@ export class ApiError extends Error {
 }
 
 /**
+ * Render a server error as actionable text: the typed code, the
+ * message, and every structured detail with its path. Callers show
+ * this instead of only err.message, so a dangling reference names
+ * the exact field that failed.
+ */
+export function describeApiError(err: unknown): string {
+  if (err instanceof ApiError) {
+    const context =
+      err.context.runRef !== undefined || err.context.runStatus !== undefined
+        ? ` (run ${String((err.context.runRef as { runId?: string } | undefined)?.runId ?? "?")}, status ${String(err.context.runStatus ?? "?")})`
+        : "";
+    const details = err.details
+      .map(
+        (d) =>
+          `${d.path}: ${d.message ?? d.code}`,
+      )
+      .join("; ");
+    return `${err.code}: ${err.message}${context}${details ? ` [${details}]` : ""}`;
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
  * One frozen mutating request: a stable requestId and the exact body
  * text to send. Build it once per logical request and reuse the same
  * object for an uncertain retry; never rebuild it from parsed values.
@@ -502,6 +525,14 @@ export class LoreFrameClient {
     url: string,
     body?: string,
   ): Promise<T> {
+    // A frozen request is the exact scope: a retry resends its
+    // method, URL and body verbatim, never a scope rebuilt from
+    // arguments that may have changed since the first attempt.
+    if (frozen) {
+      method = frozen.method;
+      url = frozen.url;
+      body = frozen.body;
+    }
     let response: Response;
     try {
       response = await this.fetchFn(url, {
@@ -521,7 +552,18 @@ export class LoreFrameClient {
     if (response.status === 204) {
       return undefined as T;
     }
-    return (await response.json()) as T;
+    try {
+      return (await response.json()) as T;
+    } catch {
+      // Headers arrived but the body is unreadable: the outcome is
+      // unknown, exactly like a lost response. Keep the frozen
+      // request so the caller can retry it while the guarantee
+      // holds; never surface a bare JSON parse error as a success.
+      throw new TransportError(
+        `request to ${url} returned ${response.status} with an unreadable body; the outcome is unknown`,
+        frozen,
+      );
+    }
   }
 
   private async toApiError(response: Response): Promise<ApiError> {
@@ -561,7 +603,13 @@ export class LoreFrameClient {
     if (!response.ok) {
       throw await this.toApiError(response);
     }
-    return (await response.json()) as T;
+    try {
+      return (await response.json()) as T;
+    } catch {
+      throw new Error(
+        `request to ${url} returned ${response.status} with an unreadable body`,
+      );
+    }
   }
 
   // -- works -------------------------------------------------------------

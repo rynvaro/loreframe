@@ -96,6 +96,104 @@ export function isRawNumber(value: unknown): value is RawNumber {
   );
 }
 
+/**
+ * Render one literal value as its editable text: a RawNumber shows
+ * its exact literal (1e-2 stays 1e-2); anything else is JSON text.
+ * Forms use this for initial field text so a typed literal is never
+ * displayed as a materialized number or a RawNumber object.
+ */
+export function literalText(value: unknown): string {
+  if (isRawNumber(value)) {
+    return value.raw;
+  }
+  if (value === undefined) {
+    return "";
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * Parse a raw JSON literal the author typed, against the declared
+ * scalar type when one is known. A JSON number stays a RawNumber
+ * (literal identity preserved); any other value must be a JSON
+ * scalar of the declared type. Arrays, objects and null are never
+ * valid scalar values, and a number that does not fit the declared
+ * type (a fraction for integer, a non-finite value, a boolean for
+ * string) is rejected. Returns an error message instead of
+ * throwing; the server remains authoritative on save.
+ */
+export function parseLiteral(
+  text: string,
+  expectedType?: "boolean" | "integer" | "number" | "string",
+): { value: unknown; error: string | null } {
+  const trimmed = text.trim();
+  if (trimmed === "") {
+    return { value: undefined, error: "a value is required" };
+  }
+  if (validateRawNumber(trimmed) === null) {
+    const literal = rawNumber(trimmed);
+    const numeric = Number(trimmed);
+    if (expectedType === "boolean" || expectedType === "string") {
+      return {
+        value: undefined,
+        error: `expected ${expectedType}, got a number`,
+      };
+    }
+    if (expectedType === "integer" && !Number.isSafeInteger(numeric)) {
+      return {
+        value: undefined,
+        error: `expected a safe integer, got ${trimmed}`,
+      };
+    }
+    if (expectedType === "number" && !Number.isFinite(numeric)) {
+      return {
+        value: undefined,
+        error: `expected a finite number, got ${trimmed}`,
+      };
+    }
+    return { value: literal, error: null };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed) as unknown;
+  } catch {
+    return { value: undefined, error: `not valid JSON: ${trimmed}` };
+  }
+  if (parsed === null || typeof parsed === "object") {
+    return {
+      value: undefined,
+      error: `expected a scalar ${expectedType ?? "value"}, got ${trimmed}`,
+    };
+  }
+  if (expectedType === undefined) {
+    return { value: parsed, error: null };
+  }
+  switch (expectedType) {
+    case "boolean":
+      return typeof parsed === "boolean"
+        ? { value: parsed, error: null }
+        : { value: undefined, error: `expected a boolean, got ${trimmed}` };
+    case "string":
+      return typeof parsed === "string"
+        ? { value: parsed, error: null }
+        : { value: undefined, error: `expected a string, got ${trimmed}` };
+    case "integer":
+      return typeof parsed === "number" && Number.isSafeInteger(parsed)
+        ? { value: rawNumber(trimmed), error: null }
+        : {
+            value: undefined,
+            error: `expected a safe integer, got ${trimmed}`,
+          };
+    case "number":
+      return typeof parsed === "number" && Number.isFinite(parsed)
+        ? { value: rawNumber(trimmed), error: null }
+        : {
+            value: undefined,
+            error: `expected a finite number, got ${trimmed}`,
+          };
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Serialization (raw-number preserving)
 // ---------------------------------------------------------------------------
@@ -205,32 +303,16 @@ export function upsertAssetOp(id: string, asset: AssetRef): Operation {
 // instead of silently displaying stale data.
 // ---------------------------------------------------------------------------
 
+/**
+ * The working definition keeps typed numeric literals as RawNumber
+ * values: forms read the buffered operations back through this
+ * definition, so materializing here would lose an author-entered
+ * spelling (x=1e-2, then editing y) before the save is built.
+ * Display fields that need plain text use literalText; the frozen
+ * save serializes the literals verbatim.
+ */
 function cloneDefinition(definition: WorkDefinition): WorkDefinition {
   return JSON.parse(JSON.stringify(definition)) as WorkDefinition;
-}
-
-/**
- * Materialize raw numeric literals to plain JS numbers for display:
- * the working definition shown in forms and previews carries values,
- * while the wire keeps the exact literal the author typed. The
- * buffer keeps the original operations; only the display copy is
- * materialized, so a save still serializes the frozen literal.
- */
-function materializeNumbers(value: unknown): unknown {
-  if (isRawNumber(value)) {
-    return Number(value.raw);
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => materializeNumbers(item));
-  }
-  if (value !== null && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = materializeNumbers(item);
-    }
-    return out;
-  }
-  return value;
 }
 
 function cloneElement(element: WorkElement): WorkDefinition["pages"][string]["elements"][number] {
@@ -242,10 +324,7 @@ export function applyOperations(
   operations: Operation[],
 ): WorkDefinition {
   const next = cloneDefinition(base);
-  for (const rawOp of operations) {
-    // Display only: raw literals become plain numbers here; the
-    // buffer keeps the originals for the frozen save body.
-    const op = materializeNumbers(rawOp) as Operation;
+  for (const op of operations) {
     switch (op.op) {
       case "set_title":
         next.title = op.title ?? "";

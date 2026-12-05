@@ -306,3 +306,13 @@ essential controls. */
 .ed-list li:last-child {
   border-bottom: none;
 }
+
+/* Freeze wrapper: a disabled fieldset that holds the resource nav
+ * and property forms while a save is in flight, so no edit can be
+ * made (and lost) during the commit. Unstyled: no visible box. */
+.ed-freeze {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}

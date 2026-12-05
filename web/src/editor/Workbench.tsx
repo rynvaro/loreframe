@@ -14,10 +14,27 @@
 // restoring or playing all require save/discard first (an inline
 // confirmation, never a silent loss). Theme switching never touches
 // the buffer: theme state lives only in the shared controller.
+//
+// Work/base/buffer boundaries (review fix): every asynchronous
+// completion is bound to the work and generation it was started
+// for, so a late response can never overwrite another work's
+// display; opening a work clears the old display immediately and
+// the assistant/history panels are keyed by work, so no creator
+// session, selected revision, pending message or frozen request
+// crosses works. Edits are frozen while a save is in flight.
+// The committed revision is never installed as the head without
+// re-reading the authoritative head: a replay or another client's
+// advance can leave the head ahead of the committed revision, and
+// a failed follow-up read keeps the old head with the committed
+// revision reported, never a stale head presented as current.
+// Reloading the head while the buffer is dirty inspects only; the
+// buffer stays tied to its original base until the author
+// explicitly discards it or reconciles it.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
+  describeApiError,
   freezeRaw,
   LoreFrameClient,
   newRequestId,
@@ -108,14 +125,39 @@ function buildSaveFrozen(
   );
 }
 
+const LIST_PAGE_SIZE = 20;
+
+/** A dirty-guard continuation: the explicitly resolved saved base. */
+type GuardProceed = (baseRevisionId: string) => void;
+
+/**
+ * The operations text embedded verbatim in a manual-save frozen
+ * body (the last field, so a textual slice preserves raw numeric
+ * literals that a JSON round-trip would normalize away).
+ */
+function frozenOperationsText(frozen: FrozenRequest): string | null {
+  const marker = ',"operations":';
+  const index = frozen.body.lastIndexOf(marker);
+  if (index < 0 || !frozen.body.endsWith("}")) return null;
+  return frozen.body.slice(index + marker.length, -1);
+}
+
 interface ConfirmState {
   message: string;
-  proceed: () => void;
+  proceed: GuardProceed;
+  // Whether the dialog may offer "Save and continue". Continuations
+  // that pin the current head (proposal apply) must not offer it:
+  // saving first advances the head past the pinned base, so the
+  // server would reject the continuation as stale (and mark the
+  // proposal conflicted). Those offer only discard-and-continue.
+  allowSave: boolean;
 }
 
 export function Workbench() {
   const client = useMemo(() => new LoreFrameClient(), []);
   const [works, setWorks] = useState<WorkSummary[]>([]);
+  const [worksCursor, setWorksCursor] = useState<string | undefined>(undefined);
+  const [worksHasMore, setWorksHasMore] = useState(false);
   const [worksError, setWorksError] = useState<string | null>(null);
   const [openWorkId, setOpenWorkId] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
@@ -127,9 +169,17 @@ export function Workbench() {
   const [head, setHead] = useState<RevisionDetail | null>(null);
   const [headError, setHeadError] = useState<string | null>(null);
   const [buffer, setBuffer] = useState<Operation[]>([]);
+  // The revision the buffer's operations are authored against.
+  // It is explicit, never derived from the current head: after a
+  // replay or another client's advance the head can move past the
+  // buffer's base, and the buffer stays tied to its original base
+  // until the author discards or reconciles it.
+  const [bufferBase, setBufferBase] = useState<string | null>(null);
   const [selection, setSelection] = useState<ResourceSelection | null>(null);
   const [previewChoice, setPreviewChoice] = useState<PreviewChoice | null>(null);
   const [proposals, setProposals] = useState<ProposalSummary[]>([]);
+  const [proposalsCursor, setProposalsCursor] = useState<string | undefined>(undefined);
+  const [proposalsHasMore, setProposalsHasMore] = useState(false);
   const [selectedProposal, setSelectedProposal] =
     useState<ProposalDetail | null>(null);
   const [playRevisionId, setPlayRevisionId] = useState<string | null>(null);
@@ -139,22 +189,62 @@ export function Workbench() {
   const [saving, setSaving] = useState(false);
   const [lostSave, setLostSave] = useState<FrozenRequest | null>(null);
   const [staleHead, setStaleHead] = useState<string | null>(null);
+  const [committedRevisionId, setCommittedRevisionId] = useState<string | null>(null);
+  const [inspectedHead, setInspectedHead] = useState<string | null>(null);
+  // Invalid draft input in the property forms: it blocks save,
+  // preview and navigation until corrected or discarded, so a save
+  // can never silently submit the previous value while invalid
+  // text is displayed. formEpoch remounts the forms on discard.
+  const [formInvalid, setFormInvalid] = useState(false);
+  const [formEpoch, setFormEpoch] = useState(0);
 
-  const dirty = buffer.length > 0;
+  // One work-scoped generation: incremented on every openWork, so
+  // async completions can check they still belong to the open work.
+  const workGenRef = useRef(0);
+  const openWorkIdRef = useRef<string | null>(null);
+  const savingRef = useRef(false);
+  useEffect(() => {
+    openWorkIdRef.current = openWorkId;
+  }, [openWorkId]);
+  useEffect(() => {
+    savingRef.current = saving;
+  }, [saving]);
+  const isCurrent = useCallback(
+    (gen: number, workId: string) =>
+      workGenRef.current === gen && openWorkIdRef.current === workId,
+    [],
+  );
+
+  // Dirty means the buffer has operations, or the form holds
+  // invalid draft input that has not been published to the buffer.
+  const dirty = buffer.length > 0 || formInvalid;
+
+  const loadWorks = useCallback(
+    async (cursor?: string) => {
+      try {
+        const page = await client.listWorks(LIST_PAGE_SIZE, cursor);
+        if (cursor) {
+          setWorks((prev) => [...prev, ...page.items]);
+        } else {
+          setWorks(page.items);
+        }
+        setWorksCursor(page.nextCursor);
+        setWorksHasMore(Boolean(page.nextCursor));
+      } catch (err: unknown) {
+        setWorksError(describeApiError(err));
+      }
+    },
+    [client],
+  );
 
   useEffect(() => {
-    client
-      .listWorks()
-      .then((page) => setWorks(page.items))
-      .catch((err: unknown) => {
-        setWorksError(err instanceof Error ? err.message : String(err));
-      });
+    void loadWorks();
     client
       .getCapabilities()
       .then(setCapabilities)
       .catch((err: unknown) => {
         setLoadError(
-          `Capabilities unavailable: ${err instanceof Error ? err.message : String(err)}`,
+          `Capabilities unavailable: ${describeApiError(err)}`,
         );
       });
     client
@@ -162,45 +252,70 @@ export function Workbench() {
       .then((page) => setAssets(page.items))
       .catch((err: unknown) => {
         setLoadError(
-          `Asset catalog unavailable: ${err instanceof Error ? err.message : String(err)}`,
+          `Asset catalog unavailable: ${describeApiError(err)}`,
         );
       });
-  }, [client]);
+  }, [client, loadWorks]);
 
   const loadHead = useCallback(
-    async (workId: string) => {
+    async (workId: string, gen: number) => {
       try {
         const work = await client.getWork(workId);
         const detail = await client.getRevision(workId, work.headRevisionId);
+        if (!isCurrent(gen, workId)) return null;
         setHead(detail);
         setHeadError(null);
         setPreviewChoice({ kind: "revision", revisionId: detail.revisionId });
         return detail;
       } catch (err) {
-        setHeadError(err instanceof Error ? err.message : String(err));
+        if (!isCurrent(gen, workId)) return null;
+        setHeadError(describeApiError(err));
         return null;
       }
     },
-    [client],
+    [client, isCurrent],
   );
 
   const loadProposals = useCallback(
-    async (workId: string) => {
+    async (workId: string, gen: number, cursor?: string) => {
       try {
-        const page = await client.listProposals(workId);
-        setProposals(page.items);
+        const page = await client.listProposals(workId, LIST_PAGE_SIZE, cursor);
+        if (!isCurrent(gen, workId)) return;
+        if (cursor) {
+          setProposals((prev) => [...prev, ...page.items]);
+        } else {
+          setProposals(page.items);
+        }
+        setProposalsCursor(page.nextCursor);
+        setProposalsHasMore(Boolean(page.nextCursor));
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        if (!isCurrent(gen, workId)) return;
+        setError(describeApiError(err));
       }
     },
-    [client],
+    [client, isCurrent],
   );
+
+  const loadMoreProposals = useCallback(async () => {
+    if (!openWorkId || !proposalsCursor) return;
+    await loadProposals(openWorkId, workGenRef.current, proposalsCursor);
+  }, [loadProposals, openWorkId, proposalsCursor]);
 
   const openWork = useCallback(
     (workId: string) => {
+      workGenRef.current += 1;
+      const gen = workGenRef.current;
+      openWorkIdRef.current = workId;
       setOpenWorkId(workId);
       setShowCreate(false);
+      // Clear the old display immediately: the previous head,
+      // buffer, proposals and selection belong to another work, and
+      // a late response for the previous work must have nothing to
+      // overwrite.
+      setHead(null);
+      setHeadError(null);
       setBuffer([]);
+      setBufferBase(null);
       setSelection(null);
       setSelectedProposal(null);
       setPlayRevisionId(null);
@@ -209,8 +324,15 @@ export function Workbench() {
       setConfirm(null);
       setLostSave(null);
       setStaleHead(null);
-      void loadHead(workId);
-      void loadProposals(workId);
+      setCommittedRevisionId(null);
+      setInspectedHead(null);
+      setFormInvalid(false);
+      setFormEpoch((epoch) => epoch + 1);
+      setProposals([]);
+      setProposalsCursor(undefined);
+      setProposalsHasMore(false);
+      void loadHead(workId, gen);
+      void loadProposals(workId, gen);
     },
     [loadHead, loadProposals],
   );
@@ -230,39 +352,86 @@ export function Workbench() {
   const operationsText = useMemo(() => serializeOperations(buffer), [buffer]);
 
   const requireClean = useCallback(
-    (proceed: () => void, message: string) => {
+    (proceed: GuardProceed, message: string, opts?: { allowSave?: boolean }) => {
       if (!dirty) {
-        proceed();
+        proceed(bufferBase ?? head?.revisionId ?? "");
         return;
       }
-      setConfirm({ message, proceed });
+      setConfirm({ message, proceed, allowSave: opts?.allowSave ?? true });
     },
-    [dirty],
+    [dirty, bufferBase, head],
   );
 
   const save = useCallback(
-    async (after?: () => void, frozen?: FrozenRequest) => {
+    async (after?: (savedRevisionId: string) => void, frozen?: FrozenRequest) => {
       if (!head || !openWorkId) return;
+      const gen = workGenRef.current;
+      const workId = openWorkId;
       setSaving(true);
       setError(null);
       setLostSave(null);
       setStaleHead(null);
+      setCommittedRevisionId(null);
+      // The save is authored against the buffer's explicit base,
+      // not the current head: the head may have advanced past the
+      // buffer's base, and sending the head as the base would be a
+      // silent rebase.
+      const base = bufferBase ?? head.revisionId;
       const effective =
-        frozen ?? buildSaveFrozen(openWorkId, head.revisionId, operationsText);
+        frozen ?? buildSaveFrozen(workId, base, operationsText);
       try {
-        const result = await client.saveRevision(openWorkId, effective);
-        const detail = await client.getRevision(openWorkId, result.revisionId);
-        setHead(detail);
-        setBuffer([]);
-        setPreviewChoice({ kind: "revision", revisionId: result.revisionId });
-        setNotice(`Saved as revision ${result.revisionId}.`);
+        const result = await client.saveRevision(workId, effective);
+        // The committed revision is not the current head: another
+        // client may have advanced the head between our commit and
+        // this read, and a replay returns an older committed
+        // revision. Re-read the authoritative head instead of
+        // installing the returned revision.
+        try {
+          const work = await client.getWork(workId);
+          const detail = await client.getRevision(workId, work.headRevisionId);
+          if (!isCurrent(gen, workId)) return;
+          setHead(detail);
+          // The frozen request covered the whole buffer only when
+          // its operations text matches the buffer exactly; if the
+          // author edited after the response was lost, the newer
+          // edits stay buffered against their original base.
+          if (frozenOperationsText(effective) === operationsText) {
+            setBuffer([]);
+            setBufferBase(null);
+          }
+          setPreviewChoice({ kind: "revision", revisionId: detail.revisionId });
+          setNotice(
+            detail.revisionId === result.revisionId
+              ? `Saved as revision ${result.revisionId}.`
+              : `Saved as revision ${result.revisionId}; the head has since advanced to ${detail.revisionId}.`,
+          );
+        } catch (readErr) {
+          // The commit succeeded (201) but the follow-up read
+          // failed: the revision is committed and the displayed
+          // head is stale. Keep the old head, say so, and offer a
+          // reload; the committed operations leave the buffer.
+          if (!isCurrent(gen, workId)) return;
+          setCommittedRevisionId(result.revisionId);
+          if (frozenOperationsText(effective) === operationsText) {
+            setBuffer([]);
+            setBufferBase(null);
+          }
+          setPreviewChoice({ kind: "revision", revisionId: result.revisionId });
+          setError(
+            `Saved as revision ${result.revisionId}, but the head could not be reloaded: ${describeApiError(readErr)}. The revision is committed; reload the head to see it.`,
+          );
+        }
         setConfirm(null);
-        if (after) after();
+        if (after && isCurrent(gen, workId)) after(result.revisionId);
       } catch (err) {
+        if (!isCurrent(gen, workId)) return;
         if (err instanceof TransportError) {
           // Response lost: the outcome is unknown. Keep the frozen
           // request for an explicit retry with byte-identical body
-          // and requestId; the buffer stays dirty either way.
+          // and requestId; the buffer stays dirty either way. While
+          // it is unresolved, no new save may be built: a fresh
+          // requestId would risk a duplicate revision if the lost
+          // one committed.
           setLostSave(effective);
           setError(
             "The save response was lost. Retry with the same request to replay the committed revision.",
@@ -274,59 +443,126 @@ export function Workbench() {
           );
           setStaleHead(current);
           setError(
-            `Stale base: ${err.message} The head moved${current ? ` to ${current}` : ""}. Reload the head and reconcile explicitly; the buffer is kept and never auto-rebased.`,
+            `Stale base: ${describeApiError(err)} The head moved${current ? ` to ${current}` : ""}. Reload the head and reconcile explicitly; the buffer is kept and never auto-rebased.`,
           );
         } else {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(describeApiError(err));
         }
       } finally {
         setSaving(false);
       }
     },
-    [client, openWorkId, head, operationsText],
+    [client, openWorkId, head, bufferBase, operationsText, isCurrent],
   );
 
   const discard = useCallback(() => {
     setBuffer([]);
+    setBufferBase(null);
+    // Remount the forms so invalid draft text is cleared too.
+    setFormEpoch((epoch) => epoch + 1);
+    setFormInvalid(false);
     setNotice("Unsaved edits discarded.");
     setConfirm(null);
   }, []);
 
   const reloadHead = useCallback(async () => {
     if (!openWorkId) return;
-    const detail = await loadHead(openWorkId);
-    if (detail) {
-      setNotice(
-        `Reloaded head ${detail.revisionId}. Reconcile the kept buffer against it explicitly.`,
-      );
+    const gen = workGenRef.current;
+    const workId = openWorkId;
+    try {
+      const work = await client.getWork(workId);
+      const detail = await client.getRevision(workId, work.headRevisionId);
+      if (!isCurrent(gen, workId)) return;
+      if (buffer.length > 0) {
+        // Inspect only: the buffer stays tied to its original base.
+        // Installing the new head here would silently rebase the
+        // buffer onto it, so the next save would commit against a
+        // base the author never reconciled.
+        setInspectedHead(detail.revisionId);
+        setNotice(
+          `The current head is ${detail.revisionId}; your edits are still based on ${head?.revisionId}. Discard the buffer to work from the new head.`,
+        );
+      } else {
+        setHead(detail);
+        setPreviewChoice({ kind: "revision", revisionId: detail.revisionId });
+        setInspectedHead(null);
+        setNotice(`Reloaded head ${detail.revisionId}.`);
+      }
+    } catch (err) {
+      if (!isCurrent(gen, workId)) return;
+      setError(describeApiError(err));
     }
-  }, [loadHead, openWorkId]);
+  }, [client, openWorkId, buffer.length, head, isCurrent]);
 
-  const onOperation = useCallback((op: Operation) => {
-    setBuffer((prev) => replaceBufferOp(prev, op));
-    setNotice(null);
-  }, []);
+  const onOperation = useCallback(
+    (op: Operation) => {
+      // Edits are frozen while a save is in flight: the buffer is
+      // being committed, and an edit made during the save would
+      // otherwise be lost when the save clears the buffer. The
+      // forms are also disabled (fieldset) while saving; this is
+      // the backstop for programmatic callers.
+      if (savingRef.current) return;
+      // The first operation pins the buffer's base to the current
+      // head; later operations keep that base.
+      setBufferBase((prev) => prev ?? head?.revisionId ?? null);
+      setBuffer((prev) => {
+        let next = replaceBufferOp(prev, op);
+        // Layout conversion: a chat layout forbids rectangles, so
+        // switching a page to chat strips the rects of its elements
+        // (the elements survive; only the inapplicable attribute is
+        // converted away). A rect can also be removed explicitly
+        // per element.
+        if (op.op === "upsert_page" && op.page?.layout.kind === "chat") {
+          const page = workingDefinition?.pages[op.id ?? ""];
+          for (const element of page?.elements ?? []) {
+            if (element.rect) {
+              next = replaceBufferOp(
+                next,
+                upsertElementOp(op.id ?? "", { ...element, rect: undefined }),
+              );
+            }
+          }
+        }
+        return next;
+      });
+      setNotice(null);
+    },
+    [head, workingDefinition],
+  );
 
-  const onRemoveElement = useCallback((pageId: string, elementId: string) => {
-    setBuffer((prev) => {
-      const without = prev.filter(
-        (op) =>
-          !(
-            op.op === "upsert_element" &&
-            op.pageId === pageId &&
-            op.element?.id === elementId
-          ),
+  const onRemoveElement = useCallback(
+    (pageId: string, elementId: string) => {
+      if (savingRef.current) return;
+      // A never-saved addition is cancelled outright: dropping its
+      // upsert and emitting remove_element would make the server
+      // reject the save (the element does not exist in the base).
+      // An element that exists in the base keeps its remove.
+      const inBase =
+        head?.definition.pages[pageId]?.elements.some(
+          (element) => element.id === elementId,
+        ) ?? false;
+      setBuffer((prev) => {
+        const without = prev.filter(
+          (op) =>
+            !(
+              op.op === "upsert_element" &&
+              op.pageId === pageId &&
+              op.element?.id === elementId
+            ),
+        );
+        if (inBase) return [...without, removeElementOp(pageId, elementId)];
+        return without;
+      });
+      setSelection((prev) =>
+        prev && prev.kind === "element" && prev.id === elementId ? null : prev,
       );
-      return [...without, removeElementOp(pageId, elementId)];
-    });
-    setSelection((prev) =>
-      prev && prev.kind === "element" && prev.id === elementId ? null : prev,
-    );
-  }, []);
+    },
+    [head],
+  );
 
   const onAdd = useCallback(
     (kind: AddKind, pageId?: string) => {
-      if (!workingDefinition) return;
+      if (!workingDefinition || savingRef.current) return;
       switch (kind) {
         case "character": {
           const id = newResourceId("character");
@@ -394,24 +630,57 @@ export function Workbench() {
     [workingDefinition, assets, onOperation],
   );
 
+  const onSelectResource = useCallback(
+    (next: ResourceSelection) => {
+      if (formInvalid) {
+        setError(
+          "Fix the invalid field value, or discard the form, before switching resources.",
+        );
+        return;
+      }
+      setError(null);
+      setSelection(next);
+    },
+    [formInvalid],
+  );
+
+  const onFormValidityChange = useCallback((valid: boolean) => {
+    setFormInvalid(!valid);
+    if (valid) {
+      setError((prev) =>
+        prev ===
+        "Fix the invalid field value, or discard the form, before switching resources."
+          ? null
+          : prev,
+      );
+    }
+  }, []);
+
   const openProposal = useCallback(
-    async (proposalId: string) => {
+    async (proposalId: string, gen?: number, workId?: string) => {
+      const g = gen ?? workGenRef.current;
+      const wid = workId ?? openWorkIdRef.current;
+      if (!wid) return;
       try {
         const detail = await client.getProposal(proposalId);
+        if (!isCurrent(g, wid)) return;
         setSelectedProposal(detail);
         setPreviewChoice({ kind: "proposal", proposalId });
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        if (!isCurrent(g, wid)) return;
+        setError(describeApiError(err));
       }
     },
-    [client],
+    [client, isCurrent],
   );
 
   const handleProposalSaved = useCallback(
     async (proposalId: string) => {
       if (!openWorkId) return;
-      await loadProposals(openWorkId);
-      await openProposal(proposalId);
+      const gen = workGenRef.current;
+      const workId = openWorkId;
+      await loadProposals(workId, gen);
+      await openProposal(proposalId, gen, workId);
     },
     [loadProposals, openProposal, openWorkId],
   );
@@ -419,23 +688,74 @@ export function Workbench() {
   const handleApplied = useCallback(
     async (appliedRevisionId: string) => {
       if (!openWorkId) return;
-      const detail = await client.getRevision(openWorkId, appliedRevisionId);
-      setHead(detail);
-      setBuffer([]);
-      setPreviewChoice({ kind: "revision", revisionId: appliedRevisionId });
+      const gen = workGenRef.current;
+      const workId = openWorkId;
+      // The apply is gated on a clean buffer, so nothing is
+      // cleared here. Re-read the authoritative head instead of
+      // installing the applied revision: another client may have
+      // advanced past it, and a failed follow-up read keeps the
+      // old head with the committed revision reported.
+      try {
+        const work = await client.getWork(workId);
+        const detail = await client.getRevision(workId, work.headRevisionId);
+        if (!isCurrent(gen, workId)) return;
+        setHead(detail);
+        setPreviewChoice({ kind: "revision", revisionId: detail.revisionId });
+        setNotice(
+          detail.revisionId === appliedRevisionId
+            ? `Proposal applied as revision ${appliedRevisionId}.`
+            : `Proposal applied as revision ${appliedRevisionId}; the head is now ${detail.revisionId}.`,
+        );
+      } catch (readErr) {
+        if (!isCurrent(gen, workId)) return;
+        setCommittedRevisionId(appliedRevisionId);
+        setError(
+          `Proposal applied as revision ${appliedRevisionId}, but the head could not be reloaded: ${describeApiError(readErr)}. The revision is committed; reload the head to see it.`,
+        );
+      }
       setSelectedProposal(null);
-      await loadProposals(openWorkId);
-      setNotice(`Proposal applied as revision ${appliedRevisionId}.`);
+      await loadProposals(workId, gen);
     },
-    [client, openWorkId, loadProposals],
+    [client, openWorkId, loadProposals, isCurrent],
   );
 
   const handleRejected = useCallback(async () => {
     if (!openWorkId) return;
+    const gen = workGenRef.current;
     setSelectedProposal(null);
-    await loadProposals(openWorkId);
+    await loadProposals(openWorkId, gen);
     setNotice("Proposal rejected; the work is unchanged.");
   }, [loadProposals, openWorkId]);
+
+  const handleRestored = useCallback(
+    async (revisionId: string) => {
+      if (!openWorkId) return;
+      const gen = workGenRef.current;
+      const workId = openWorkId;
+      // Same head discipline as save/apply: re-read the
+      // authoritative head; a failed read keeps the old head with
+      // the committed revision reported.
+      try {
+        const work = await client.getWork(workId);
+        const detail = await client.getRevision(workId, work.headRevisionId);
+        if (!isCurrent(gen, workId)) return;
+        setHead(detail);
+        setPreviewChoice({ kind: "revision", revisionId: detail.revisionId });
+        setNotice(
+          detail.revisionId === revisionId
+            ? `Restored as new head revision ${revisionId}.`
+            : `Restored as new head revision ${revisionId}; the head is now ${detail.revisionId}.`,
+        );
+      } catch (readErr) {
+        if (!isCurrent(gen, workId)) return;
+        setCommittedRevisionId(revisionId);
+        setError(
+          `Restored as new head revision ${revisionId}, but the head could not be reloaded: ${describeApiError(readErr)}. The revision is committed; reload the head to see it.`,
+        );
+      }
+    },
+    [client, openWorkId, isCurrent],
+  );
 
   const previewForPane: PreviewChoice =
     previewChoice ??
@@ -476,6 +796,7 @@ export function Workbench() {
               requireClean(
                 () => {
                   setShowCreate(true);
+                  openWorkIdRef.current = null;
                   setOpenWorkId(null);
                 },
                 "Save or discard your edits before creating a new work.",
@@ -489,20 +810,37 @@ export function Workbench() {
               <button
                 type="button"
                 className="ed-button ed-button-primary"
-                disabled={!dirty || saving}
+                disabled={!dirty || saving || formInvalid || lostSave !== null}
                 onClick={() => void save()}
               >
                 {saving ? "Saving…" : "Save"}
               </button>
               {lostSave ? (
-                <button
-                  type="button"
-                  className="ed-button"
-                  disabled={saving}
-                  onClick={() => void save(undefined, lostSave)}
-                >
-                  Retry the same save
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="ed-button"
+                    disabled={saving}
+                    onClick={() => void save(undefined, lostSave)}
+                  >
+                    Retry the same save
+                  </button>
+                  <button
+                    type="button"
+                    className="ed-button"
+                    disabled={saving}
+                    title="Abandon the lost save request. The next save builds a fresh request; if the lost one committed, the server fences the duplicate with a stale-base error."
+                    onClick={() => {
+                      setLostSave(null);
+                      setError(null);
+                      setNotice(
+                        "Lost save discarded. Save again to commit the buffered edits with a fresh request.",
+                      );
+                    }}
+                  >
+                    Discard lost save
+                  </button>
+                </>
               ) : null}
               <button
                 type="button"
@@ -511,7 +849,10 @@ export function Workbench() {
                 onClick={() =>
                   setConfirm({
                     message: "Discard all unsaved edits?",
-                    proceed: discard,
+                    proceed: () => discard(),
+                    // A pure discard confirm never offers save:
+                    // saving and then discarding would be nonsense.
+                    allowSave: false,
                   })
                 }
               >
@@ -524,18 +865,21 @@ export function Workbench() {
       }
       navigation={
         head && workingDefinition ? (
-          <ResourceNav
-            definition={workingDefinition}
-            selection={selection}
-            onSelect={setSelection}
-            onAdd={onAdd}
-          />
+          <fieldset disabled={saving} className="ed-freeze">
+            <ResourceNav
+              definition={workingDefinition}
+              selection={selection}
+              onSelect={onSelectResource}
+              onAdd={onAdd}
+            />
+          </fieldset>
         ) : undefined
       }
       side={
         head && openWorkId ? (
           <>
             <AssistantPanel
+              key={openWorkId}
               client={client}
               workId={openWorkId}
               headRevisionId={head.revisionId}
@@ -550,39 +894,74 @@ export function Workbench() {
               onProposalSaved={handleProposalSaved}
             />
             {selectedProposal ? (
-              <ProposalReview
-                client={client}
-                proposal={selectedProposal}
-                onApplied={handleApplied}
-                onRejected={handleRejected}
-                onRefreshed={setSelectedProposal}
-                onPreview={(proposalId) =>
-                  setPreviewChoice({ kind: "proposal", proposalId })
-                }
-              />
-            ) : proposals.some((p) => p.status === "pending") ? (
+              <>
+                <button
+                  type="button"
+                  className="ed-button"
+                  onClick={() => setSelectedProposal(null)}
+                >
+                  Back to proposals
+                </button>
+                <ProposalReview
+                  client={client}
+                  proposal={selectedProposal}
+                  dirty={dirty}
+                  onDirtyGuard={(proceed) =>
+                    requireClean(
+                      proceed,
+                      "Save or discard your edits before rejecting a proposal.",
+                    )
+                  }
+                  // Applying pins the proposal's base revision, so
+                  // saving first is not offered: it would advance
+                  // the head past that base and the apply would fail
+                  // as stale (marking the proposal conflicted).
+                  onDirtyGuardApply={(proceed) =>
+                    requireClean(
+                      proceed,
+                      "Applying pins this proposal's base revision. Discard your edits to apply now, or cancel and save them separately — saving first would make this proposal stale.",
+                      { allowSave: false },
+                    )
+                  }
+                  onApplied={handleApplied}
+                  onRejected={handleRejected}
+                  onRefreshed={setSelectedProposal}
+                  onPreview={(proposalId) =>
+                    setPreviewChoice({ kind: "proposal", proposalId })
+                  }
+                />
+              </>
+            ) : null}
+            {proposals.length > 0 ? (
               <div className="ed-panel">
                 <h2>Proposals</h2>
                 <ul className="ed-list">
-                  {proposals
-                    .filter((p) => p.status === "pending")
-                    .map((proposal) => (
-                      <li key={proposal.proposalId}>
-                        <span>
-                          {proposal.proposalId} — base{" "}
-                          {proposal.baseRevisionId}
-                        </span>
-                        <span className="ed-spacer" />
-                        <button
-                          type="button"
-                          className="ed-button"
-                          onClick={() => void openProposal(proposal.proposalId)}
-                        >
-                          Review
-                        </button>
-                      </li>
-                    ))}
+                  {proposals.map((proposal) => (
+                    <li key={proposal.proposalId}>
+                      <span>
+                        {proposal.proposalId} — base{" "}
+                        {proposal.baseRevisionId} — {proposal.status}
+                      </span>
+                      <span className="ed-spacer" />
+                      <button
+                        type="button"
+                        className="ed-button"
+                        onClick={() => void openProposal(proposal.proposalId)}
+                      >
+                        Review {proposal.proposalId}
+                      </button>
+                    </li>
+                  ))}
                 </ul>
+                {proposalsHasMore ? (
+                  <button
+                    type="button"
+                    className="ed-button"
+                    onClick={() => void loadMoreProposals()}
+                  >
+                    Load more proposals
+                  </button>
+                ) : null}
               </div>
             ) : null}
           </>
@@ -604,10 +983,7 @@ export function Workbench() {
           client={client}
           assets={assets}
           onCreated={(workId) => {
-            client
-              .listWorks()
-              .then((page) => setWorks(page.items))
-              .catch(() => undefined);
+            void loadWorks();
             openWork(workId);
           }}
           onCancel={() => setShowCreate(false)}
@@ -620,32 +996,43 @@ export function Workbench() {
               No works yet. Create one to start authoring.
             </p>
           ) : (
-            <ul className="ed-list">
-              {works.map((work) => (
-                <li key={work.workId}>
-                  <span>
-                    {work.title}
-                    <br />
-                    <span className="ed-status">
-                      Head {work.headRevisionId}; updated {work.updatedAt}
+            <>
+              <ul className="ed-list">
+                {works.map((work) => (
+                  <li key={work.workId}>
+                    <span>
+                      {work.title}
+                      <br />
+                      <span className="ed-status">
+                        Head {work.headRevisionId}; updated {work.updatedAt}
+                      </span>
                     </span>
-                  </span>
-                  <span className="ed-spacer" />
-                  <button
-                    type="button"
-                    className="ed-button"
-                    onClick={() =>
-                      requireClean(
-                        () => openWork(work.workId),
-                        "Save or discard your edits before switching works.",
-                      )
-                    }
-                  >
-                    Open
-                  </button>
-                </li>
-              ))}
-            </ul>
+                    <span className="ed-spacer" />
+                    <button
+                      type="button"
+                      className="ed-button"
+                      onClick={() =>
+                        requireClean(
+                          () => openWork(work.workId),
+                          "Save or discard your edits before switching works.",
+                        )
+                      }
+                    >
+                      Open
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {worksHasMore ? (
+                <button
+                  type="button"
+                  className="ed-button"
+                  onClick={() => void loadWorks(worksCursor)}
+                >
+                  Load more works
+                </button>
+              ) : null}
+            </>
           )}
         </div>
       ) : !head || !workingDefinition ? (
@@ -666,6 +1053,9 @@ export function Workbench() {
             <p className="ed-status">
               Head revision {head.revisionId} ({head.source});{" "}
               {buffer.length} buffered operation(s).
+              {buffer.length > 0 && bufferBase && bufferBase !== head.revisionId
+                ? ` Buffer is based on ${bufferBase}; the head has advanced.`
+                : ""}
             </p>
             {notice ? (
               <p className="ed-status ed-status-success" role="status">
@@ -675,6 +1065,18 @@ export function Workbench() {
             {error ? (
               <p className="ed-status ed-status-error" role="alert">
                 {error}
+              </p>
+            ) : null}
+            {inspectedHead ? (
+              <p className="ed-status" role="status">
+                Current head is {inspectedHead}; your edits are based on{" "}
+                {head.revisionId}.
+              </p>
+            ) : null}
+            {committedRevisionId ? (
+              <p className="ed-status" role="status">
+                Committed revision {committedRevisionId} is saved; reload the
+                head to see it.
               </p>
             ) : null}
             {staleHead ? (
@@ -694,24 +1096,26 @@ export function Workbench() {
               >
                 <p>{confirm.message}</p>
                 <div className="ed-actions">
-                  <button
-                    type="button"
-                    className="ed-button ed-button-primary"
-                    disabled={saving}
-                    onClick={() => {
-                      const proceed = confirm.proceed;
-                      void save(proceed);
-                    }}
-                  >
-                    Save and continue
-                  </button>
+                  {confirm.allowSave ? (
+                    <button
+                      type="button"
+                      className="ed-button ed-button-primary"
+                      disabled={saving || formInvalid || lostSave !== null}
+                      onClick={() => {
+                        const proceed = confirm.proceed;
+                        void save(proceed);
+                      }}
+                    >
+                      Save and continue
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="ed-button"
                     onClick={() => {
                       const proceed = confirm.proceed;
                       discard();
-                      proceed();
+                      proceed(head.revisionId);
                     }}
                   >
                     Discard and continue
@@ -731,18 +1135,19 @@ export function Workbench() {
           <div className="ed-panel">
             <h2>Edit</h2>
             {selection ? (
-              <>
+              <fieldset disabled={saving} className="ed-freeze">
                 <h3>{selectionLabel(selection)}</h3>
                 <PropertyForms
-                  key={`${selectionKey(selection)}:${head.revisionId}`}
+                  key={`${selectionKey(selection)}:${head.revisionId}:${formEpoch}`}
                   definition={workingDefinition}
                   selection={selection}
                   assets={assets}
                   capabilities={capabilities}
                   onOperation={onOperation}
                   onRemoveElement={onRemoveElement}
+                  onValidityChange={onFormValidityChange}
                 />
-              </>
+              </fieldset>
             ) : (
               <p className="ed-status">
                 Select a resource to edit it. Unsaved edits are kept in the
@@ -802,6 +1207,11 @@ export function Workbench() {
             choice={previewForPane}
             baseRevisionId={head.revisionId}
             operationsText={operationsText}
+            allowSelect={
+              previewForPane.kind === "manual" ||
+              (previewForPane.kind === "revision" &&
+                previewForPane.revisionId === head.revisionId)
+            }
             selectedElementId={
               selection?.kind === "element" ? selection.id : null
             }
@@ -811,6 +1221,7 @@ export function Workbench() {
           />
 
           <HistoryPanel
+            key={openWorkId}
             client={client}
             workId={openWorkId}
             headRevisionId={head.revisionId}
@@ -830,13 +1241,7 @@ export function Workbench() {
                 "Save or discard your edits before playing a saved revision.",
               )
             }
-            onRestored={async (revisionId) => {
-              const detail = await client.getRevision(openWorkId, revisionId);
-              setHead(detail);
-              setBuffer([]);
-              setPreviewChoice({ kind: "revision", revisionId });
-              setNotice(`Restored as new head revision ${revisionId}.`);
-            }}
+            onRestored={handleRestored}
           />
 
           {playRevisionId ? (

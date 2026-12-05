@@ -6,10 +6,12 @@
 // switching with a dirty buffer, assistant proposal review/apply,
 // 422 no-valid-candidate, restore and play entry.
 
+import { StrictMode } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { Workbench } from "./Workbench";
+import { PlayEntry } from "./PlayEntry";
 import { applyOperations } from "./operations";
 import type { Operation, ProposalDetail, WorkDefinition } from "./api";
 
@@ -97,6 +99,15 @@ function chatPageView(revisionId: string | undefined, title: string) {
   };
 }
 
+/** One page of a list endpoint: cursor is the decimal start offset. */
+function paginate<T>(items: T[], limit: number | undefined, cursor: string | undefined): { items: T[]; nextCursor?: string } {
+  const start = cursor ? Number.parseInt(cursor, 10) : 0;
+  const page = limit ?? 20;
+  const slice = items.slice(start, start + page);
+  const next = start + slice.length < items.length ? String(start + slice.length) : undefined;
+  return next ? { items: slice, nextCursor: next } : { items: slice };
+}
+
 class FakeBackend {
   works = new Map<string, FakeWork>();
   workCounter = 0;
@@ -107,7 +118,19 @@ class FakeBackend {
   /** Number of upcoming save attempts that fail at transport level. */
   saveTransportFailures = 0;
   /** When set, the next creator message with this input fails this way. */
-  creatorFailure: "none" | "transport" | "not_found" = "none";
+  creatorFailure:
+    | "none"
+    | "transport"
+    | "not_found"
+    | "outcome_unavailable"
+    | "busy"
+    | "capacity_admitted"
+    | "capacity_rejected" = "none";
+  /** Per-work artificial delay (ms) for work/revision reads. */
+  delaysByWork = new Map<string, number>();
+  /** Creator/play session ids closed by the client. */
+  closedCreatorSessions: string[] = [];
+  closedPlaySessions: string[] = [];
 
   private nextWorkId(): string {
     this.workCounter += 1;
@@ -157,15 +180,19 @@ class FakeBackend {
       });
     }
     if (path === "/api/works" && method === "GET") {
-      return jsonResponse(200, {
-        items: [...this.works.values()].map((work) => ({
+      const limit = parsed.searchParams.get("limit");
+      const page = paginate(
+        [...this.works.values()].map((work) => ({
           workId: work.id,
           headRevisionId: work.headRevisionId,
           title: work.revisions.find((r) => r.id === work.headRevisionId)?.title ?? "",
           createdAt: "2026-12-05T00:00:00Z",
           updatedAt: "2026-12-05T00:00:00Z",
         })),
-      });
+        limit ? Number.parseInt(limit, 10) : undefined,
+        parsed.searchParams.get("cursor") ?? undefined,
+      );
+      return jsonResponse(200, page);
     }
     if (path === "/api/works" && method === "POST") {
       const workId = this.nextWorkId();
@@ -205,6 +232,10 @@ class FakeBackend {
       if (!head) return errorResponse(404, "revision_not_found", "head not found");
 
       if (rest === "" && method === "GET") {
+        const delay = this.delaysByWork.get(workId) ?? 0;
+        if (delay > 0) {
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        }
         return jsonResponse(200, {
           workId,
           headRevisionId: work.headRevisionId,
@@ -214,8 +245,9 @@ class FakeBackend {
         });
       }
       if (rest === "/revisions" && method === "GET") {
-        return jsonResponse(200, {
-          items: work.revisions.map((r) => ({
+        const limit = parsed.searchParams.get("limit");
+        return jsonResponse(200, paginate(
+          work.revisions.map((r) => ({
             workId,
             revisionId: r.id,
             parentRevisionId: r.parentId ?? undefined,
@@ -223,10 +255,16 @@ class FakeBackend {
             title: r.title,
             createdAt: r.createdAt,
           })),
-        });
+          limit ? Number.parseInt(limit, 10) : undefined,
+          parsed.searchParams.get("cursor") ?? undefined,
+        ));
       }
       const revisionMatch = rest.match(/^\/revisions\/([^/]+)$/);
       if (revisionMatch && method === "GET") {
+        const delay = this.delaysByWork.get(workId) ?? 0;
+        if (delay > 0) {
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        }
         const revision = work.revisions.find(
           (r) => r.id === decodeURIComponent(revisionMatch[1]),
         );
@@ -291,14 +329,33 @@ class FakeBackend {
       }
       if (rest === "/preview" && method === "POST") {
         const source = body.source as { kind: string; revisionId?: string; baseRevisionId?: string; proposalId?: string; operations?: Operation[] };
+        // The preview returns the PageView for the requested page;
+        // a page that does not exist in the source definition is a
+        // 404, the same as the real server's invalid reference.
+        const pageViewFor = (definition: WorkDefinition, revisionId: string | undefined, sourceOut: Record<string, unknown>) => {
+          const pageId = typeof body.pageId === "string" ? body.pageId : definition.entryPageId;
+          const page = definition.pages[pageId];
+          if (!page) {
+            return errorResponse(404, "invalid_reference", `page ${pageId} not found`);
+          }
+          return jsonResponse(200, {
+            source: sourceOut,
+            pageView: {
+              schemaVersion: 1,
+              ...(revisionId ? { revisionId } : {}),
+              stateSequence: 0,
+              page: { id: pageId, title: page.title, layout: page.layout, elements: page.elements },
+              ...(page.layout.kind === "chat"
+                ? { character: { id: page.layout.characterId ?? "", name: definition.characters[page.layout.characterId ?? ""]?.name ?? "" } }
+                : {}),
+            },
+            chatInputDisabled: true,
+          });
+        };
         if (source.kind === "revision") {
           const revision = work.revisions.find((r) => r.id === source.revisionId);
           if (!revision) return errorResponse(404, "revision_not_found", "revision not found");
-          return jsonResponse(200, {
-            source: { kind: "revision", revisionId: revision.id },
-            pageView: chatPageView(revision.id, revision.definition.pages.chat.title),
-            chatInputDisabled: true,
-          });
+          return pageViewFor(revision.definition, revision.id, { kind: "revision", revisionId: revision.id });
         }
         if (source.kind === "manual") {
           const base = work.revisions.find((r) => r.id === source.baseRevisionId);
@@ -309,26 +366,19 @@ class FakeBackend {
           } catch (error) {
             return errorResponse(422, "invalid_work", String(error));
           }
-          return jsonResponse(200, {
-            source: { kind: "manual", baseRevisionId: base.id },
-            pageView: chatPageView(undefined, candidate.pages.chat.title),
-            chatInputDisabled: true,
-          });
+          return pageViewFor(candidate, undefined, { kind: "manual", baseRevisionId: base.id });
         }
         if (source.kind === "proposal") {
           const proposal = work.proposals.find((p) => p.id === source.proposalId);
           if (!proposal) return errorResponse(404, "proposal_not_found", "proposal not found");
-          return jsonResponse(200, {
-            source: { kind: "proposal", baseRevisionId: proposal.baseRevisionId, proposalId: proposal.id, proposalStatus: proposal.status },
-            pageView: chatPageView(undefined, proposal.candidate.pages.chat.title),
-            chatInputDisabled: true,
-          });
+          return pageViewFor(proposal.candidate, undefined, { kind: "proposal", baseRevisionId: proposal.baseRevisionId, proposalId: proposal.id, proposalStatus: proposal.status });
         }
         return errorResponse(400, "invalid_input", "unknown preview source");
       }
       if (rest === "/proposals" && method === "GET") {
-        return jsonResponse(200, {
-          items: work.proposals.map((p) => ({
+        const limit = parsed.searchParams.get("limit");
+        return jsonResponse(200, paginate(
+          work.proposals.map((p) => ({
             proposalId: p.id,
             workId,
             baseRevisionId: p.baseRevisionId,
@@ -336,7 +386,9 @@ class FakeBackend {
             appliedRevisionId: p.appliedRevisionId,
             createdAt: "2026-12-05T00:00:00Z",
           })),
-        });
+          limit ? Number.parseInt(limit, 10) : undefined,
+          parsed.searchParams.get("cursor") ?? undefined,
+        ));
       }
       if (rest === "/creator-sessions" && method === "POST") {
         this.sessionCounter += 1;
@@ -360,6 +412,21 @@ class FakeBackend {
       if (this.creatorFailure === "transport") {
         throw new TypeError("network down");
       }
+      if (this.creatorFailure === "outcome_unavailable") {
+        return errorResponse(500, "outcome_unavailable", "the outcome of the previous attempt is unavailable");
+      }
+      if (this.creatorFailure === "busy") {
+        return errorResponse(409, "busy", "the session is busy with another attempt");
+      }
+      if (this.creatorFailure === "capacity_admitted") {
+        return errorResponse(429, "capacity_exceeded", "the admitted Run exceeded capacity", {
+          runRef: { runId: "run_9", sessionId },
+          runStatus: "completed",
+        });
+      }
+      if (this.creatorFailure === "capacity_rejected") {
+        return errorResponse(429, "capacity_exceeded", "no capacity to start a Run");
+      }
       const input = String(body.input ?? "");
       const workId = body.baseRevisionId
         ? [...this.works.values()].find((w) =>
@@ -371,6 +438,55 @@ class FakeBackend {
         return errorResponse(422, "no_valid_candidate", "proposal rejected (candidate): invalid_reference at pages.chat.elements[1].actionId;", {
           runRef: { runId: "run_1", sessionId },
           runStatus: "completed",
+        });
+      }
+      if (input.includes("new page") && work) {
+        const head = work.revisions.find((r) => r.id === work.headRevisionId);
+        if (!head) return errorResponse(404, "revision_not_found", "head not found");
+        const candidate = applyOperations(head.definition, [
+          {
+            op: "upsert_page",
+            id: "shop",
+            page: {
+              title: "The Shop",
+              layout: { kind: "scene", backgroundAssetId: "shop_art", aspectRatio: 1.5 },
+            },
+          },
+        ]);
+        this.proposalCounter += 1;
+        const proposalId = `prop_${this.proposalCounter}`;
+        work.proposals.push({
+          id: proposalId,
+          workId: work.id,
+          baseRevisionId: head.id,
+          status: "pending",
+          candidate,
+          operations: [
+            {
+              op: "upsert_page",
+              id: "shop",
+              page: {
+                title: "The Shop",
+                layout: { kind: "scene", backgroundAssetId: "shop_art", aspectRatio: 1.5 },
+              },
+            },
+          ],
+          diff: {
+            changes: [
+              { kind: "page", id: "shop", status: "added", fields: ["title", "layout"], before: undefined, after: candidate.pages.shop },
+            ],
+            elementOrder: [],
+          },
+          requestId: body.requestId,
+          sourceRunId: "run_1",
+          sourceSessionId: sessionId,
+        });
+        return jsonResponse(200, {
+          runRef: { sessionId, runId: "run_1" },
+          runStatus: "completed",
+          outcome: "proposal_saved",
+          proposalId,
+          proposalStatus: "pending",
         });
       }
       if (input.includes("proposal") && work) {
@@ -431,6 +547,11 @@ class FakeBackend {
       });
     }
 
+    const creatorDelete = path.match(/^\/api\/creator-sessions\/([^/]+)$/);
+    if (creatorDelete && method === "DELETE") {
+      this.closedCreatorSessions.push(decodeURIComponent(creatorDelete[1]));
+      return new Response(null, { status: 204 });
+    }
     const proposalMatch = path.match(/^\/api\/proposals\/([^/]+)$/);
     if (proposalMatch && method === "GET") {
       const proposal = [...this.works.values()]
@@ -511,6 +632,7 @@ class FakeBackend {
     }
     const playDelete = path.match(/^\/api\/play-sessions\/([^/]+)$/);
     if (playDelete && method === "DELETE") {
+      this.closedPlaySessions.push(decodeURIComponent(playDelete[1]));
       return new Response(null, { status: 204 });
     }
     return errorResponse(404, "not_found", `no fake route for ${method} ${path}`);
@@ -638,12 +760,607 @@ describe("workbench", () => {
 
     await user.click(screen.getByRole("button", { name: /Reload head/ }));
     await waitFor(() =>
-      expect(screen.getByText(/Reloaded head rev_external/)).toBeInTheDocument(),
+      expect(
+        screen.getByText(/The current head is rev_external/),
+      ).toBeInTheDocument(),
     );
-    // The buffer is still there after the explicit reload.
+    // Inspect only: the buffer stays tied to its original base, so
+    // the next save still fences with stale_revision instead of
+    // silently rebasing onto the new head.
     expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe(
       "Stale Edit",
     );
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Stale base/)).toBeInTheDocument(),
+    );
+    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe(
+      "Stale Edit",
+    );
+  });
+
+  it("ignores a delayed load of a work that is no longer open", async () => {
+    const user = userEvent.setup();
+    const { backend } = setupBackend();
+    // Two works seeded before render; A's reads are slow.
+    const workAId = "work_1";
+    backend.works.set(workAId, {
+      id: workAId,
+      headRevisionId: "rev_a1",
+      revisions: [
+        { id: "rev_a1", parentId: null, source: "create", title: "The Quiet Bookshop", createdAt: "2026-12-05T00:00:00Z", definition: chatDefinition("The Quiet Bookshop", "Mira", "A patient shopkeeper.", "Welcome.") },
+      ],
+      proposals: [],
+    });
+    const workBId = "work_2";
+    backend.works.set(workBId, {
+      id: workBId,
+      headRevisionId: "rev_b1",
+      revisions: [
+        { id: "rev_b1", parentId: null, source: "create", title: "Second Work", createdAt: "2026-12-05T00:00:00Z", definition: chatDefinition("Second Work", "Mira", "A patient shopkeeper.", "Welcome.") },
+      ],
+      proposals: [],
+    });
+    backend.delaysByWork.set(workAId, 60);
+    render(<Workbench />);
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: "Open" })).toHaveLength(2),
+    );
+
+    // Open A from the list (slow load starts), then switch to B
+    // (fast) before A's response arrives: A's late response must
+    // not overwrite B's display.
+    await user.click(screen.getAllByRole("button", { name: "Open" })[0]);
+    await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
+    await waitFor(() =>
+      expect(screen.getByText("Second Work", { selector: "h2" })).toBeInTheDocument(),
+    );
+    // Wait out the delayed A response and confirm B still shows.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(screen.getByText("Second Work", { selector: "h2" })).toBeInTheDocument();
+    expect(screen.queryByText("The Quiet Bookshop", { selector: "h2" })).not.toBeInTheDocument();
+  });
+
+  it("does not let a creator session or pending message cross works", async () => {
+    const user = userEvent.setup();
+    const { backend } = setupBackend();
+    const workBId = "work_2";
+    backend.works.set(workBId, {
+      id: workBId,
+      headRevisionId: "rev_b1",
+      revisions: [
+        { id: "rev_b1", parentId: null, source: "create", title: "Second Work", createdAt: "2026-12-05T00:00:00Z", definition: chatDefinition("Second Work", "Mira", "A patient shopkeeper.", "Welcome.") },
+      ],
+      proposals: [],
+    });
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "hello creator",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText("Sure, here is a thought.")).toBeInTheDocument(),
+    );
+    expect(backend.closedCreatorSessions).toHaveLength(0);
+
+    // Switch works: the assistant panel is keyed by work, so the old
+    // session is closed on switch and the new work starts clean.
+    await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
+    await waitFor(() =>
+      expect(screen.getByText("Second Work", { selector: "h2" })).toBeInTheDocument(),
+    );
+    expect(backend.closedCreatorSessions).toEqual(["creator_1"]);
+    expect(screen.queryByText("Sure, here is a thought.")).not.toBeInTheDocument();
+    expect(
+      (screen.getByLabelText("Message to the creator") as HTMLTextAreaElement).value,
+    ).toBe("");
+  });
+
+  it("keeps a lost creator message frozen and blocks a new send until replay or abandon", async () => {
+    const user = userEvent.setup();
+    const { backend, calls } = setupBackend();
+    backend.creatorFailure = "transport";
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "lost message",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText(/response was lost/)).toBeInTheDocument(),
+    );
+    // The unsent input is retained and Send is blocked while the
+    // frozen request is unresolved.
+    expect(
+      (screen.getByLabelText("Message to the creator") as HTMLTextAreaElement).value,
+    ).toBe("lost message");
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Discard lost request" }),
+    ).toBeInTheDocument();
+
+    // Replay reuses the same frozen request (same requestId).
+    backend.creatorFailure = "none";
+    await user.click(screen.getByRole("button", { name: "Retry the same message" }));
+    await waitFor(() =>
+      expect(screen.getByText("Sure, here is a thought.")).toBeInTheDocument(),
+    );
+    const messageCalls = calls.filter(
+      (c) => c.url.includes("/creator-sessions/") && c.url.endsWith("/messages"),
+    );
+    expect(messageCalls).toHaveLength(2);
+    expect(JSON.parse(messageCalls[1].body ?? "{}").requestId).toBe(
+      JSON.parse(messageCalls[0].body ?? "{}").requestId,
+    );
+  });
+
+  it("reuses one creation identity when a creator session creation response is lost", async () => {
+    const user = userEvent.setup();
+    const { backend, calls } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // Fail only the first creation attempt at transport level by
+    // making the fake throw once for POST /creator-sessions.
+    const originalHandle = backend.handle.bind(backend);
+    let creationAttempts = 0;
+    backend.handle = async (url: string, init?: RequestInit) => {
+      if (url.includes("/creator-sessions") && (init?.method ?? "GET") === "POST") {
+        creationAttempts += 1;
+        if (creationAttempts === 1) {
+          throw new TypeError("network down");
+        }
+      }
+      return originalHandle(url, init);
+    };
+
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "hello creator",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText(/response was lost/)).toBeInTheDocument(),
+    );
+    // The frozen creation is retried with the same requestId, not a
+    // fresh one, so no second session is created.
+    await user.click(screen.getByRole("button", { name: "Retry the same message" }));
+    await waitFor(() =>
+      expect(screen.getByText("Sure, here is a thought.")).toBeInTheDocument(),
+    );
+    const creationCalls = calls.filter(
+      (c) => c.url.includes("/creator-sessions") && c.method === "POST" && !c.url.endsWith("/messages"),
+    );
+    expect(creationCalls).toHaveLength(2);
+    expect(JSON.parse(creationCalls[1].body ?? "{}").requestId).toBe(
+      JSON.parse(creationCalls[0].body ?? "{}").requestId,
+    );
+    expect(backend.sessionCounter).toBe(1);
+  });
+
+  it("distinguishes an admitted capacity failure from a pre-admission rejection", async () => {
+    const user = userEvent.setup();
+    const { backend } = setupBackend();
+    backend.creatorFailure = "capacity_admitted";
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "busy creator",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText(/capacity_exceeded/)).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/admitted Run/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Retry the same message" }),
+    ).toBeInTheDocument();
+
+    backend.creatorFailure = "capacity_rejected";
+    await user.click(screen.getByRole("button", { name: "Discard lost request" }));
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "try again",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText(/capacity_exceeded/)).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/before admission/)).toBeInTheDocument();
+  });
+
+  it("keeps a busy creator message frozen for a same-ID retry", async () => {
+    const user = userEvent.setup();
+    const { backend, calls } = setupBackend();
+    backend.creatorFailure = "busy";
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "busy message",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(
+        screen.getByText(/retry the same message with the same request ID/),
+      ).toBeInTheDocument(),
+    );
+    expect(
+      screen.getByRole("button", { name: "Retry the same message" }),
+    ).toBeInTheDocument();
+
+    backend.creatorFailure = "none";
+    await user.click(screen.getByRole("button", { name: "Retry the same message" }));
+    await waitFor(() =>
+      expect(screen.getByText("Sure, here is a thought.")).toBeInTheDocument(),
+    );
+    const messageCalls = calls.filter(
+      (c) => c.url.includes("/creator-sessions/") && c.url.endsWith("/messages"),
+    );
+    expect(messageCalls).toHaveLength(2);
+    expect(JSON.parse(messageCalls[1].body ?? "{}").requestId).toBe(
+      JSON.parse(messageCalls[0].body ?? "{}").requestId,
+    );
+  });
+
+  it("blocks save while a field is invalid even when the buffer is dirty", async () => {
+    const user = userEvent.setup();
+    setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "please make a proposal to add a new page",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText("Proposal review")).toBeInTheDocument(),
+    );
+    await user.click(screen.getByRole("button", { name: "Apply proposal" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Proposal applied as revision/)).toBeInTheDocument(),
+    );
+    // The applied proposal added a scene page "The Shop".
+    await user.click(screen.getByRole("button", { name: "The Shop (shop)" }));
+    // A valid edit first, so the buffer is dirty.
+    const titleInput = screen.getByLabelText("Page title") as HTMLInputElement;
+    await user.clear(titleInput);
+    await user.type(titleInput, "The Shop, Revised");
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    // An invalid aspect ratio blocks the save instead of silently
+    // submitting the previous value.
+    const ratioInput = screen.getByLabelText("Aspect ratio (width / height)");
+    await user.clear(ratioInput);
+    await user.type(ratioInput, "not-a-number");
+    expect(screen.getByText(/not a JSON number/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    // Correcting the value re-enables the save.
+    await user.clear(ratioInput);
+    await user.type(ratioInput, "1.5");
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+
+  it("preserves a typed numeric literal across edits to another field of the same resource", async () => {
+    const user = userEvent.setup();
+    const { calls } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // Add a variable (auto-selected); switch its type to number and
+    // type a literal default.
+    await user.click(screen.getByRole("button", { name: "Add variable" }));
+    await user.selectOptions(screen.getByLabelText("Type"), "number");
+    const defaultInput = screen.getByLabelText("Default (JSON literal)") as HTMLInputElement;
+    // The new variable starts with the empty-string default ("");
+    // clear it before typing a numeric literal.
+    await user.clear(defaultInput);
+    await user.type(defaultInput, "1e-2");
+    expect(defaultInput.value).toBe("1e-2");
+    // Changing the type to integer makes the same text invalid
+    // (1e-2 is not an integer) instead of silently keeping the old
+    // value; the literal text itself survives the re-validation.
+    await user.selectOptions(screen.getByLabelText("Type"), "integer");
+    expect(screen.getByText(/expected a safe integer/)).toBeInTheDocument();
+    expect(defaultInput.value).toBe("1e-2");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    // Back to number: the literal is valid again and the frozen
+    // save carries it verbatim.
+    await user.selectOptions(screen.getByLabelText("Type"), "number");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Saved as revision rev_/)).toBeInTheDocument(),
+    );
+    const saveCalls = calls.filter(
+      (c) => c.url.endsWith("/revisions") && c.method === "POST",
+    );
+    expect(saveCalls[saveCalls.length - 1].body).toContain('"default":1e-2');
+  });
+
+  it("shows every proposal status after reopen and lets a terminal proposal be previewed", async () => {
+    const user = userEvent.setup();
+    setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "please make a proposal to revise the keeper",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText("Proposal review")).toBeInTheDocument(),
+    );
+    await user.click(screen.getByRole("button", { name: "Reject proposal" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Proposal rejected/)).toBeInTheDocument(),
+    );
+    // The rejected proposal stays listed (all statuses, not only
+    // pending) and can be reopened and previewed.
+    expect(screen.getByText(/prop_1.*rejected/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Review prop_/ }));
+    await waitFor(() =>
+      expect(screen.getByText("Proposal review")).toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: "Apply proposal" })).toBeDisabled();
+    // Preview of the rejected candidate still works.
+    await user.click(screen.getByRole("button", { name: "Preview candidate" }));
+    await waitFor(() =>
+      expect(screen.getByText("Messages")).toBeInTheDocument(),
+    );
+  });
+
+  it("previews a proposal-added page and a historical revision from its own definition", async () => {
+    const user = userEvent.setup();
+    const { backend } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // Historical revision with a different opening and an extra page.
+    const work = [...backend.works.values()][0];
+    const head = work.revisions.find((r) => r.id === work.headRevisionId);
+    if (!head) throw new Error("no head");
+    const historical = {
+      ...head,
+      id: "rev_old",
+      title: "Old Title",
+      definition: {
+        ...head.definition,
+        opening: { characterId: "keeper", text: "An old welcome." },
+        pages: {
+          ...head.definition.pages,
+          attic: {
+            title: "The Attic",
+            layout: { kind: "chat", characterId: "keeper" },
+            elements: [],
+          },
+        },
+      },
+    };
+    work.revisions.unshift(historical as FakeRevision);
+
+    // Proposal that adds a new page.
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "please make a proposal to add a new page",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText("Proposal review")).toBeInTheDocument(),
+    );
+    await user.click(screen.getByRole("button", { name: "Preview candidate" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("option", { name: "The Shop (shop)" }),
+      ).toBeInTheDocument(),
+    );
+
+    // Historical preview shows the old opening, not the current text.
+    // Applying the proposal first advances the head, which reloads
+    // the history list (it reloads on headRevisionId); the injected
+    // historical revision then appears in the list.
+    await user.click(screen.getByRole("button", { name: "Apply proposal" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Proposal applied as revision/)).toBeInTheDocument(),
+    );
+    await waitFor(() =>
+      expect(screen.getByText(/Old Title/)).toBeInTheDocument(),
+    );
+    await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Preview this revision" }),
+      ).toBeInTheDocument(),
+    );
+    await user.click(screen.getByRole("button", { name: "Preview this revision" }));
+    await waitFor(() =>
+      expect(screen.getByText("An old welcome.")).toBeInTheDocument(),
+    );
+    expect(
+      screen.getByRole("option", { name: "The Attic (attic)" }),
+    ).toBeInTheDocument();
+    // The current-only text is not shown in the historical preview.
+    expect(screen.queryByText("Welcome.")).not.toBeInTheDocument();
+  });
+
+  it("pages works with bounded load-more", async () => {
+    const user = userEvent.setup();
+    const { backend } = setupBackend();
+    // 25 works in the fake backend: the first page shows 20, the
+    // rest arrive only after Load more.
+    for (let i = 0; i < 25; i += 1) {
+      const workId = `work_bulk_${i}`;
+      backend.works.set(workId, {
+        id: workId,
+        headRevisionId: `rev_bulk_${i}`,
+        revisions: [
+          { id: `rev_bulk_${i}`, parentId: null, source: "create", title: `Bulk ${i}`, createdAt: "2026-12-05T00:00:00Z", definition: chatDefinition(`Bulk ${i}`, "Mira", "A patient shopkeeper.", "Welcome.") },
+        ],
+        proposals: [],
+      });
+    }
+    render(<Workbench />);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("option", { name: "Bulk 19" }),
+      ).toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByRole("option", { name: "Bulk 24" }),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Load more works" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("option", { name: "Bulk 24" }),
+      ).toBeInTheDocument(),
+    );
+  });
+
+  it("lets the author set a character avatar to a declared work-local asset key", async () => {
+    const user = userEvent.setup();
+    const { calls } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // Declare a work-local asset key backed by the catalog asset
+    // (the Add action auto-selects the new asset form).
+    await user.click(screen.getByRole("button", { name: "Add asset" }));
+    await user.selectOptions(screen.getByLabelText("Catalog asset"), "bookshop_v1");
+
+    // The character avatar select lists the declared key, not the
+    // catalog ID, and shows the resolved catalog metadata.
+    await user.click(screen.getByRole("button", { name: "Mira (keeper)" }));
+    const avatarSelect = screen.getByLabelText("Avatar asset (optional)") as HTMLSelectElement;
+    const keyOption = [...avatarSelect.options].find((o) =>
+      o.text.includes("→ bookshop_v1"),
+    );
+    expect(keyOption).toBeDefined();
+    expect(
+      [...avatarSelect.options].some((o) => o.value === "bookshop_v1"),
+    ).toBe(false);
+    await user.selectOptions(avatarSelect, keyOption!.value);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Saved as revision rev_/)).toBeInTheDocument(),
+    );
+    const saveCalls = calls.filter(
+      (c) => c.url.endsWith("/revisions") && c.method === "POST",
+    );
+    const body = JSON.parse(saveCalls[saveCalls.length - 1].body ?? "{}");
+    const assetOp = body.operations.find((op: { op: string }) => op.op === "upsert_asset");
+    expect(assetOp.asset.catalogId).toBe("bookshop_v1");
+    const charOp = body.operations.find((op: { op: string }) => op.op === "upsert_character");
+    expect(charOp.character.avatarAssetId).toBe(keyOption!.value);
+    expect(charOp.character.avatarAssetId).not.toBe("bookshop_v1");
+  });
+
+  it("enters multiple worldbook keywords after a trailing comma", async () => {
+    const user = userEvent.setup();
+    setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // The Add action auto-selects the new entry form.
+    await user.click(screen.getByRole("button", { name: "Add worldbook entry" }));
+    const keywords = screen.getByLabelText("Keywords (comma-separated)");
+    await user.type(keywords, "rain, thunder");
+    // The trailing comma survives typing; blur parses both keywords.
+    expect((keywords as HTMLInputElement).value).toBe("rain, thunder");
+    await user.click(screen.getByLabelText("Content"));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Saved as revision rev_/)).toBeInTheDocument(),
+    );
+  });
+
+  it("cancels a never-saved element addition instead of emitting a doomed remove", async () => {
+    const user = userEvent.setup();
+    setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // The Add action auto-selects the new element form.
+    await user.click(screen.getByRole("button", { name: "Add element to chat" }));
+    await user.click(screen.getByRole("button", { name: "Remove element" }));
+    // The addition is cancelled outright: the buffer is clean again
+    // and no remove_element op for a never-saved element exists.
+    expect(screen.queryByText("● Unsaved edits")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /text: element_/ })).not.toBeInTheDocument();
+  });
+
+  it("converts a button to a hotspot keeping its action, and clears a rect without deleting the element", async () => {
+    const user = userEvent.setup();
+    setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // Create an action (auto-selected) and a scene page (auto-selected).
+    await user.click(screen.getByRole("button", { name: "Add action" }));
+    await user.click(screen.getByRole("button", { name: "Add page" }));
+    await user.selectOptions(screen.getByLabelText("Layout kind"), "scene");
+    // The new page's id is random; read it from its nav item and
+    // add the element to that page (not the initial chat page).
+    const pageNav = screen.getByRole("button", { name: /\(page_/ });
+    const pageId = (pageNav.textContent ?? "").match(/\(page_[0-9a-f]+\)/)?.[0].slice(1, -1) ?? "";
+    expect(pageId).toMatch(/^page_/);
+    await user.click(screen.getByRole("button", { name: `Add element to ${pageId}` }));
+    await user.selectOptions(screen.getByLabelText("Element kind"), "button");
+    // The action id is random; read it from the nav item.
+    const actionNav = screen.getByRole("button", { name: /^action_/ });
+    const actionId = actionNav.textContent ?? "";
+    expect(actionId).toMatch(/^action_/);
+    await user.selectOptions(screen.getByLabelText("Action"), actionId);
+    // Give the button a rectangle, then remove it again.
+    await user.click(screen.getByRole("button", { name: "Add rectangle" }));
+    expect(screen.getByRole("button", { name: "Remove rectangle" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Remove rectangle" }));
+    expect(screen.queryByRole("button", { name: "Remove rectangle" })).not.toBeInTheDocument();
+    // Convert to a hotspot: the action survives the conversion.
+    await user.selectOptions(screen.getByLabelText("Element kind"), "hotspot");
+    const actionSelect = screen.getByLabelText("Action") as HTMLSelectElement;
+    expect(actionSelect.value).toBe(actionId);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Saved as revision rev_/)).toBeInTheDocument(),
+    );
+  });
+
+  it("creates exactly one play session under StrictMode", async () => {
+    const { backend } = setupBackend();
+    const workId = "work_1";
+    backend.works.set(workId, {
+      id: workId,
+      headRevisionId: "rev_1",
+      revisions: [
+        { id: "rev_1", parentId: null, source: "create", title: "The Quiet Bookshop", createdAt: "2026-12-05T00:00:00Z", definition: chatDefinition("The Quiet Bookshop", "Mira", "A patient shopkeeper.", "Welcome.") },
+      ],
+      proposals: [],
+    });
+    const { LoreFrameClient } = await import("./api");
+    const client = new LoreFrameClient(
+      (input: RequestInfo | URL, init?: RequestInit) =>
+        backend.handle(String(input), init),
+    );
+    render(
+      <StrictMode>
+        <PlayEntry client={client} workId={workId} revisionId="rev_1" onClose={() => undefined} />
+      </StrictMode>,
+    );
+    await waitFor(() =>
+      expect(screen.getByText(/Play session play_1/)).toBeInTheDocument(),
+    );
+    // StrictMode replays the mount effect in development; the
+    // entry must still create exactly one session.
+    expect(backend.playCounter).toBe(1);
   });
 
   it("preserves a dirty buffer across theme switching", async () => {
@@ -691,6 +1408,49 @@ describe("workbench", () => {
     await waitFor(() =>
       expect(screen.getByText(/Proposal applied as revision/)).toBeInTheDocument(),
     );
+  });
+
+  it("does not offer save-and-apply for a dirty proposal approval", async () => {
+    const user = userEvent.setup();
+    setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "please make a proposal to revise the keeper",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText("Proposal review")).toBeInTheDocument(),
+    );
+
+    // A dirty edit blocks a bare apply. Saving first would advance
+    // the head past the proposal's base, so the server would reject
+    // the apply as stale (and mark the proposal conflicted): the
+    // dialog must not offer "Save and continue" at all.
+    await user.click(screen.getByRole("button", { name: "Title" }));
+    await user.type(screen.getByLabelText("Title"), ", Revised");
+    expect(screen.getByText("● Unsaved edits")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Apply proposal" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("alertdialog", { name: "Unsaved edits" }),
+      ).toBeInTheDocument(),
+    );
+    expect(
+      screen.getByText(/saving first would make this proposal stale/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Save and continue" }),
+    ).not.toBeInTheDocument();
+    // Discard and continue applies against the pinned base; the
+    // dirty edit is gone and the proposal is applied.
+    await user.click(screen.getByRole("button", { name: "Discard and continue" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Proposal applied as revision/)).toBeInTheDocument(),
+    );
+    expect(screen.queryByText("● Unsaved edits")).not.toBeInTheDocument();
   });
 
   it("reports no_valid_candidate as a 422 diagnostic, not an answer", async () => {

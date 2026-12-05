@@ -7,14 +7,28 @@
 // mismatch is an error, never a silently rendered wrong source.
 // Chat input is always disabled in preview; element clicks select
 // the element for editing instead of dispatching gameplay.
+//
+// The preview is built from the exact source definition (review
+// fix): a revision preview uses the revision's own snapshot, a
+// proposal preview uses the durable candidate, and only a manual
+// preview uses the working definition. The page list, opening,
+// default page and source label all come from that definition, so
+// a proposal-added page and a historical-only page preview
+// correctly and a historical opening is never replaced by current
+// unsaved text. The proposal base is validated against the durable
+// detail as well as the source identity, and the returned page ID
+// must exist in the source definition. The previous PageView is
+// hidden while a new source loads. Historical and proposal elements
+// are never selected into the current edit buffer (allowSelect).
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   createViewAssetResolver,
   PageRenderer,
   type PageView,
 } from "../renderer";
 import {
+  describeApiError,
   LoreFrameClient,
   type PreviewResponse,
   type PreviewSource,
@@ -41,15 +55,21 @@ export function previewChoiceLabel(choice: PreviewChoice): string {
  * Validate the preview envelope against the requested source (D7
  * section 7). Returns an error message, or null when the identity
  * matches. No fake revision ID is ever accepted for unsaved content.
+ * When the durable proposal base and the exact source definition
+ * are provided, the envelope's base and returned page ID are
+ * validated against them as well.
  */
 export function validatePreviewIdentity(
   requested: PreviewChoice,
   baseRevisionId: string,
   response: PreviewResponse,
+  options?: { proposalBase?: string; sourceDefinition?: WorkDefinition },
 ): string | null {
   const source = response.source;
   const viewRevisionId = (response.pageView as { revisionId?: unknown })
     .revisionId;
+  const viewPageId = (response.pageView as { page?: { id?: unknown } }).page
+    ?.id;
   switch (requested.kind) {
     case "revision":
       if (source.kind !== "revision") {
@@ -61,7 +81,7 @@ export function validatePreviewIdentity(
       if (viewRevisionId !== requested.revisionId) {
         return "preview PageView revision does not match the requested revision";
       }
-      return null;
+      break;
     case "manual":
       if (source.kind !== "manual") {
         return `preview source is ${source.kind}, expected manual`;
@@ -75,7 +95,7 @@ export function validatePreviewIdentity(
       if (source.baseRevisionId !== baseRevisionId) {
         return `manual preview base ${source.baseRevisionId ?? "missing"} does not match ${baseRevisionId}`;
       }
-      return null;
+      break;
     case "proposal":
       if (source.kind !== "proposal") {
         return `preview source is ${source.kind}, expected proposal`;
@@ -92,8 +112,22 @@ export function validatePreviewIdentity(
       if (!source.proposalStatus) {
         return "proposal preview must carry the proposal status";
       }
-      return null;
+      if (
+        options?.proposalBase !== undefined &&
+        source.baseRevisionId !== options.proposalBase
+      ) {
+        return `proposal preview base ${source.baseRevisionId ?? "missing"} does not match durable base ${options.proposalBase}`;
+      }
+      break;
   }
+  if (
+    typeof viewPageId === "string" &&
+    options?.sourceDefinition &&
+    !options.sourceDefinition.pages[viewPageId]
+  ) {
+    return `preview page ${viewPageId} does not exist in the ${requested.kind} source definition`;
+  }
+  return null;
 }
 
 export interface PreviewPaneProps {
@@ -104,6 +138,8 @@ export interface PreviewPaneProps {
   baseRevisionId: string;
   /** Raw operations text for a manual source (never re-serialized). */
   operationsText: string | null;
+  /** Whether a clicked element may be selected into the edit buffer. */
+  allowSelect: boolean;
   selectedElementId: string | null;
   onSelectElement: (pageId: string, elementId: string) => void;
 }
@@ -115,37 +151,75 @@ export function PreviewPane({
   choice,
   baseRevisionId,
   operationsText,
+  allowSelect,
   selectedElementId,
   onSelectElement,
 }: PreviewPaneProps) {
   const [pageId, setPageId] = useState<string>(definition.entryPageId);
+  const [sourceDefinition, setSourceDefinition] =
+    useState<WorkDefinition | null>(null);
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const choiceKey = JSON.stringify(choice);
+  const prevChoiceKeyRef = useRef(choiceKey);
+  // Only a manual source depends on the working definition; a
+  // revision/proposal preview must not refetch on every edit.
+  const manualDefinition = choice.kind === "manual" ? definition : null;
   useEffect(() => {
+    const sourceChanged = prevChoiceKeyRef.current !== choiceKey;
+    prevChoiceKeyRef.current = choiceKey;
     let cancelled = false;
+    if (sourceChanged) {
+      // Hide the obsolete view while the new source loads: the old
+      // PageView must never sit under the new source label.
+      setPreview(null);
+      setError(null);
+    }
     setLoading(true);
-    setError(null);
-    const source: PreviewSource =
-      choice.kind === "revision"
-        ? { kind: "revision", revisionId: choice.revisionId }
-        : choice.kind === "manual"
-          ? {
-              kind: "manual",
-              baseRevisionId,
-              operationsText: operationsText ?? "[]",
-            }
-          : { kind: "proposal", proposalId: choice.proposalId };
-    client
-      .preview(workId, pageId, source)
-      .then((response) => {
+    const run = async () => {
+      try {
+        let sourceDef: WorkDefinition;
+        let proposalBase: string | undefined;
+        if (choice.kind === "revision") {
+          sourceDef = (
+            await client.getRevision(workId, choice.revisionId)
+          ).definition;
+        } else if (choice.kind === "proposal") {
+          const detail = await client.getProposal(choice.proposalId);
+          sourceDef = detail.candidate;
+          proposalBase = detail.baseRevisionId;
+        } else {
+          sourceDef = manualDefinition ?? definition;
+        }
+        if (cancelled) return;
+        const effectivePageId = sourceDef.pages[pageId]
+          ? pageId
+          : sourceDef.entryPageId;
+        if (effectivePageId !== pageId) setPageId(effectivePageId);
+        setSourceDefinition(sourceDef);
+        const source: PreviewSource =
+          choice.kind === "revision"
+            ? { kind: "revision", revisionId: choice.revisionId }
+            : choice.kind === "manual"
+              ? {
+                  kind: "manual",
+                  baseRevisionId,
+                  operationsText: operationsText ?? "[]",
+                }
+              : { kind: "proposal", proposalId: choice.proposalId };
+        const response = await client.preview(
+          workId,
+          effectivePageId,
+          source,
+        );
         if (cancelled) return;
         const problem = validatePreviewIdentity(
           choice,
           baseRevisionId,
           response,
+          { proposalBase, sourceDefinition: sourceDef },
         );
         if (problem !== null) {
           setPreview(null);
@@ -153,24 +227,35 @@ export function PreviewPane({
           return;
         }
         setPreview(response);
-      })
-      .catch((err: unknown) => {
+      } catch (err) {
         if (cancelled) return;
         setPreview(null);
-        setError(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => {
+        setError(describeApiError(err));
+      } finally {
         if (!cancelled) setLoading(false);
-      });
+      }
+    };
+    void run();
     return () => {
       cancelled = true;
     };
     // choiceKey serializes the choice so the effect refires when the
     // source changes; operationsText is part of the manual source.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, workId, pageId, choiceKey, baseRevisionId, operationsText]);
+  }, [
+    client,
+    workId,
+    pageId,
+    choiceKey,
+    baseRevisionId,
+    operationsText,
+    manualDefinition,
+  ]);
 
-  const pageIds = Object.keys(definition.pages).sort();
+  // The page list, opening and default page come from the exact
+  // source definition, never the working definition.
+  const pages = sourceDefinition ?? definition;
+  const pageIds = Object.keys(pages.pages).sort();
   const view = preview?.pageView as PageView | undefined;
   const assetResolver = view
     ? createViewAssetResolver(
@@ -198,7 +283,7 @@ export function PreviewPane({
           >
             {pageIds.map((id) => (
               <option key={id} value={id}>
-                {definition.pages[id].title} ({id})
+                {pages.pages[id].title} ({id})
               </option>
             ))}
           </select>
@@ -216,11 +301,15 @@ export function PreviewPane({
           mode="editor"
           assetResolver={assetResolver}
           selectedId={selectedElementId ?? undefined}
-          onSelect={(elementId) => onSelectElement(pageId, elementId)}
+          onSelect={
+            allowSelect
+              ? (elementId) => onSelectElement(pageId, elementId)
+              : undefined
+          }
           conversation={
-            view.page.layout.kind === "chat" && definition.opening.text ? (
+            view.page.layout.kind === "chat" && pages.opening.text ? (
               <p>
-                {definition.opening.text}
+                {pages.opening.text}
               </p>
             ) : undefined
           }

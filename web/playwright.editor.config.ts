@@ -6,6 +6,10 @@ import { defineConfig } from "@playwright/test";
 // `npm run test:e2e:editor` after `npm install`.
 export default defineConfig({
   testDir: "./tests-editor",
+  // The creator spec needs the fake provider backend; it runs under
+  // the creator config (test:e2e:editor:creator), not this offline
+  // one.
+  testIgnore: "creator.spec.ts",
   timeout: 30_000,
   expect: {
     timeout: 5_000,

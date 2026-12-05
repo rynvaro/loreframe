@@ -4,10 +4,18 @@
 // revision with the current head as parent; it never mutates a
 // historical revision or moves the head backwards. A stale restore
 // is rejected without silently rebasing; the dirty buffer is kept.
+//
+// The restore is built against an explicitly resolved base (the
+// dirty-guard continuation's saved base, or the head when clean),
+// never a pre-save head captured before the guard ran. A lost
+// restore response keeps its frozen request for an explicit retry;
+// ordinary restores are blocked until it is replayed or
+// deliberately abandoned.
 
 import { useEffect, useState } from "react";
 import {
   ApiError,
+  describeApiError,
   freezeRestore,
   LoreFrameClient,
   TransportError,
@@ -22,11 +30,13 @@ export interface HistoryPanelProps {
   headRevisionId: string;
   dirty: boolean;
   /** Require save/discard before restoring (the restore pins the head). */
-  onDirtyGuard: (proceed: () => void) => void;
+  onDirtyGuard: (proceed: (baseRevisionId: string) => void) => void;
   onPreviewRevision: (revisionId: string) => void;
   onPlayRevision: (revisionId: string) => void;
   onRestored: (revisionId: string) => void;
 }
+
+const LIST_PAGE_SIZE = 20;
 
 export function HistoryPanel({
   client,
@@ -39,6 +49,8 @@ export function HistoryPanel({
   onRestored,
 }: HistoryPanelProps) {
   const [revisions, setRevisions] = useState<RevisionSummary[]>([]);
+  const [revisionsCursor, setRevisionsCursor] = useState<string | undefined>(undefined);
+  const [revisionsHasMore, setRevisionsHasMore] = useState(false);
   const [selected, setSelected] = useState<RevisionDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -49,13 +61,17 @@ export function HistoryPanel({
     let cancelled = false;
     setLoading(true);
     client
-      .listRevisions(workId)
+      .listRevisions(workId, LIST_PAGE_SIZE)
       .then((page) => {
-        if (!cancelled) setRevisions(page.items);
+        if (!cancelled) {
+          setRevisions(page.items);
+          setRevisionsCursor(page.nextCursor);
+          setRevisionsHasMore(Boolean(page.nextCursor));
+        }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(describeApiError(err));
         }
       })
       .finally(() => {
@@ -66,24 +82,40 @@ export function HistoryPanel({
     };
   }, [client, workId, headRevisionId]);
 
+  const loadMoreRevisions = async () => {
+    if (!revisionsCursor) return;
+    setLoading(true);
+    try {
+      const page = await client.listRevisions(workId, LIST_PAGE_SIZE, revisionsCursor);
+      setRevisions((prev) => [...prev, ...page.items]);
+      setRevisionsCursor(page.nextCursor);
+      setRevisionsHasMore(Boolean(page.nextCursor));
+    } catch (err) {
+      setError(describeApiError(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const inspect = async (revisionId: string) => {
     setError(null);
     try {
       setSelected(await client.getRevision(workId, revisionId));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(describeApiError(err));
     }
   };
 
-  const restore = async (frozen?: FrozenRequest) => {
+  const restore = async (frozen?: FrozenRequest, baseRevisionId?: string) => {
     if (!selected) return;
     setPending(true);
     setError(null);
-    setLostFrozen(null);
     const request =
-      frozen ?? freezeRestore(workId, headRevisionId, selected.revisionId);
+      frozen ??
+      freezeRestore(workId, baseRevisionId ?? headRevisionId, selected.revisionId);
     try {
       const result = await client.restoreRevision(workId, request);
+      setLostFrozen(null);
       onRestored(result.revisionId);
     } catch (err) {
       if (err instanceof TransportError) {
@@ -92,11 +124,14 @@ export function HistoryPanel({
           "The restore response was lost. Retry with the same request to replay the committed revision.",
         );
       } else if (err instanceof ApiError && err.code === "stale_revision") {
+        // Definitive: the request is spent, not lost.
+        setLostFrozen(null);
         setError(
-          `Stale base: ${err.message} The head moved; reload the work and reconcile explicitly. The dirty buffer is kept.`,
+          `Stale base: ${describeApiError(err)} The head moved; reload the work and reconcile explicitly. The dirty buffer is kept.`,
         );
       } else {
-        setError(err instanceof Error ? err.message : String(err));
+        setLostFrozen(null);
+        setError(describeApiError(err));
       }
     } finally {
       setPending(false);
@@ -104,11 +139,12 @@ export function HistoryPanel({
   };
 
   const requestRestore = () => {
+    if (lostFrozen) return;
     if (dirty) {
-      onDirtyGuard(() => void restore());
+      onDirtyGuard((base) => void restore(undefined, base));
       return;
     }
-    void restore();
+    void restore(undefined, headRevisionId);
   };
 
   return (
@@ -135,6 +171,16 @@ export function HistoryPanel({
           </li>
         ))}
       </ul>
+      {revisionsHasMore ? (
+        <button
+          type="button"
+          className="ed-button"
+          disabled={loading}
+          onClick={() => void loadMoreRevisions()}
+        >
+          Load more revisions
+        </button>
+      ) : null}
       {selected ? (
         <div>
           <h3>
@@ -175,20 +221,33 @@ export function HistoryPanel({
             <button
               type="button"
               className="ed-button ed-button-primary"
-              disabled={pending || selected.revisionId === headRevisionId}
+              disabled={pending || lostFrozen !== null || selected.revisionId === headRevisionId}
               onClick={requestRestore}
             >
               {pending ? "Restoring…" : "Restore as new head"}
             </button>
             {lostFrozen ? (
-              <button
-                type="button"
-                className="ed-button"
-                disabled={pending}
-                onClick={() => void restore(lostFrozen)}
-              >
-                Retry the same restore
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="ed-button"
+                  disabled={pending}
+                  onClick={() => void restore(lostFrozen)}
+                >
+                  Retry the same restore
+                </button>
+                <button
+                  type="button"
+                  className="ed-button"
+                  disabled={pending}
+                  onClick={() => {
+                    setLostFrozen(null);
+                    setError(null);
+                  }}
+                >
+                  Discard lost restore
+                </button>
+              </>
             ) : null}
           </div>
         </div>

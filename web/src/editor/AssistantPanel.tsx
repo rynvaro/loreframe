@@ -12,10 +12,26 @@
 // session disappears, the durable proposal. The panel never silently
 // creates a fresh session or reruns a lost message; a capacity error
 // with a completed Run never authorizes an automatic new Run.
+//
+// Frozen identity (review fix): one unresolved request is kept at
+// a time, with its exact scope, body and ID. A new Send is blocked
+// while it is unresolved, until an explicit replay or a deliberate
+// abandonment. The creation request is frozen too: a lost creation
+// response replays with the same request ID, never a fresh one, so
+// no second session is created. Concurrent callers share one
+// in-flight creation promise. The input is retained until the
+// exchange completes. A typed capacity error distinguishes a
+// confirmed admitted result (runRef/runStatus present: replayable)
+// from a pre-admission rejection (no Run started). The session can
+// be closed explicitly, a new conversation closes the old session
+// first, and unmounting closes the known session (or chains a close
+// after an in-flight creation) instead of leaking it against the
+// shared 32-session cap.
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
+  describeApiError,
   freezeCreateCreatorSession,
   freezeCreatorMessage,
   LoreFrameClient,
@@ -37,7 +53,7 @@ export interface AssistantPanelProps {
   selection: ResourceSelection | null;
   dirty: boolean;
   /** Require save/discard before starting AI work against the head. */
-  onDirtyGuard: (proceed: () => void) => void;
+  onDirtyGuard: (proceed: (baseRevisionId: string) => void) => void;
   onProposalSaved: (proposalId: string) => void;
 }
 
@@ -76,54 +92,84 @@ export function AssistantPanel({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lostFrozen, setLostFrozen] = useState<FrozenRequest | null>(null);
+  const [creationLost, setCreationLost] = useState(false);
   const [sessionGone, setSessionGone] = useState(false);
   const [offline, setOffline] = useState(false);
   const sessionRef = useRef<string | null>(null);
+  // The frozen creation request: a lost creation response replays
+  // with this exact request, never a fresh ID.
+  const creationFrozenRef = useRef<FrozenRequest | null>(null);
+  // One in-flight creation promise shared by concurrent callers, so
+  // a double click cannot create two sessions.
+  const creatingRef = useRef<Promise<string> | null>(null);
 
   const append = (message: AssistantMessage) =>
     setMessages((prev) => [...prev, message]);
 
-  const describeError = (err: unknown): string => {
-    if (err instanceof ApiError) {
-      const context =
-        err.context.runRef !== undefined || err.context.runStatus !== undefined
-          ? ` (run ${String((err.context.runRef as { runId?: string } | undefined)?.runId ?? "?")}, status ${String(err.context.runStatus ?? "?")})`
-          : "";
-      return `${err.code}: ${err.message}${context}`;
-    }
-    return err instanceof Error ? err.message : String(err);
-  };
+  // Unmount closes the known session (or chains a close after an
+  // in-flight creation) instead of leaking it. The panel is keyed
+  // by work, so switching works unmounts it and closes the old
+  // session; StrictMode's double-mount in development runs this
+  // before any session exists, so nothing is closed.
+  useEffect(() => {
+    return () => {
+      const known = sessionRef.current;
+      const pendingCreation = creatingRef.current;
+      if (known) {
+        void client.closeCreatorSession(known).catch(() => undefined);
+      } else if (pendingCreation) {
+        void pendingCreation
+          .then((id) => client.closeCreatorSession(id))
+          .catch(() => undefined);
+      }
+    };
+  }, [client]);
 
   const ensureSession = async (): Promise<string> => {
     if (sessionRef.current) {
       return sessionRef.current;
     }
-    const frozen = freezeCreateCreatorSession(workId);
-    try {
-      const session = await client.createCreatorSession(workId, frozen);
-      sessionRef.current = session.sessionId;
-      setSessionId(session.sessionId);
-      return session.sessionId;
-    } catch (err) {
-      if (err instanceof ApiError && err.code === "execution_failed") {
-        // Offline mode (no LLM_MODEL): creator messages are
-        // unavailable; the author can still edit manually.
-        setOffline(true);
-      }
-      throw err;
+    if (creatingRef.current) {
+      return creatingRef.current;
     }
+    const frozen =
+      creationFrozenRef.current ?? freezeCreateCreatorSession(workId);
+    creationFrozenRef.current = frozen;
+    const attempt = (async () => {
+      try {
+        const session = await client.createCreatorSession(workId, frozen);
+        sessionRef.current = session.sessionId;
+        setSessionId(session.sessionId);
+        creationFrozenRef.current = null;
+        return session.sessionId;
+      } catch (err) {
+        // A definitive error spends the frozen request (a new
+        // attempt builds a fresh one); a lost response keeps it
+        // for the replay.
+        if (err instanceof ApiError) {
+          creationFrozenRef.current = null;
+          if (err.code === "execution_failed") {
+            // Offline mode (no LLM_MODEL): creator messages are
+            // unavailable; the author can still edit manually.
+            setOffline(true);
+          }
+        }
+        throw err;
+      } finally {
+        creatingRef.current = null;
+      }
+    })();
+    creatingRef.current = attempt;
+    return attempt;
   };
 
-  const send = async (frozen: FrozenRequest) => {
+  /** Send one frozen message; true when the exchange completed. */
+  const send = async (frozen: FrozenRequest): Promise<boolean> => {
     const id = sessionRef.current;
     if (!id) {
       setError("No creator session is open.");
-      return;
+      return false;
     }
-    setPending(true);
-    setError(null);
-    setLostFrozen(null);
-    setSessionGone(false);
     try {
       const response = await client.sendCreatorMessage(id, frozen);
       if (response.outcome === "proposal_saved" && response.proposalId) {
@@ -149,6 +195,7 @@ export function AssistantPanel({
           text: `Outcome ${response.outcome} (run ${response.runRef.runId}, ${response.runStatus}).${response.diagnostic ? ` ${response.diagnostic}` : ""}`,
         });
       }
+      return true;
     } catch (err) {
       if (err instanceof TransportError) {
         // Response lost: the outcome is unknown. Keep the frozen
@@ -158,51 +205,78 @@ export function AssistantPanel({
         setError(
           "The creator response was lost. Retry with the same request to replay the retained outcome; no new Run will start.",
         );
-        return;
+        return false;
       }
       if (err instanceof ApiError) {
-        if (err.code === "session_not_found") {
-          // The process-local session is gone. A retry of the same
-          // frozen request lets the server look up the durable
-          // proposal first; only if that also reports not-found is
-          // the outcome truly lost.
-          setSessionGone(true);
-          setLostFrozen(frozen);
-          setError(
-            "The creator session is gone. Retry the same message to replay a durable proposal, or start a new conversation explicitly.",
-          );
-          return;
+        switch (err.code) {
+          case "session_not_found":
+            // The process-local session is gone. A retry of the same
+            // frozen request lets the server look up the durable
+            // proposal first; only if that also reports not-found is
+            // the outcome truly lost.
+            setSessionGone(true);
+            setLostFrozen(frozen);
+            setError(
+              "The creator session is gone. Retry the same message to replay a durable proposal, or start a new conversation explicitly.",
+            );
+            return false;
+          case "outcome_unavailable":
+            setLostFrozen(frozen);
+            setError(
+              `${describeApiError(err)} The outcome is unavailable for now; retry the same message to replay it when the session reconciles.`,
+            );
+            return false;
+          case "busy":
+            setLostFrozen(frozen);
+            setError(
+              `${describeApiError(err)} The session is busy with another attempt; retry the same message with the same request ID.`,
+            );
+            return false;
+          case "capacity_exceeded": {
+            // A completed Run (runRef/runStatus present) is a
+            // confirmed admitted result: replayable, never a new
+            // Run. Without it the request was rejected before
+            // admission and no Run started.
+            const admitted = err.context.runRef !== undefined;
+            setLostFrozen(frozen);
+            setError(
+              admitted
+                ? `${describeApiError(err)} The admitted Run completed; retrying replays its outcome, it does not start a new Run.`
+                : `${describeApiError(err)} No Run was started (rejected before admission); retry later or close the session.`,
+            );
+            return false;
+          }
+          case "no_valid_candidate":
+            append({
+              role: "system",
+              text: `No valid candidate: ${err.message}${err.context.runStatus ? ` (run status ${String(err.context.runStatus)})` : ""}`,
+            });
+            setError(describeApiError(err));
+            // Terminal: the exchange completed with a definitive
+            // answer, so the input is cleared.
+            return true;
+          default:
+            setError(describeApiError(err));
+            return false;
         }
-        if (err.code === "no_valid_candidate") {
-          append({
-            role: "system",
-            text: `No valid candidate: ${err.message}${err.context.runStatus ? ` (run status ${String(err.context.runStatus)})` : ""}`,
-          });
-          setError(describeError(err));
-          return;
-        }
-        if (err.code === "capacity_exceeded") {
-          setError(
-            `${describeError(err)} A capacity error with a completed Run does not start a new Run; wait or close the session.`,
-          );
-          return;
-        }
-        setError(describeError(err));
-        return;
       }
       setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setPending(false);
+      return false;
     }
   };
 
-  const submit = (retryFrozen?: FrozenRequest) => {
+  const submit = (retryFrozen?: FrozenRequest, isRetry = false) => {
+    // A new submission is blocked while an earlier request is
+    // unresolved; only an explicit replay or a deliberate
+    // abandonment (Discard lost request) resolves it.
+    if ((lostFrozen || creationLost) && !isRetry) return;
     const text = input;
-    if (!retryFrozen && !text.trim()) return;
-    const proceed = async () => {
-      if (!retryFrozen) {
+    if (!retryFrozen && !creationLost && !text.trim()) return;
+    const proceed = async (baseRevisionId: string) => {
+      setPending(true);
+      setError(null);
+      if (!retryFrozen && !creationLost) {
         append({ role: "user", text });
-        setInput("");
       }
       try {
         await ensureSession();
@@ -210,30 +284,94 @@ export function AssistantPanel({
           retryFrozen ??
           freezeCreatorMessage(
             sessionRef.current ?? "",
-            headRevisionId,
+            baseRevisionId,
             text,
             selectionForMessage(selection),
           );
-        await send(frozen);
+        const ok = await send(frozen);
+        if (ok) {
+          setInput("");
+          setLostFrozen(null);
+          setCreationLost(false);
+        }
       } catch (err) {
-        setError(describeError(err));
+        if (err instanceof TransportError) {
+          // The creation response was lost: the session may or may
+          // not exist. Keep the creation identity for the retry
+          // and the input for the message.
+          setCreationLost(true);
+          setError(
+            "The creator session creation response was lost. Retry the same message to replay the creation with the same request ID; no second session will be created.",
+          );
+        } else {
+          setError(describeApiError(err));
+        }
+      } finally {
+        setPending(false);
       }
     };
     if (dirty && !retryFrozen) {
       // D5 section 2: save or discard before AI editing against the
       // current head. The guard runs proceed after the author saves
       // or discards; the input stays in the composer meanwhile.
-      onDirtyGuard(() => void proceed());
+      // A frozen replay skips the guard: its base is already baked
+      // into the frozen request.
+      onDirtyGuard((base) => void proceed(base));
       return;
     }
-    void proceed();
+    void proceed(headRevisionId);
   };
 
-  const startNewConversation = () => {
+  const discardLost = () => {
+    setLostFrozen(null);
+    setCreationLost(false);
+    setError(null);
+    append({
+      role: "system",
+      text: "Lost request discarded. The outcome stays unknown; send again to start a fresh attempt.",
+    });
+  };
+
+  const closeSession = async () => {
+    const id = sessionRef.current;
+    if (!id) return;
+    setPending(true);
+    setError(null);
+    try {
+      await client.closeCreatorSession(id);
+      sessionRef.current = null;
+      setSessionId(null);
+      setSessionGone(false);
+      setLostFrozen(null);
+      setCreationLost(false);
+      append({ role: "system", text: "Creator session closed." });
+    } catch (err) {
+      // The session is kept on a cleanup failure so the author can
+      // retry the close instead of silently losing the session.
+      setError(describeApiError(err));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const startNewConversation = async () => {
+    if (sessionRef.current && !sessionGone) {
+      // Close the live session first; a failure aborts the switch
+      // instead of silently dropping the old session.
+      try {
+        await client.closeCreatorSession(sessionRef.current);
+      } catch (err) {
+        setError(
+          `Could not close the previous session: ${describeApiError(err)} Close it again or keep using it.`,
+        );
+        return;
+      }
+    }
     sessionRef.current = null;
     setSessionId(null);
     setSessionGone(false);
     setLostFrozen(null);
+    setCreationLost(false);
     setError(null);
     append({
       role: "system",
@@ -279,7 +417,7 @@ export function AssistantPanel({
           <textarea
             rows={3}
             value={input}
-            disabled={pending}
+            disabled={pending || lostFrozen !== null || creationLost}
             onChange={(event) => setInput(event.target.value)}
           />
         </label>
@@ -293,27 +431,57 @@ export function AssistantPanel({
         <button
           type="button"
           className="ed-button ed-button-primary"
-          disabled={pending || !input.trim()}
+          disabled={pending || lostFrozen !== null || creationLost || !input.trim()}
           onClick={() => submit()}
         >
           {pending ? "Waiting for the creator…" : "Send"}
         </button>
-        {lostFrozen ? (
-          <button
-            type="button"
-            className="ed-button"
-            disabled={pending}
-            onClick={() => submit(lostFrozen)}
-          >
-            Retry the same request
-          </button>
+        {lostFrozen || creationLost ? (
+          <>
+            <button
+              type="button"
+              className="ed-button"
+              disabled={pending}
+              onClick={() => submit(lostFrozen ?? undefined, true)}
+            >
+              Retry the same message
+            </button>
+            <button
+              type="button"
+              className="ed-button"
+              disabled={pending}
+              onClick={discardLost}
+            >
+              Discard lost request
+            </button>
+          </>
+        ) : null}
+        {sessionId && !sessionGone ? (
+          <>
+            <button
+              type="button"
+              className="ed-button"
+              disabled={pending}
+              onClick={() => void closeSession()}
+            >
+              Close session
+            </button>
+            <button
+              type="button"
+              className="ed-button"
+              disabled={pending}
+              onClick={() => void startNewConversation()}
+            >
+              New conversation
+            </button>
+          </>
         ) : null}
         {sessionGone ? (
           <button
             type="button"
             className="ed-button"
             disabled={pending}
-            onClick={startNewConversation}
+            onClick={() => void startNewConversation()}
           >
             Start a new conversation
           </button>

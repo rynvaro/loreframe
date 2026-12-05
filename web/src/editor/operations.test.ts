@@ -8,6 +8,9 @@ import { describe, expect, it } from "vitest";
 import {
   applyOperations,
   buildManualSaveBody,
+  isRawNumber,
+  literalText,
+  parseLiteral,
   rawNumber,
   serializeOperations,
   setTitleOp,
@@ -120,6 +123,42 @@ describe("raw numeric literals", () => {
   });
 });
 
+describe("parseLiteral (typed scalar domain)", () => {
+  it("keeps a numeric literal as a RawNumber", () => {
+    const parsed = parseLiteral("1e-2", "number");
+    expect(parsed.error).toBeNull();
+    expect(isRawNumber(parsed.value)).toBe(true);
+    expect((parsed.value as { raw: string }).raw).toBe("1e-2");
+  });
+
+  it("rejects arrays, objects and null for every scalar type", () => {
+    for (const type of ["boolean", "integer", "number", "string"] as const) {
+      expect(parseLiteral("[1, 2]", type).error).not.toBeNull();
+      expect(parseLiteral('{"a": 1}', type).error).not.toBeNull();
+      expect(parseLiteral("null", type).error).not.toBeNull();
+    }
+  });
+
+  it("validates against the declared type", () => {
+    expect(parseLiteral("1.5", "integer").error).not.toBeNull();
+    expect(parseLiteral("1e3", "integer").error).toBeNull();
+    expect(parseLiteral("9007199254740993", "integer").error).not.toBeNull();
+    expect(parseLiteral("true", "boolean").error).toBeNull();
+    expect(parseLiteral("yes", "boolean").error).not.toBeNull();
+    expect(parseLiteral('"hello"', "string").error).toBeNull();
+    expect(parseLiteral("42", "string").error).not.toBeNull();
+    expect(parseLiteral("true", "number").error).not.toBeNull();
+    expect(parseLiteral("not json", "number").error).not.toBeNull();
+  });
+
+  it("renders a RawNumber as its literal text for display", () => {
+    expect(literalText(rawNumber("1e-2"))).toBe("1e-2");
+    expect(literalText("hello")).toBe('"hello"');
+    expect(literalText(42)).toBe("42");
+    expect(literalText(true)).toBe("true");
+  });
+});
+
 describe("applyOperations (display only)", () => {
   it("applies every operation kind and preserves element position", () => {
     const next = applyOperations(baseDefinition(), [
@@ -211,5 +250,30 @@ describe("applyOperations (display only)", () => {
         }),
       ]),
     ).toThrow("missing page");
+  });
+
+  it("keeps typed numeric literals in the working definition", () => {
+    // The buffer's literal spelling must survive a local apply:
+    // editing another field of the same resource reads the working
+    // definition, so materializing here would lose 1e-2 to 0.01
+    // before the save is even built.
+    const next = applyOperations(baseDefinition(), [
+      upsertVariableOp("score", {
+        type: "number",
+        default: rawNumber("1e-2"),
+      }),
+    ]);
+    expect(isRawNumber(next.variables.score.default)).toBe(true);
+    expect(
+      (next.variables.score.default as { raw: string }).raw,
+    ).toBe("1e-2");
+    // The frozen save still serializes the literal verbatim.
+    const text = serializeOperations([
+      upsertVariableOp("score", {
+        type: "number",
+        default: rawNumber("1e-2"),
+      }),
+    ]);
+    expect(text).toContain('"default":1e-2');
   });
 });

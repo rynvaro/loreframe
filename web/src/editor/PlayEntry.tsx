@@ -6,10 +6,22 @@
 // reuses the same session DTOs and this entry. Closing the session
 // fences it; a lost creation response is retried with the same
 // frozen request, never recreated silently.
+//
+// One stable creation request per explicit entry (review fix):
+// StrictMode replays the mount effect in development, and the
+// in-flight creation promise is reused across the replay, so
+// exactly one session is created. Unmounting closes the known
+// session, or chains a close after an in-flight creation; a close
+// chained by a StrictMode cleanup is cancelled when the effect
+// runs again (a remount, not a real unmount). Closing during
+// creation waits for the creation first. A close failure is
+// surfaced with a retry instead of swallowing the error and
+// dropping the session.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
+  describeApiError,
   freezeCreatePlaySession,
   LoreFrameClient,
   TransportError,
@@ -30,14 +42,36 @@ export function PlayEntry({ client, workId, revisionId, onClose }: PlayEntryProp
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [lostFrozen, setLostFrozen] = useState<FrozenRequest | null>(null);
+  // One stable creation request per explicit entry, and the
+  // in-flight creation promise: a StrictMode replay of the mount
+  // effect reuses the same attempt instead of creating a second
+  // session.
+  const startedRef = useRef<FrozenRequest | null>(null);
+  const startPromiseRef = useRef<Promise<PlayStartResult> | null>(null);
+  const sessionIdRef = useRef<string | null>(null);
+  const closingRef = useRef(false);
+  // A close chained by a cleanup; cancelled when the effect runs
+  // again (a StrictMode remount, not a real unmount).
+  const closeChainRef = useRef<{ cancelled: boolean } | null>(null);
 
   const start = async (frozen?: FrozenRequest) => {
     setPending(true);
     setError(null);
-    setLostFrozen(null);
-    const request = frozen ?? freezeCreatePlaySession(workId, revisionId);
+    const request =
+      frozen ?? startedRef.current ?? freezeCreatePlaySession(workId, revisionId);
+    if (!frozen) startedRef.current = request;
+    let attempt = startPromiseRef.current;
+    if (!attempt || frozen) {
+      attempt = (async () => {
+        const created = await client.createPlaySession(request);
+        sessionIdRef.current = created.sessionId;
+        return created;
+      })();
+      startPromiseRef.current = attempt;
+    }
     try {
-      setResult(await client.createPlaySession(request));
+      setResult(await attempt);
+      setLostFrozen(null);
     } catch (err) {
       if (err instanceof TransportError) {
         setLostFrozen(request);
@@ -45,7 +79,7 @@ export function PlayEntry({ client, workId, revisionId, onClose }: PlayEntryProp
           "The play-session response was lost. Retry with the same request to replay the created session.",
         );
       } else if (err instanceof ApiError) {
-        setError(`${err.code}: ${err.message}`);
+        setError(describeApiError(err));
       } else {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -55,21 +89,66 @@ export function PlayEntry({ client, workId, revisionId, onClose }: PlayEntryProp
   };
 
   useEffect(() => {
+    // A remount (StrictMode) cancels any close chained by the
+    // previous cleanup: the session is live again, not abandoned.
+    if (closeChainRef.current) closeChainRef.current.cancelled = true;
+    closeChainRef.current = null;
     void start();
+    return () => {
+      const chain = { cancelled: false };
+      closeChainRef.current = chain;
+      const known = sessionIdRef.current;
+      const pendingCreation = startPromiseRef.current;
+      const doClose = async () => {
+        let id = known;
+        if (!id && pendingCreation) {
+          try {
+            id = (await pendingCreation).sessionId;
+          } catch {
+            // The creation failed; there is no known session.
+            id = null;
+          }
+        }
+        if (id && !chain.cancelled) {
+          await client.closePlaySession(id).catch(() => undefined);
+        }
+      };
+      void doClose();
+    };
     // Start once per mounted entry; revision changes remount via key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const close = async () => {
-    if (result) {
-      try {
-        await client.closePlaySession(result.sessionId);
-      } catch {
-        // Closing is best-effort here; the server fences the
-        // session on idle expiry regardless.
+    if (closingRef.current) return;
+    closingRef.current = true;
+    setError(null);
+    try {
+      // A close during creation waits for the creation first, so
+      // the session is always fenced instead of leaked. When the
+      // creation outcome is unknown (lost response), there is no
+      // known session to close; the entry closes and a created
+      // session fences on idle expiry.
+      let id = sessionIdRef.current;
+      if (!id && startPromiseRef.current) {
+        try {
+          id = (await startPromiseRef.current).sessionId;
+        } catch {
+          id = null;
+        }
       }
+      if (id) {
+        await client.closePlaySession(id);
+      }
+      onClose();
+    } catch (err) {
+      // A cleanup failure is surfaced with a retry instead of
+      // silently dropping the session.
+      closingRef.current = false;
+      setError(
+        `Could not close the play session: ${describeApiError(err)} Try closing again.`,
+      );
     }
-    onClose();
   };
 
   const view = result?.view as PageView | undefined;

@@ -292,4 +292,82 @@ describe("frozen requests and uncertain retries", () => {
       status: 502,
     });
   });
+
+  it("treats a truncated 2xx mutation response as uncertain, keeping the frozen request", async () => {
+    // A 200 whose body cannot be parsed is not a success: the outcome
+    // is unknown, so the caller must get a TransportError carrying
+    // the frozen request instead of a raw JSON parse error.
+    const frozen = freezeCreatorMessage("sess_1", "rev_1", "add a room");
+    const brokenBody = "{not json";
+    const { fetchFn } = recordingFetch(() => {
+      return new Response(brokenBody, {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    const client = new LoreFrameClient(fetchFn as typeof fetch);
+    let caught: unknown;
+    try {
+      await client.sendCreatorMessage("sess_1", frozen);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(TransportError);
+    expect((caught as TransportError).frozen).toBe(frozen);
+  });
+
+  it("replays through the frozen URL, not a rebuilt scope", async () => {
+    // The frozen request is the exact scope: a retry must go to
+    // frozen.url even if the caller now passes different arguments.
+    const frozen: FrozenRequest = freezeRaw(
+      "POST",
+      "/api/works/work_A/revisions",
+      "req_scope",
+      `{"requestId":"req_scope","baseRevisionId":"rev_1","operations":[]}`,
+    );
+    const { fetchFn, calls } = recordingFetch(() =>
+      jsonResponse(201, {
+        workId: "work_A",
+        revisionId: "rev_2",
+        parentRevisionId: "rev_1",
+      }),
+    );
+    const client = new LoreFrameClient(fetchFn as typeof fetch);
+    await client.saveRevision("work_B", frozen);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("/api/works/work_A/revisions");
+    expect(calls[0].body).toBe(frozen.body);
+  });
+
+  it("describes a structured error with code, details path and message", async () => {
+    const { fetchFn } = recordingFetch(() =>
+      jsonResponse(422, {
+        error: {
+          code: "invalid_reference",
+          message: "dangling asset reference",
+          details: [
+            {
+              path: "pages.shop.elements[1].assetId",
+              code: "invalid_reference",
+              message: "asset does not exist",
+            },
+          ],
+        },
+      }),
+    );
+    const client = new LoreFrameClient(fetchFn as typeof fetch);
+    let caught: unknown;
+    try {
+      await client.getWork("work_1");
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ApiError);
+    const { describeApiError } = await import("./api");
+    const text = describeApiError(caught);
+    expect(text).toContain("invalid_reference");
+    expect(text).toContain("pages.shop.elements[1].assetId");
+    expect(text).toContain("asset does not exist");
+    expect(text).toContain("dangling asset reference");
+  });
 });

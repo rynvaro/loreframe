@@ -5,17 +5,35 @@
 // a stale head commits pending -> conflicted with no new revision
 // (409 stale_revision); the panel refetches the authoritative
 // proposal status instead of trusting a cached pending status.
+// Apply is gated on a clean buffer (the dirty guard runs first),
+// so the buffer is never cleared by an apply. A lost apply/reject
+// response refetches the proposal authoritatively: a terminal
+// status is handled as terminal, a still-pending status keeps the
+// action frozen for an explicit retry against the same proposal ID.
 
 import { useState } from "react";
 import {
   ApiError,
+  describeApiError,
   LoreFrameClient,
+  TransportError,
   type ProposalDetail,
 } from "./api";
 
 export interface ProposalReviewProps {
   client: LoreFrameClient;
   proposal: ProposalDetail;
+  dirty: boolean;
+  /** Require save/discard before rejecting (reject is head-independent). */
+  onDirtyGuard: (proceed: (baseRevisionId: string) => void) => void;
+  /**
+   * Require a clean buffer before applying. Unlike reject, applying
+   * pins the proposal's base revision, so this guard must not offer
+   * "Save and continue": saving first advances the head past that
+   * base and the server rejects the apply as stale (marking the
+   * proposal conflicted). Only discard-and-apply or cancel.
+   */
+  onDirtyGuardApply: (proceed: (baseRevisionId: string) => void) => void;
   onApplied: (appliedRevisionId: string) => void;
   onRejected: () => void;
   onRefreshed: (proposal: ProposalDetail) => void;
@@ -30,6 +48,9 @@ function prettyJson(value: unknown): string {
 export function ProposalReview({
   client,
   proposal,
+  dirty,
+  onDirtyGuard,
+  onDirtyGuardApply,
   onApplied,
   onRejected,
   onRefreshed,
@@ -37,18 +58,53 @@ export function ProposalReview({
 }: ProposalReviewProps) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [lostAction, setLostAction] = useState<"apply" | "reject" | null>(null);
 
   const refresh = async () => {
     try {
       onRefreshed(await client.getProposal(proposal.proposalId));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(describeApiError(err));
     }
   };
 
-  const apply = async () => {
+  // A lost apply/reject response is reconciled against the
+  // authoritative proposal, never assumed: terminal means the
+  // action landed (handled as terminal); still pending means the
+  // action is frozen for an explicit retry of the same proposal ID.
+  const reconcileLost = async (action: "apply" | "reject") => {
+    try {
+      const detail = await client.getProposal(proposal.proposalId);
+      onRefreshed(detail);
+      if (detail.status === "pending") {
+        setLostAction(action);
+        setError(
+          `The ${action} response was lost; the proposal is still pending. Retry the same ${action} to replay it against the exact proposal ID.`,
+        );
+      } else if (detail.status === "applied" && detail.appliedRevisionId) {
+        setLostAction(null);
+        onApplied(detail.appliedRevisionId);
+      } else if (detail.status === "rejected") {
+        setLostAction(null);
+        onRejected();
+      } else {
+        setLostAction(null);
+        setError(
+          `The ${action} response was lost; the proposal is now ${detail.status}. No revision was created by this ${action}.`,
+        );
+      }
+    } catch (err) {
+      setLostAction(action);
+      setError(
+        `The ${action} response was lost and the proposal could not be refetched: ${describeApiError(err)} Retry the same ${action}.`,
+      );
+    }
+  };
+
+  const doApply = async () => {
     setPending(true);
     setError(null);
+    setLostAction(null);
     try {
       const outcome = await client.applyProposal(proposal.proposalId);
       if (outcome.appliedRevisionId) {
@@ -57,41 +113,65 @@ export function ProposalReview({
         await refresh();
       }
     } catch (err) {
-      if (err instanceof ApiError && err.code === "stale_revision") {
+      if (err instanceof TransportError) {
+        await reconcileLost("apply");
+      } else if (err instanceof ApiError && err.code === "stale_revision") {
         // The head moved: the server committed pending ->
         // conflicted with no new revision. Refetch the
         // authoritative status; the dirty buffer is untouched.
         setError(
-          `Stale base: ${err.message} The proposal is now conflicted; no revision was created.`,
+          `Stale base: ${describeApiError(err)} The proposal is now conflicted; no revision was created.`,
         );
         await refresh();
       } else if (err instanceof ApiError && err.code === "proposal_terminal") {
-        setError(`Already terminal: ${err.message}`);
+        setError(`Already terminal: ${describeApiError(err)}`);
         await refresh();
       } else {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(describeApiError(err));
       }
     } finally {
       setPending(false);
     }
   };
 
-  const reject = async () => {
+  const apply = () => {
+    if (dirty) {
+      // The apply pins the proposal's base revision: the guard
+      // offers discard-and-apply or cancel, never save-and-apply
+      // (saving first would make the proposal stale).
+      onDirtyGuardApply(() => void doApply());
+      return;
+    }
+    void doApply();
+  };
+
+  const doReject = async () => {
     setPending(true);
     setError(null);
+    setLostAction(null);
     try {
       await client.rejectProposal(proposal.proposalId);
       onRejected();
     } catch (err) {
-      if (err instanceof ApiError && err.code === "proposal_terminal") {
-        setError(`Already terminal: ${err.message}`);
+      if (err instanceof TransportError) {
+        await reconcileLost("reject");
+      } else if (err instanceof ApiError && err.code === "proposal_terminal") {
+        setError(`Already terminal: ${describeApiError(err)}`);
         await refresh();
       } else {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(describeApiError(err));
       }
     } finally {
       setPending(false);
     }
+  };
+
+  const reject = () => {
+    if (dirty) {
+      onDirtyGuard(() => void doReject());
+      return;
+    }
+    void doReject();
   };
 
   const isPending = proposal.status === "pending";
@@ -166,7 +246,7 @@ export function ProposalReview({
           type="button"
           className="ed-button ed-button-primary"
           disabled={pending || !isPending}
-          onClick={() => void apply()}
+          onClick={apply}
         >
           {pending ? "Applying…" : "Apply proposal"}
         </button>
@@ -174,10 +254,22 @@ export function ProposalReview({
           type="button"
           className="ed-button ed-button-danger"
           disabled={pending || !isPending}
-          onClick={() => void reject()}
+          onClick={reject}
         >
           {pending ? "Rejecting…" : "Reject proposal"}
         </button>
+        {lostAction ? (
+          <button
+            type="button"
+            className="ed-button"
+            disabled={pending}
+            onClick={() =>
+              lostAction === "apply" ? void doApply() : void doReject()
+            }
+          >
+            Retry the same {lostAction}
+          </button>
+        ) : null}
       </div>
       {!isPending ? (
         <p className="ed-status">
