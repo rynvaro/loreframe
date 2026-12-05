@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/base64"
@@ -139,18 +140,14 @@ func scanProposal(row *sql.Row) (*work.Proposal, error) {
 	if err != nil {
 		return nil, work.NewRepositoryError(work.CodeStorageFailed, "stored proposal operations cannot be decoded")
 	}
-	var diff work.Diff
-	if err := json.Unmarshal(diffJSON, &diff); err != nil {
-		return nil, work.NewRepositoryError(work.CodeStorageFailed, "stored proposal diff cannot be decoded")
-	}
-	var validation work.ValidationReport
-	if err := json.Unmarshal(valJSON, &validation); err != nil {
-		return nil, work.NewRepositoryError(work.CodeStorageFailed, "stored proposal validation cannot be decoded")
+	diff, validation, err := decodeProposalEvidence(diffJSON, valJSON)
+	if err != nil {
+		return nil, err
 	}
 	p.Candidate = cand
 	p.Operations = ops
-	p.Diff = &diff
-	p.Validation = &validation
+	p.Diff = diff
+	p.Validation = validation
 	p.Status = work.ProposalStatus(status)
 	p.AppliedRevisionID = applied.String
 	p.CreatedAt = millisToTime(created)
@@ -158,6 +155,42 @@ func scanProposal(row *sql.Row) (*work.Proposal, error) {
 		p.ResolvedAt = millisToTime(resolvedMs.Int64)
 	}
 	return &p, nil
+}
+
+// decodeProposalEvidence decodes and bounds-checks the stored diff
+// and validation evidence of one proposal row. Both fields are
+// checked against the write-time limits (MaxDiffBytes,
+// MaxValidationBytes): a row that violates them is corrupt, because
+// the write path rejects such evidence. A missing or JSON null diff
+// is corrupt — plain Unmarshal accepts 'null' with a zero value —
+// and a validation report that does not say valid is corrupt
+// evidence, never review material. Corrupt evidence is a storage
+// failure.
+func decodeProposalEvidence(diffJSON, valJSON []byte) (*work.Diff, *work.ValidationReport, error) {
+	if len(diffJSON) > work.MaxDiffBytes {
+		return nil, nil, work.NewRepositoryError(work.CodeStorageFailed, "stored proposal diff is over the byte limit")
+	}
+	if len(valJSON) > work.MaxValidationBytes {
+		return nil, nil, work.NewRepositoryError(work.CodeStorageFailed, "stored proposal validation is over the byte limit")
+	}
+	if trimmed := bytes.TrimSpace(diffJSON); len(trimmed) == 0 || string(trimmed) == "null" {
+		return nil, nil, work.NewRepositoryError(work.CodeStorageFailed, "stored proposal diff is missing")
+	}
+	var diff work.Diff
+	if err := json.Unmarshal(diffJSON, &diff); err != nil {
+		return nil, nil, work.NewRepositoryError(work.CodeStorageFailed, "stored proposal diff cannot be decoded")
+	}
+	if trimmed := bytes.TrimSpace(valJSON); len(trimmed) == 0 || string(trimmed) == "null" {
+		return nil, nil, work.NewRepositoryError(work.CodeStorageFailed, "stored proposal validation is missing")
+	}
+	var validation work.ValidationReport
+	if err := json.Unmarshal(valJSON, &validation); err != nil {
+		return nil, nil, work.NewRepositoryError(work.CodeStorageFailed, "stored proposal validation cannot be decoded")
+	}
+	if !validation.Valid {
+		return nil, nil, work.NewRepositoryError(work.CodeStorageFailed, "stored proposal validation is not valid")
+	}
+	return &diff, &validation, nil
 }
 
 // requireWork fails with work_not_found when id does not exist.
@@ -642,17 +675,25 @@ func (s *Store) FindCommitReplay(ctx context.Context, workID, requestID, request
 }
 
 // SaveProposal persists a validated proposal as pending. A repeated
-// save in the same (source_session_id, request_id) or
-// (source_session_id, source_run_id) scope returns the original
-// proposal when the fingerprint matches, and idempotency_conflict
-// when it differs. The base revision must exist but need not be the
-// current head; a stale base may stay pending for review.
+// save with the exact origin (source_session_id, request_id,
+// source_run_id) returns the original proposal when the fingerprint
+// matches, and idempotency_conflict when it differs or when only
+// part of the origin matches: the same request under a new run, or a
+// new request under an already used run, is never a replay. The base
+// revision must exist but need not be the current head; a stale base
+// may stay pending for review.
 //
-// Trusted boundary: the service recomputes candidate/operations/diff
-// consistency before calling here; the store enforces byte, count and
-// strictness bounds on exactly what is persisted and never accepts
-// independently supplied unchecked evidence. Oversized or malformed
-// evidence is rejected with a typed limit error, never truncated.
+// Trusted boundary (validated evidence only): the service derives
+// Candidate, Operations, Diff and Validation together — the candidate
+// equals ApplyBatch(base, operations) and the diff equals
+// ComputeDiff(base, candidate) — and the store trusts that mutual
+// consistency. The store enforces byte, count and strictness bounds
+// on exactly what is persisted, validates the candidate and rejects
+// oversized or malformed evidence with a typed limit error, never
+// truncated, but it does not recompute the diff or verify the
+// candidate against the operations: direct repository callers must
+// supply mutually consistent evidence, and inconsistent evidence
+// from a direct caller is a caller bug the store does not detect.
 func (s *Store) SaveProposal(ctx context.Context, in work.SaveProposalRequest) (*work.Proposal, error) {
 	if in.WorkID == "" || in.BaseRevisionID == "" {
 		return nil, work.NewRepositoryError(work.CodeInvalidInput, "work ID and base revision ID are required")
@@ -730,20 +771,22 @@ func (s *Store) SaveProposal(ctx context.Context, in work.SaveProposalRequest) (
 			return storageFailed("replay proposal")
 		}
 		runFound = qerr == nil
-		if reqFound && runFound && reqID != runID {
-			return work.NewRepositoryError(work.CodeIdempotencyConflict,
-				"proposal request and run scopes point to different proposals")
-		}
-		if reqFound || runFound {
-			foundID, foundHash := reqID, reqHash
-			if runFound {
-				foundID, foundHash = runID, runHash
+		// A replay requires the exact origin: both scopes must
+		// agree on one proposal with a matching fingerprint. A
+		// partial match conflicts instead of returning the old
+		// proposal under a new request ID. This is the same
+		// decision as ProposalByOrigin, repeated here inside the
+		// transaction so a concurrent save cannot slip through
+		// the service pre-check.
+		propID, rerr := resolveProposalOrigin(reqID, reqHash, reqFound, runID, runHash, runFound, in.RequestHash)
+		if rerr != nil {
+			if isProposalNotFound(rerr) {
+				// Neither scope matched: fall through to insert.
+			} else {
+				return rerr
 			}
-			if foundHash != in.RequestHash {
-				return work.NewRepositoryError(work.CodeIdempotencyConflict,
-					"proposal scope was already used with different content")
-			}
-			prop, perr := loadProposalTx(ctx, tx, foundID)
+		} else {
+			prop, perr := loadProposalTx(ctx, tx, propID)
 			if perr != nil {
 				return perr
 			}
@@ -824,6 +867,76 @@ func (s *Store) ProposalByRequest(ctx context.Context, sourceSessionID, requestI
 	return s.loadProposalDB(ctx, propID)
 }
 
+// isProposalNotFound reports whether err is a proposal_not_found
+// RepositoryError.
+func isProposalNotFound(err error) bool {
+	var re *work.RepositoryError
+	return errors.As(err, &re) && re.Code == work.CodeProposalNotFound
+}
+
+// resolveProposalOrigin decides a replay lookup from the
+// request-scope and run-scope matches. Both scopes must agree on one
+// proposal with a matching fingerprint; anything else is
+// proposal_not_found (neither scope matched) or idempotency_conflict
+// (a partial or crossed match). One decision serves both the service
+// pre-check (ProposalByOrigin) and the in-transaction race guard in
+// SaveProposal, so a race cannot admit what the pre-check rejects.
+func resolveProposalOrigin(reqID, reqHash string, reqFound bool, runID, runHash string, runFound bool, requestHash string) (string, error) {
+	if !reqFound && !runFound {
+		return "", work.NewRepositoryError(work.CodeProposalNotFound, "proposal not found")
+	}
+	if reqFound != runFound {
+		return "", work.NewRepositoryError(work.CodeIdempotencyConflict,
+			"proposal origin was already used with a different request or run")
+	}
+	if reqID != runID {
+		return "", work.NewRepositoryError(work.CodeIdempotencyConflict,
+			"proposal request and run scopes point to different proposals")
+	}
+	if reqHash != requestHash {
+		return "", work.NewRepositoryError(work.CodeIdempotencyConflict,
+			"proposal scope was already used with different content")
+	}
+	return reqID, nil
+}
+
+// ProposalByOrigin is the authoritative replay lookup for a proposal
+// save: it resolves both the request scope and the run scope in the
+// creator session and returns the stored proposal only when both keys
+// agree on the same proposal with a matching fingerprint. Absent
+// returns proposal_not_found; any partial match returns
+// idempotency_conflict.
+func (s *Store) ProposalByOrigin(ctx context.Context, sourceSessionID, requestID, sourceRunID, requestHash string) (*work.Proposal, error) {
+	if sourceSessionID == "" || requestID == "" || sourceRunID == "" {
+		return nil, work.NewRepositoryError(work.CodeInvalidInput, "source session, request and run IDs are required")
+	}
+	if err := checkRequestID(requestID, requestHash); err != nil {
+		return nil, err
+	}
+	var reqID, runID string
+	var reqHash, runHash string
+	var reqFound, runFound bool
+	qerr := s.db.QueryRowContext(ctx,
+		"SELECT id, request_hash FROM change_proposals WHERE source_session_id = ? AND request_id = ?",
+		sourceSessionID, requestID).Scan(&reqID, &reqHash)
+	if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+		return nil, storageFailed("lookup proposal by origin")
+	}
+	reqFound = qerr == nil
+	qerr = s.db.QueryRowContext(ctx,
+		"SELECT id, request_hash FROM change_proposals WHERE source_session_id = ? AND source_run_id = ?",
+		sourceSessionID, sourceRunID).Scan(&runID, &runHash)
+	if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+		return nil, storageFailed("lookup proposal by origin")
+	}
+	runFound = qerr == nil
+	propID, err := resolveProposalOrigin(reqID, reqHash, reqFound, runID, runHash, runFound, requestHash)
+	if err != nil {
+		return nil, err
+	}
+	return s.loadProposalDB(ctx, propID)
+}
+
 // ListProposals lists a work's proposals in creation order with
 // bounded pagination, optionally filtered by lifecycle status.
 func (s *Store) ListProposals(ctx context.Context, workID string, status work.ProposalStatus, limit int, cursor string) ([]work.Proposal, string, error) {
@@ -888,18 +1001,14 @@ func (s *Store) ListProposals(ctx context.Context, workID string, status work.Pr
 		if oerr != nil {
 			return nil, "", work.NewRepositoryError(work.CodeStorageFailed, "stored proposal operations cannot be decoded")
 		}
-		var diff work.Diff
-		if err := json.Unmarshal(diffJSON, &diff); err != nil {
-			return nil, "", work.NewRepositoryError(work.CodeStorageFailed, "stored proposal diff cannot be decoded")
-		}
-		var validation work.ValidationReport
-		if err := json.Unmarshal(valJSON, &validation); err != nil {
-			return nil, "", work.NewRepositoryError(work.CodeStorageFailed, "stored proposal validation cannot be decoded")
+		diff, validation, derr := decodeProposalEvidence(diffJSON, valJSON)
+		if derr != nil {
+			return nil, "", derr
 		}
 		p.Candidate = cand
 		p.Operations = ops
-		p.Diff = &diff
-		p.Validation = &validation
+		p.Diff = diff
+		p.Validation = validation
 		p.Status = work.ProposalStatus(st)
 		p.AppliedRevisionID = applied.String
 		p.CreatedAt = millisToTime(created)

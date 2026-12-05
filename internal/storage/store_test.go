@@ -122,21 +122,10 @@ func fingerprintSave(baseID string, ops []work.Operation) (string, error) {
 	return work.Fingerprint(data)
 }
 
-// fingerprintProposal mirrors the service fingerprint for a creator
-// proposal request: kind, work, base revision, normalized creator
-// input and selection. It must stay in sync with WorkService.
+// fingerprintProposal computes the service fingerprint for a creator
+// proposal request through the shared typed function.
 func fingerprintProposal(workID, baseID, input string, sel *work.CreatorSelection) (string, error) {
-	data, err := json.Marshal(struct {
-		Kind           string                 `json:"kind"`
-		WorkID         string                 `json:"workId"`
-		BaseRevisionID string                 `json:"baseRevisionId"`
-		Input          string                 `json:"input"`
-		Selection      *work.CreatorSelection `json:"selection,omitempty"`
-	}{"proposal", workID, baseID, input, sel})
-	if err != nil {
-		return "", err
-	}
-	return work.Fingerprint(data)
+	return work.CreatorProposalFingerprint(workID, baseID, input, sel)
 }
 
 // mustProposal builds a validated proposal input from a base revision
@@ -627,11 +616,12 @@ func TestDuplicateReplay(t *testing.T) {
 	if _, err := s.SaveProposal(ctx, proposalInput(t, s, w.ID, restored.ID, "sess-9", "run-9", "req-prop-9", "Set the title to Other", titleOps("Other"))); repoCode(t, err) != work.CodeIdempotencyConflict {
 		t.Fatalf("mismatched proposal replay: got %v, want idempotency_conflict", err)
 	}
-	// Same (session, run), different request, same content -> the
-	// same durable result (one proposal per Run).
-	prop3 := mustProposal(t, s, w.ID, restored.ID, "sess-9", "run-9", "req-prop-9b", "Set the title to P", titleOps("P"))
-	if prop3.ID != prop.ID {
-		t.Fatalf("same-run same-content save returned %s, want %s", prop3.ID, prop.ID)
+	// Same (session, run), different request, same content -> a
+	// partial origin match conflicts: a replay requires the exact
+	// origin, and returning the old proposal under a new request ID
+	// would break a later lookup of that request after restart.
+	if _, err := s.SaveProposal(ctx, proposalInput(t, s, w.ID, restored.ID, "sess-9", "run-9", "req-prop-9b", "Set the title to P", titleOps("P"))); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("same-run new-request save: got %v, want idempotency_conflict", err)
 	}
 	// Same (session, run), different request, different content ->
 	// conflict.
@@ -639,10 +629,10 @@ func TestDuplicateReplay(t *testing.T) {
 		t.Fatalf("same-run different-content save: got %v, want idempotency_conflict", err)
 	}
 	// Same (session, request) under a new run with the same content
-	// replays: the request scope matched and the run scope is free.
-	prop4 := mustProposal(t, s, w.ID, restored.ID, "sess-9", "run-9x", "req-prop-9", "Set the title to P", titleOps("P"))
-	if prop4.ID != prop.ID {
-		t.Fatalf("same-request new-run save returned %s, want %s", prop4.ID, prop.ID)
+	// also conflicts: the request ID was already used with a
+	// different run.
+	if _, err := s.SaveProposal(ctx, proposalInput(t, s, w.ID, restored.ID, "sess-9", "run-9x", "req-prop-9", "Set the title to P", titleOps("P"))); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("same-request new-run save: got %v, want idempotency_conflict", err)
 	}
 	// Mismatched scopes: the request key points at one proposal and
 	// the run key at another. Both are looked up before deciding, so
@@ -653,6 +643,119 @@ func TestDuplicateReplay(t *testing.T) {
 	}
 	if _, err := s.SaveProposal(ctx, proposalInput(t, s, w.ID, restored.ID, "sess-9", "run-9y", "req-prop-9", "Set the title to P", titleOps("P"))); repoCode(t, err) != work.CodeIdempotencyConflict {
 		t.Fatalf("mismatched-scopes save: got %v, want idempotency_conflict", err)
+	}
+}
+
+// TestProposalByOrigin verifies the authoritative origin lookup:
+// only the exact (session, request, run) origin with a matching
+// fingerprint replays; any partial or crossed match conflicts.
+func TestProposalByOrigin(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	w, r1 := mustCreate(t, s, "req-origin-create")
+	prop := mustProposal(t, s, w.ID, r1.ID, "sess-o", "run-o", "req-o", "Rename the title", titleOps("B"))
+	hash, err := fingerprintProposal(w.ID, r1.ID, "Rename the title", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exact origin replays.
+	got, err := s.ProposalByOrigin(ctx, "sess-o", "req-o", "run-o", hash)
+	if err != nil || got.ID != prop.ID {
+		t.Fatalf("exact origin: %+v err %v, want %s", got, err, prop.ID)
+	}
+	// Same request, different run: conflict.
+	if _, err := s.ProposalByOrigin(ctx, "sess-o", "req-o", "run-other", hash); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("same-request new-run lookup: got %v, want idempotency_conflict", err)
+	}
+	// New request, same run: conflict.
+	if _, err := s.ProposalByOrigin(ctx, "sess-o", "req-other", "run-o", hash); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("new-request same-run lookup: got %v, want idempotency_conflict", err)
+	}
+	// Crossed scopes: request of one proposal, run of another.
+	other := mustProposal(t, s, w.ID, r1.ID, "sess-o", "run-o2", "req-o2", "Other title", titleOps("Other"))
+	if other.ID == prop.ID {
+		t.Fatal("second proposal unexpectedly reused the first ID")
+	}
+	if _, err := s.ProposalByOrigin(ctx, "sess-o", "req-o", "run-o2", hash); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("crossed scopes lookup: got %v, want idempotency_conflict", err)
+	}
+	// Different content under the exact origin: conflict.
+	otherHash, err := fingerprintProposal(w.ID, r1.ID, "Different input", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ProposalByOrigin(ctx, "sess-o", "req-o", "run-o", otherHash); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("mismatched content lookup: got %v, want idempotency_conflict", err)
+	}
+	// Unknown origin: not found.
+	if _, err := s.ProposalByOrigin(ctx, "sess-o", "req-missing", "run-missing", hash); repoCode(t, err) != work.CodeProposalNotFound {
+		t.Fatalf("unknown origin lookup: got %v, want proposal_not_found", err)
+	}
+}
+
+// TestProposalCorruptRead verifies stored proposal evidence is
+// integrity-checked on read: a corrupt diff or validation report in
+// an existing row fails with storage_failed instead of being served
+// as review evidence, both for single reads and lists, and after
+// reopen.
+func TestProposalCorruptRead(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "corrupt.db")
+	s, err := Open(ctx, path, WithCatalog(testCatalog(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	w, r1 := mustCreate(t, s, "req-corrupt-create")
+	prop := mustProposal(t, s, w.ID, r1.ID, "sess-c", "run-c", "req-c-ok", "Rename the title", titleOps("B"))
+	corrupt := func(diff, val string) {
+		t.Helper()
+		if _, err := s.DB().ExecContext(ctx,
+			"UPDATE change_proposals SET diff_json = ?, validation_json = ? WHERE id = ?", diff, val, prop.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readFails := func() {
+		t.Helper()
+		if _, err := s.Proposal(ctx, prop.ID); repoCode(t, err) != work.CodeStorageFailed {
+			t.Fatalf("corrupt proposal read: got %v, want storage_failed", err)
+		}
+		if _, _, err := s.ListProposals(ctx, w.ID, work.ProposalStatus(""), 10, ""); repoCode(t, err) != work.CodeStorageFailed {
+			t.Fatalf("corrupt proposal list: got %v, want storage_failed", err)
+		}
+	}
+	// Null diff with an invalid report: the original reproduction.
+	corrupt("null", `{"valid":false}`)
+	readFails()
+	// Empty diff with a null validation report.
+	corrupt("", "null")
+	readFails()
+	// Over-limit diff: otherwise valid content padded past the bound.
+	var storedDiff string
+	if err := s.DB().QueryRowContext(ctx, "SELECT diff_json FROM change_proposals WHERE id = ?", prop.ID).Scan(&storedDiff); err != nil {
+		t.Fatal(err)
+	}
+	corrupt(storedDiff+strings.Repeat(" ", work.MaxDiffBytes), `{"valid":true}`)
+	readFails()
+	// Over-limit validation report.
+	var storedVal string
+	if err := s.DB().QueryRowContext(ctx, "SELECT validation_json FROM change_proposals WHERE id = ?", prop.ID).Scan(&storedVal); err != nil {
+		t.Fatal(err)
+	}
+	corrupt(`{"changes":[]}`, storedVal+strings.Repeat(" ", work.MaxValidationBytes))
+	readFails()
+	// A valid row still reads after reopen.
+	corrupt(`{"changes":[]}`, `{"valid":true}`)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(ctx, path, WithCatalog(testCatalog(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if got, err := s.Proposal(ctx, prop.ID); err != nil || got.ID != prop.ID {
+		t.Fatalf("proposal after reopen = %+v err %v, want %s", got, err, prop.ID)
 	}
 }
 

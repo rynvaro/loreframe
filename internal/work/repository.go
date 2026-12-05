@@ -222,6 +222,19 @@ type Repository interface {
 	// after response loss or restart, before rejecting a missing
 	// session.
 	ProposalByRequest(ctx context.Context, sourceSessionID, requestID, requestHash string) (*Proposal, error)
+	// ProposalByOrigin is the authoritative replay lookup for a
+	// proposal save: it resolves both the request scope and the run
+	// scope in the creator session and returns the stored proposal
+	// only when both keys agree on the same proposal with a
+	// matching fingerprint. Absent returns proposal_not_found; any
+	// partial match conflicts — the same request ID with a different
+	// run, or a new request ID with an already used run, is never a
+	// replay, because the returned proposal would carry the old
+	// request ID and a later lookup of the new request after restart
+	// would fail. The service pre-check uses it; Store.SaveProposal
+	// repeats the same decision inside its transaction as the race
+	// guard.
+	ProposalByOrigin(ctx context.Context, sourceSessionID, requestID, sourceRunID, requestHash string) (*Proposal, error)
 	// ListProposals lists a work's proposals in creation order.
 	// status filters by lifecycle status; empty means all.
 	ListProposals(ctx context.Context, workID string, status ProposalStatus, limit int, cursor string) ([]Proposal, string, error)
@@ -244,6 +257,16 @@ type Repository interface {
 // keys are rejected, exactly one JSON value must be present, and
 // numbers keep their literal form (decoded with UseNumber) so
 // 9007199254740993 never collides with 9007199254740992.
+//
+// Numeric literal identity is intentional, not an oversight: 1e2 and
+// 100 are different request identities, because the fingerprint is
+// computed over the exact JSON literal form — a variable default, for
+// example, is stored as a raw JSON literal. Identical retries send
+// identical bytes and therefore replay; a client that re-serializes
+// a number to a different literal form gets idempotency_conflict
+// instead of a replay. There is no numeric canonicalization beyond
+// UseNumber exactness, and D7's "normalized request data" means the
+// validated typed request with its literal numbers preserved.
 func Fingerprint(data []byte) (string, error) {
 	if err := CheckDuplicateKeys(data); err != nil {
 		return "", fmt.Errorf("fingerprint: %w", err)

@@ -2,6 +2,7 @@ package work_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -569,5 +570,98 @@ func TestServiceProposalCreatorIdentity(t *testing.T) {
 	})
 	if err != nil || replayed.ID != prop.ID {
 		t.Fatalf("replay after head advance: %+v err %v, want %s", replayed, err, prop.ID)
+	}
+}
+
+// TestServiceProposalExactOrigin verifies the proposal replay
+// pre-check requires the exact origin: the same request under a
+// different run and a new request under an already used run both
+// conflict, while the exact origin replays.
+func TestServiceProposalExactOrigin(t *testing.T) {
+	ctx := context.Background()
+	svc := testService(t)
+	w, rev, err := svc.CreateWork(ctx, work.CreateWorkInput{
+		RequestID: "req-origin-create", Title: "T", CharacterName: "A", CharacterPersona: "P", OpeningText: "Hi.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(input, reqID, runID string, ops []work.Operation) (*work.Proposal, error) {
+		base, err := svc.Revision(ctx, w.ID, rev.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cand, err := work.ApplyBatch(base.Definition, ops, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return svc.SaveProposal(ctx, work.SaveProposalInput{
+			WorkID: w.ID, BaseRevisionID: rev.ID, Operations: ops, Candidate: cand,
+			CreatorInput: input, SourceSessionID: "sess-o", SourceRunID: runID, RequestID: reqID,
+		})
+	}
+	ops := []work.Operation{{Op: work.OpSetTitle, Title: "Proposed"}}
+	p1, err := save("first prompt", "r-1", "u-1", ops)
+	if err != nil {
+		t.Fatalf("P1: %v", err)
+	}
+	ops2 := []work.Operation{{Op: work.OpSetTitle, Title: "Second"}}
+	if _, err := save("second prompt", "r-2", "u-2", ops2); err != nil {
+		t.Fatalf("P2: %v", err)
+	}
+	// Crossed scopes: requestA's input with runB conflicts.
+	if _, err := save("first prompt", "r-1", "u-2", ops); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("crossed scopes: got %v, want idempotency_conflict", err)
+	}
+	// A new request ID with an already used run conflicts instead of
+	// returning the old proposal under the new ID.
+	if _, err := save("first prompt", "r-3", "u-1", ops); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("new request used run: got %v, want idempotency_conflict", err)
+	}
+	// The exact origin replays, even with different operations: the
+	// identity is the creator request, not the model output.
+	replayed, err := save("first prompt", "r-1", "u-1", ops2)
+	if err != nil || replayed.ID != p1.ID {
+		t.Fatalf("exact origin replay: %+v err %v, want %s", replayed, err, p1.ID)
+	}
+}
+
+// TestServiceManualReplayNumericLiteral pins the fingerprint literal
+// contract at the service boundary: the same manual operation batch
+// replays, while the same values written with a different numeric
+// literal form conflict instead of replaying.
+func TestServiceManualReplayNumericLiteral(t *testing.T) {
+	ctx := context.Background()
+	svc := testService(t)
+	w, rev, err := svc.CreateWork(ctx, work.CreateWorkInput{
+		RequestID: "req-literal-create", Title: "T", CharacterName: "A", CharacterPersona: "P", OpeningText: "Hi.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	variableOp := func(literal string) []work.Operation {
+		return []work.Operation{{Op: work.OpUpsertVariable, ID: "score",
+			Variable: &work.Variable{Type: work.VarInteger, Default: json.RawMessage(literal)}}}
+	}
+	ops := variableOp("100")
+	saved, err := svc.SaveManual(ctx, work.SaveManualInput{
+		WorkID: w.ID, BaseRevisionID: rev.ID, Operations: ops, RequestID: "req-literal-save",
+	})
+	if err != nil {
+		t.Fatalf("save manual: %v", err)
+	}
+	// Identical bytes replay to the same revision.
+	replayed, err := svc.SaveManual(ctx, work.SaveManualInput{
+		WorkID: w.ID, BaseRevisionID: rev.ID, Operations: variableOp("100"), RequestID: "req-literal-save",
+	})
+	if err != nil || replayed.ID != saved.ID {
+		t.Fatalf("identical retry: %+v err %v, want %s", replayed, err, saved.ID)
+	}
+	// The same value as 1e2 is a different literal form, so the
+	// same request ID conflicts instead of replaying.
+	if _, err := svc.SaveManual(ctx, work.SaveManualInput{
+		WorkID: w.ID, BaseRevisionID: rev.ID, Operations: variableOp("1e2"), RequestID: "req-literal-save",
+	}); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("1e2 retry: got %v, want idempotency_conflict", err)
 	}
 }

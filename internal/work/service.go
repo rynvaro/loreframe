@@ -128,6 +128,26 @@ func fingerprintJSON(v any) (string, error) {
 	return Fingerprint(data)
 }
 
+// CreatorProposalFingerprint returns the durable fingerprint of one
+// admitted creator request: the proposal kind, work, base revision,
+// normalized creator input and selection. It is the single typed
+// definition of the creator request identity — the service, the
+// store tests and the future T08/T10 lookup all use it instead of
+// rebuilding the same JSON shape. The fingerprint covers the creator
+// request, not the model-generated operations, so two different
+// prompts never replay as one and the same prompt replays the
+// original proposal even if the model would produce different
+// operations.
+func CreatorProposalFingerprint(workID, baseRevisionID, creatorInput string, selection *CreatorSelection) (string, error) {
+	return fingerprintJSON(struct {
+		Kind           string            `json:"kind"`
+		WorkID         string            `json:"workId"`
+		BaseRevisionID string            `json:"baseRevisionId"`
+		Input          string            `json:"input"`
+		Selection      *CreatorSelection `json:"selection,omitempty"`
+	}{"proposal", workID, baseRevisionID, creatorInput, selection})
+}
+
 // CreateWork builds a valid chat-only work from the author input and
 // atomically creates it with its first revision (D5 section 3). The
 // result is playable immediately: one character, one chat page bound
@@ -314,17 +334,16 @@ func (s *WorkService) SaveProposal(ctx context.Context, in SaveProposalInput) (*
 	// runs before the base load and candidate computation. A reused
 	// request ID with different content conflicts even when the base
 	// is missing or the candidate is invalid.
-	hash, err := fingerprintJSON(struct {
-		Kind           string            `json:"kind"`
-		WorkID         string            `json:"workId"`
-		BaseRevisionID string            `json:"baseRevisionId"`
-		Input          string            `json:"input"`
-		Selection      *CreatorSelection `json:"selection,omitempty"`
-	}{"proposal", in.WorkID, in.BaseRevisionID, in.CreatorInput, in.CreatorSelection})
+	hash, err := CreatorProposalFingerprint(in.WorkID, in.BaseRevisionID, in.CreatorInput, in.CreatorSelection)
 	if err != nil {
 		return nil, NewRepositoryError(CodeStorageFailed, "proposal request cannot be fingerprinted")
 	}
-	if prop, err := s.repo.ProposalByRequest(ctx, in.SourceSessionID, in.RequestID, hash); err != nil {
+	// The authoritative origin lookup: a replay requires the exact
+	// origin (session, request ID, run ID) to match the stored
+	// proposal. A partial match — the same request with a different
+	// run, or a new request with an already used run — conflicts
+	// instead of returning the old proposal under a new request ID.
+	if prop, err := s.repo.ProposalByOrigin(ctx, in.SourceSessionID, in.RequestID, in.SourceRunID, hash); err != nil {
 		if !isProposalNotFound(err) {
 			return nil, err
 		}
