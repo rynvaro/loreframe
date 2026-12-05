@@ -56,6 +56,7 @@ export interface AssistantPanelProps {
   dirty: boolean;
   /** New messages must wait for a synchronized head; frozen message replay is separate. */
   headBlocked?: boolean;
+  canDispatchNewMessage?: (baseRevisionId: string, selection: ResourceSelection | null) => boolean;
   /** Non-null while a creation is pending or its outcome is unknown. */
   onCreationRisk?: (request: FrozenRequest | null) => void;
   /** Require save/discard before starting AI work against the head. */
@@ -102,6 +103,7 @@ export function AssistantPanel({
   selection,
   dirty,
   headBlocked = false,
+  canDispatchNewMessage,
   onCreationRisk,
   onDirtyGuard,
   onProposalSaved,
@@ -197,6 +199,7 @@ export function AssistantPanel({
         sessionRef.current = session.sessionId;
         setSessionId(session.sessionId);
         creationFrozenRef.current = null;
+        setCreationLost(false);
         onCreationRisk?.(null);
         return session.sessionId;
       } catch (err) {
@@ -205,6 +208,7 @@ export function AssistantPanel({
         // for the replay.
         if (err instanceof ApiError) {
           creationFrozenRef.current = null;
+          setCreationLost(false);
           onCreationRisk?.(null);
           if (err.code === "execution_failed") {
             // Offline mode (no LLM_MODEL): creator messages are
@@ -355,6 +359,11 @@ export function AssistantPanel({
         // dispatch its message: the session is being closed by
         // the unmount cleanup, and the message was never sent.
         if (!mountedRef.current) return;
+        if (!retryFrozen && canDispatchNewMessage &&
+            !canDispatchNewMessage(baseRevisionId, selection)) {
+          setError("The head or selected resource changed while preparing the message. Reload or select a saved resource and try again.");
+          return;
+        }
         const frozen =
           retryFrozen ??
           freezeCreatorMessage(
@@ -376,7 +385,7 @@ export function AssistantPanel({
           // and the input for the message.
           setCreationLost(true);
           setError(
-            "The creator session creation response was lost. Retry the same message to replay the creation with the same request ID; no second session will be created.",
+            "The creator session creation response was lost. Retry the same message with the original creation request while replay remains available.",
           );
         } else {
           setError(describeApiError(err));
