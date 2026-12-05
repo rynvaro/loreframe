@@ -2,10 +2,49 @@
 // elements, composer. Chat forbids positioned elements, so every
 // element renders in flow order. The composer is a platform control,
 // not an authored action; it renders only in player mode, and chat
-// input is disabled in preview.
+// input is disabled in preview. The header shows the character's
+// approved avatar through the injected resolver, with the
+// character's initial as a safe fallback when the avatar is absent
+// or its bytes fail to load.
 
+import { useState } from "react";
 import { ElementRenderer } from "../ElementRenderer";
+import type { AssetResolver } from "../assets";
+import type { CharacterDisplay } from "../types";
 import type { LayoutProps } from "./LayoutProps";
+
+function CharacterAvatar({
+  character,
+  assetResolver,
+}: {
+  character: CharacterDisplay;
+  assetResolver: AssetResolver;
+}) {
+  const resolved = character.avatarAssetId
+    ? assetResolver(character.avatarAssetId)
+    : undefined;
+  // Failure is keyed by source, so a changed source recovers from
+  // a previous failure instead of pinning the fallback.
+  const [failedSrc, setFailedSrc] = useState<string | undefined>(undefined);
+  const initial = character.name.trim().charAt(0) || "?";
+  if (!resolved || failedSrc === resolved.src) {
+    return (
+      <span className="lf-avatar-fallback" aria-hidden="true">
+        {initial}
+      </span>
+    );
+  }
+  return (
+    <img
+      className="lf-avatar"
+      src={resolved.src}
+      width={resolved.width}
+      height={resolved.height}
+      alt=""
+      onError={() => setFailedSrc(resolved.src)}
+    />
+  );
+}
 
 export function ChatLayout({
   view,
@@ -23,7 +62,13 @@ export function ChatLayout({
       <header className="lf-page-header">
         <h2 className="lf-page-title">{view.page.title}</h2>
         {character && (
-          <span className="lf-page-subtitle">{character.name}</span>
+          <span className="lf-character">
+            <CharacterAvatar
+              character={character}
+              assetResolver={assetResolver}
+            />
+            <span className="lf-page-subtitle">{character.name}</span>
+          </span>
         )}
       </header>
       <div className="lf-chat-feed" aria-label="Conversation">

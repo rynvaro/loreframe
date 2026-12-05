@@ -5,6 +5,7 @@
 // All renderers receive typed display props plus callbacks; none
 // evaluates conditions, mutates state or fetches data.
 
+import { useState } from "react";
 import type { AssetResolver } from "../assets";
 import type { ViewElement } from "../types";
 
@@ -35,7 +36,10 @@ function useActivation(
   mode: RenderMode,
   callbacks: ElementCallbacks,
 ): { disabled: boolean; onClick: (() => void) | undefined } {
-  const enabled = element.enabled !== false;
+  // The parser guarantees a boolean enabled for every visible
+  // interactive target (validate.ts); a missing value fails closed
+  // to disabled rather than defaulting to enabled.
+  const enabled = element.enabled === true;
   if (mode === "editor") {
     return {
       disabled: false,
@@ -58,7 +62,15 @@ export function ButtonElement({
   onActivate,
   onSelect,
   selected,
+  markerOnly,
 }: ElementRendererProps) {
+  if (markerOnly) {
+    return (
+      <span className="lf-button-marker" aria-hidden="true">
+        <span className="lf-hotspot-label">{element.label}</span>
+      </span>
+    );
+  }
   const { disabled, onClick } = useActivation(element, mode, {
     onActivate,
     onSelect,
@@ -115,7 +127,11 @@ export function ImageElement({
   const resolved = element.assetId
     ? assetResolver(element.assetId)
     : undefined;
-  if (!resolved) {
+  // Failure is keyed by source, so a changed source recovers from
+  // a previous failure instead of pinning the placeholder.
+  const [failedSrc, setFailedSrc] = useState<string | undefined>(undefined);
+  const loadFailed = resolved !== undefined && failedSrc === resolved.src;
+  if (!resolved || loadFailed) {
     return (
       <div
         className="lf-missing"
@@ -133,10 +149,24 @@ export function ImageElement({
       width={resolved.width}
       height={resolved.height}
       alt={element.alt ?? ""}
+      onError={() => setFailedSrc(resolved.src)}
     />
   );
 }
 
-export function TextElement({ element }: ElementRendererProps) {
-  return <p className="lf-text-element">{element.text}</p>;
+export function TextElement({ element, presentation }: ElementRendererProps) {
+  // Authored text over scene artwork sits on a themed surface chip
+  // so its contrast never depends on the art underneath, in either
+  // theme; flow text uses the same chip treatment.
+  return (
+    <p
+      className={`lf-text-element${
+        presentation === "canvas"
+          ? " lf-text-element-canvas"
+          : " lf-text-element-flow"
+      }`}
+    >
+      {element.text}
+    </p>
+  );
 }

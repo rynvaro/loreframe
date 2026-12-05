@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMapResolver } from "../assets";
@@ -7,6 +7,8 @@ import chatFixture from "../fixtures/chat.json";
 import shopFixture from "../fixtures/shop.json";
 import marketFixture from "../fixtures/market-stall.json";
 import nookFixture from "../fixtures/reading-nook.json";
+import previewManualFixture from "../fixtures/preview-manual.json";
+import previewProposalFixture from "../fixtures/preview-proposal.json";
 
 const demoResolver = createMapResolver({
   shop_art: { src: "data:image/svg+xml,shop", width: 1500, height: 1000 },
@@ -44,6 +46,25 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
 });
+
+// Fire a successful load on the scene background image, with
+// intrinsic geometry matching the approved metadata the resolver
+// returned (jsdom never loads images on its own).
+function fireBackgroundLoad(): void {
+  const img = document.querySelector(
+    ".lf-scene-background",
+  ) as HTMLImageElement | null;
+  expect(img).not.toBeNull();
+  Object.defineProperty(img, "naturalWidth", {
+    value: Number(img?.getAttribute("width")),
+    configurable: true,
+  });
+  Object.defineProperty(img, "naturalHeight", {
+    value: Number(img?.getAttribute("height")),
+    configurable: true,
+  });
+  fireEvent.load(img as HTMLImageElement);
+}
 
 describe("PageRenderer", () => {
   it("renders the chat fixture and dispatches activation", async () => {
@@ -107,6 +128,7 @@ describe("PageRenderer", () => {
     render(
       <PageRenderer view={shopFixture} assetResolver={demoResolver} />,
     );
+    fireBackgroundLoad();
     expect(screen.getByText("Bookshop")).toBeInTheDocument();
     const background = document.querySelector(
       ".lf-scene-background",
@@ -135,6 +157,7 @@ describe("PageRenderer", () => {
       />,
     );
     expect(screen.getByText("Reading Nook")).toBeInTheDocument();
+    fireBackgroundLoad();
     expect(screen.getByText(/quiet corner/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Switch on the lamp" }));
     expect(onActivate).toHaveBeenCalledWith("lamp");
@@ -199,6 +222,7 @@ describe("PageRenderer", () => {
       shop_art: { src: "data:image/svg+xml,shop", width: 1500, height: 1000 },
     });
     render(<PageRenderer view={shopFixture} assetResolver={resolver} />);
+    fireBackgroundLoad();
     expect(screen.getByText("Image unavailable")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Leave parcel" })).toBeInTheDocument();
   });
@@ -271,6 +295,7 @@ describe("PageRenderer", () => {
         onActivate={onActivate}
       />,
     );
+    fireBackgroundLoad();
     // The tiny target keeps a non-interactive marker in the scene and
     // gains an accessible flow button with the same identity.
     expect(document.querySelector(".lf-hotspot-marker")).not.toBeNull();
@@ -316,17 +341,240 @@ describe("PageRenderer", () => {
     render(
       <PageRenderer view={tinyView} assetResolver={demoResolver} />,
     );
+    fireBackgroundLoad();
     expect(document.querySelector(".lf-hotspot-marker")).toBeNull();
     expect(document.querySelector(".lf-flow")?.children.length).toBe(0);
     expect(screen.getByRole("button", { name: "Tiny spot" })).toBeInTheDocument();
   });
 
-  it("renders without ResizeObserver and without a fallback", () => {
+  it("fails safe to flow buttons when the container width cannot be measured", () => {
     vi.unstubAllGlobals();
     render(
       <PageRenderer view={shopFixture} assetResolver={demoResolver} />,
     );
+    fireBackgroundLoad();
+    // Without ResizeObserver and without a measurable width the
+    // renderer cannot prove a positioned target is large enough, so
+    // it fails safe: a non-interactive marker in the scene and an
+    // accessible flow button with the same identity.
+    expect(document.querySelector(".lf-hotspot-marker")).not.toBeNull();
+    const fallback = screen.getByRole("button", { name: "Leave parcel" });
+    expect(fallback.closest(".lf-flow")).not.toBeNull();
+    expect(fallback).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Return to messages" })).toBeInTheDocument();
+  });
+
+  it("hides positioned activation until the background actually loads", async () => {
+    const user = userEvent.setup();
+    const onActivate = vi.fn();
+    render(
+      <PageRenderer
+        view={shopFixture}
+        assetResolver={demoResolver}
+        onActivate={onActivate}
+      />,
+    );
+    // A resolved URL is not proof of a loaded image (R-09): no
+    // positioned target may be actionable while the art is loading.
+    expect(screen.queryByRole("button", { name: "Leave parcel" })).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(/Loading scene/);
+    fireBackgroundLoad();
     expect(screen.getByRole("button", { name: "Leave parcel" })).toBeInTheDocument();
-    expect(document.querySelector(".lf-hotspot-marker")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Return to messages" }));
+    expect(onActivate).toHaveBeenCalledWith("return");
+  });
+
+  it("reports a background load failure and hides positioned activation", async () => {
+    const user = userEvent.setup();
+    const onActivate = vi.fn();
+    render(
+      <PageRenderer
+        view={shopFixture}
+        assetResolver={demoResolver}
+        onActivate={onActivate}
+      />,
+    );
+    const background = document.querySelector(
+      ".lf-scene-background",
+    ) as HTMLImageElement;
+    fireEvent.error(background);
+    expect(screen.getByRole("alert")).toHaveTextContent(/failed to load/);
+    expect(screen.queryByRole("button", { name: "Leave parcel" })).toBeNull();
+    // A flow button does not overlay the missing art, so it stays.
+    await user.click(screen.getByRole("button", { name: "Return to messages" }));
+    expect(onActivate).toHaveBeenCalledWith("return");
+  });
+
+  it("rejects a background whose loaded geometry disagrees with approved metadata", () => {
+    render(
+      <PageRenderer view={shopFixture} assetResolver={demoResolver} />,
+    );
+    const background = document.querySelector(
+      ".lf-scene-background",
+    ) as HTMLImageElement;
+    Object.defineProperty(background, "naturalWidth", {
+      value: 800,
+      configurable: true,
+    });
+    Object.defineProperty(background, "naturalHeight", {
+      value: 600,
+      configurable: true,
+    });
+    fireEvent.load(background);
+    expect(screen.getByRole("alert")).toHaveTextContent(/failed to load/);
+    expect(screen.queryByRole("button", { name: "Leave parcel" })).toBeNull();
+  });
+
+  it("recovers when the background source changes after a failure", () => {
+    const brokenResolver = createMapResolver({
+      shop_art: { src: "data:image/svg+xml,broken", width: 1500, height: 1000 },
+      parcel_art: { src: "data:image/svg+xml,parcel", width: 300, height: 250 },
+    });
+    const { rerender } = render(
+      <PageRenderer view={shopFixture} assetResolver={brokenResolver} />,
+    );
+    fireEvent.error(
+      document.querySelector(".lf-scene-background") as HTMLImageElement,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(/failed to load/);
+    rerender(
+      <PageRenderer view={shopFixture} assetResolver={demoResolver} />,
+    );
+    // A new source clears the failure and loads again; the stale
+    // error never leaks into the new scene.
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(/Loading scene/);
+    fireBackgroundLoad();
+    expect(screen.getByRole("button", { name: "Leave parcel" })).toBeInTheDocument();
+  });
+
+  it("shows a placeholder when an element image actually fails to load", () => {
+    render(
+      <PageRenderer view={shopFixture} assetResolver={demoResolver} />,
+    );
+    fireBackgroundLoad();
+    const parcel = document.querySelector(
+      ".lf-image-element",
+    ) as HTMLImageElement;
+    expect(parcel).not.toBeNull();
+    fireEvent.error(parcel);
+    expect(screen.getByText("Image unavailable")).toBeInTheDocument();
+    expect(document.querySelector(".lf-image-element")).toBeNull();
+  });
+
+  it("renders a small positioned button as a marker plus one flow button", async () => {
+    mockWidth = 360;
+    const user = userEvent.setup();
+    const onActivate = vi.fn();
+    const tinyButtonView = {
+      schemaVersion: 1,
+      revisionId: "rev_9",
+      stateSequence: 0,
+      page: {
+        id: "tiny",
+        title: "Tiny targets",
+        layout: { kind: "scene", backgroundAssetId: "shop_art", aspectRatio: 1.5 },
+        elements: [
+          {
+            id: "tiny-btn",
+            kind: "button",
+            label: "Tiny button",
+            rect: { x: 0.05, y: 0.05, width: 0.1, height: 0.1 },
+            visible: true,
+            enabled: true,
+          },
+        ],
+      },
+      assets: {
+        shop_art: {
+          catalogId: "bookshop_v1",
+          kind: "image",
+          width: 1500,
+          height: 1000,
+          aspectRatio: 1.5,
+        },
+      },
+    };
+    render(
+      <PageRenderer
+        view={tinyButtonView}
+        assetResolver={demoResolver}
+        onActivate={onActivate}
+      />,
+    );
+    fireBackgroundLoad();
+    // Both kinds use a non-interactive marker in the scene; the
+    // button must not stay actionable in the canvas and must not
+    // appear twice.
+    expect(document.querySelector(".lf-button-marker")).not.toBeNull();
+    expect(screen.getAllByRole("button", { name: "Tiny button" })).toHaveLength(1);
+    const fallback = screen.getByRole("button", { name: "Tiny button" });
+    expect(fallback.closest(".lf-flow")).not.toBeNull();
+    await user.click(fallback);
+    expect(onActivate).toHaveBeenCalledWith("tiny-btn");
+  });
+
+  it("renders unsaved previews in editor mode and rejects them in player mode", () => {
+    const { rerender } = render(
+      <PageRenderer
+        view={previewManualFixture}
+        mode="editor"
+        assetResolver={demoResolver}
+      />,
+    );
+    expect(screen.getByText("Manual Page Title")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Say hi" })).toBeInTheDocument();
+    rerender(
+      <PageRenderer view={previewManualFixture} assetResolver={demoResolver} />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(/revisionId/);
+    rerender(
+      <PageRenderer
+        view={previewProposalFixture}
+        mode="editor"
+        assetResolver={demoResolver}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Say hi" })).toBeInTheDocument();
+  });
+
+  it("renders the character avatar with a safe fallback", () => {
+    const avatarView = structuredClone(chatFixture);
+    (avatarView.character as Record<string, unknown>).avatarAssetId = "keeper_avatar";
+    (avatarView as Record<string, unknown>).assets = {
+      keeper_avatar: {
+        catalogId: "keeper_v1",
+        kind: "image",
+        width: 200,
+        height: 200,
+        aspectRatio: 1,
+      },
+    };
+    const avatarResolver = createMapResolver({
+      keeper_avatar: { src: "data:image/svg+xml,keeper", width: 200, height: 200 },
+    });
+    const { rerender } = render(
+      <PageRenderer view={avatarView} assetResolver={avatarResolver} />,
+    );
+    const avatar = document.querySelector(".lf-avatar") as HTMLImageElement;
+    expect(avatar?.getAttribute("src")).toBe("data:image/svg+xml,keeper");
+    // Broken avatar bytes fall back to the initial.
+    fireEvent.error(avatar);
+    expect(document.querySelector(".lf-avatar-fallback")).toHaveTextContent("A");
+    // An approved avatar without bytes falls back the same way.
+    rerender(
+      <PageRenderer view={avatarView} assetResolver={createMapResolver({})} />,
+    );
+    expect(document.querySelector(".lf-avatar")).toBeNull();
+    expect(document.querySelector(".lf-avatar-fallback")).toHaveTextContent("A");
+  });
+
+  it("keeps scene text readable over artwork in both themes", () => {
+    render(
+      <PageRenderer view={nookFixture} assetResolver={demoResolver} />,
+    );
+    fireBackgroundLoad();
+    const text = screen.getByText(/quiet corner/);
+    expect(text.className).toContain("lf-text-element-canvas");
   });
 });

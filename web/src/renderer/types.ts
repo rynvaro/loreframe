@@ -59,7 +59,13 @@ export interface PageViewPage {
 
 export interface PageView {
   schemaVersion: number;
-  revisionId: string;
+  /**
+   * The committed revision this view was projected from. Absent
+   * only for unsaved editor/candidate previews (D7 section 7):
+   * a missing revisionId is never a fake identity, and the player
+   * context always requires a nonempty one.
+   */
+  revisionId?: string;
   stateSequence: number;
   page: PageViewPage;
   assets?: Record<string, AssetDisplay>;

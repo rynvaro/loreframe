@@ -67,7 +67,18 @@ export default function App() {
 
   const fixture = FIXTURES.find((f) => f.id === fixtureId) ?? FIXTURES[0];
   const view = parsePageView(fixture.view);
-  const assetResolver = createViewAssetResolver(view, (catalogId) => CATALOG_SRC[catalogId]);
+  // Renderer test scenarios (?scenario=broken|slow, fixture-only):
+  // serve the bookshop background over HTTP instead of a data URI
+  // so the real load/error paths can be exercised: "broken" 404s
+  // and "slow" is delayed by the test driver. Not product UI.
+  const scenario = new URLSearchParams(window.location.search).get("scenario");
+  const catalogSrc = { ...CATALOG_SRC };
+  if (scenario === "broken") {
+    catalogSrc.bookshop_v1 = "/__loreframe_test_missing__.png";
+  } else if (scenario === "slow") {
+    catalogSrc.bookshop_v1 = "/__loreframe_test_slow__.png";
+  }
+  const assetResolver = createViewAssetResolver(view, (catalogId) => catalogSrc[catalogId]);
 
   return (
     <main>

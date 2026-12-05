@@ -99,11 +99,29 @@ function writePreference(
  * follows system changes while in system mode and stops following
  * once an explicit light/dark preference is set.
  */
+/**
+ * Resolve the default storage. Reading window.localStorage itself
+ * may throw (for example a SecurityError when storage is blocked),
+ * so the access stays inside try/catch: unavailable storage falls
+ * back to system mode instead of failing controller creation.
+ */
+function defaultStorage():
+  | Pick<Storage, "getItem" | "setItem">
+  | undefined {
+  if (typeof window === "undefined") {
+    return undefined;
+  }
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
 export function createAppearanceController(
   deps: AppearanceControllerDeps = {},
 ): AppearanceController {
-  const storage = deps.storage ??
-    (typeof window !== "undefined" ? window.localStorage : undefined);
+  const storage = deps.storage ?? defaultStorage();
   const matchMediaFn =
     deps.matchMedia ??
     (typeof window !== "undefined" &&

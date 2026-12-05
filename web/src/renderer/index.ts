@@ -63,5 +63,5 @@ export {
   type Rect,
   type ViewElement,
 } from "./types";
-export { PageViewError, parsePageView } from "./validate";
+export { PageViewError, parsePageView, type ParsePageViewOptions } from "./validate";
 export type { RenderMode } from "./components/ElementComponents";

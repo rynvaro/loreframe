@@ -4,11 +4,18 @@ import chatFixture from "../fixtures/chat.json";
 import shopFixture from "../fixtures/shop.json";
 import nookFixture from "../fixtures/reading-nook.json";
 import marketFixture from "../fixtures/market-stall.json";
+import previewRevisionFixture from "../fixtures/preview-revision.json";
+import previewManualFixture from "../fixtures/preview-manual.json";
+import previewProposalFixture from "../fixtures/preview-proposal.json";
 
-function expectInvalid(value: unknown, pathFragment: string): void {
+function expectInvalid(
+  value: unknown,
+  pathFragment: string,
+  options?: { allowMissingRevisionId?: boolean },
+): void {
   let caught: unknown;
   try {
-    parsePageView(value);
+    parsePageView(value, options);
   } catch (error) {
     caught = error;
   }
@@ -154,5 +161,92 @@ describe("parsePageView", () => {
     const badAsset = structuredClone(shopFixture);
     (badAsset.assets as Record<string, Record<string, unknown>>).shop_art.width = 0;
     expectInvalid(badAsset, "assets.shop_art.width");
+  });
+
+  it("accepts a saved revision preview and rejects unsaved previews by default", () => {
+    const saved = parsePageView(previewRevisionFixture);
+    expect(saved.revisionId).toBe("rev_11111111111111111111111111111111");
+    expect(saved.page.id).toBe("chat");
+    expectInvalid(previewManualFixture, "revisionId");
+    expectInvalid(previewProposalFixture, "revisionId");
+  });
+
+  it("accepts unsaved previews only in explicit editor/candidate context", () => {
+    const manual = parsePageView(previewManualFixture, {
+      allowMissingRevisionId: true,
+    });
+    expect(manual.revisionId).toBeUndefined();
+    expect(manual.page.id).toBe("chat");
+    const proposal = parsePageView(previewProposalFixture, {
+      allowMissingRevisionId: true,
+    });
+    expect(proposal.revisionId).toBeUndefined();
+    // An explicitly empty revisionId is never a valid omission,
+    // even in editor context: no fake revision identities.
+    const emptyRevision = structuredClone(previewManualFixture);
+    (emptyRevision as Record<string, unknown>).revisionId = "";
+    expectInvalid(emptyRevision, "revisionId", {
+      allowMissingRevisionId: true,
+    });
+    // The default context still requires a nonempty revisionId.
+    expectInvalid(previewManualFixture, "revisionId");
+  });
+
+  it("requires a boolean enabled for visible interactive targets", () => {
+    const noEnabled = structuredClone(chatFixture);
+    delete (noEnabled.page.elements[0] as Record<string, unknown>).enabled;
+    expectInvalid(noEnabled, "elements[0].enabled");
+    const noEnabledHotspot = structuredClone(shopFixture);
+    delete (noEnabledHotspot.page.elements[0] as Record<string, unknown>).enabled;
+    expectInvalid(noEnabledHotspot, "elements[0].enabled");
+    const badEnabled = structuredClone(chatFixture);
+    (badEnabled.page.elements[0] as Record<string, unknown>).enabled = "yes";
+    expectInvalid(badEnabled, "elements[0].enabled");
+    // A hidden interactive target is never rendered, so its enabled
+    // state is not required; a present value must still be boolean.
+    const hidden = structuredClone(chatFixture);
+    delete (hidden.page.elements[0] as Record<string, unknown>).enabled;
+    (hidden.page.elements[0] as Record<string, unknown>).visible = false;
+    expect(parsePageView(hidden).page.elements[0].enabled).toBeUndefined();
+  });
+
+  it("rejects a chat character that does not match the layout", () => {
+    const mismatch = structuredClone(chatFixture);
+    (mismatch.character as Record<string, unknown>).id = "vendor";
+    expectInvalid(mismatch, "character.id");
+    const renamed = structuredClone(chatFixture);
+    (renamed.page.layout as Record<string, unknown>).characterId = "vendor";
+    expectInvalid(renamed, "character.id");
+  });
+
+  it("requires scene background asset metadata of image kind", () => {
+    const noMetadata = structuredClone(shopFixture);
+    delete (noMetadata.assets as Record<string, unknown>).shop_art;
+    expectInvalid(noMetadata, "assets");
+    const wrongKind = structuredClone(shopFixture);
+    (wrongKind.assets as Record<string, Record<string, unknown>>).shop_art.kind = "audio";
+    expectInvalid(wrongKind, "assets.shop_art.kind");
+  });
+
+  it("requires asset metadata for image elements and avatars", () => {
+    const noImageMetadata = structuredClone(shopFixture);
+    delete (noImageMetadata.assets as Record<string, unknown>).parcel_art;
+    expectInvalid(noImageMetadata, "elements[1].assetId");
+    const avatarView = structuredClone(chatFixture);
+    (avatarView.character as Record<string, unknown>).avatarAssetId = "keeper_avatar";
+    expectInvalid(avatarView, "character.avatarAssetId");
+    const avatarWithMetadata = structuredClone(avatarView);
+    (avatarWithMetadata as Record<string, unknown>).assets = {
+      keeper_avatar: {
+        catalogId: "keeper_v1",
+        kind: "image",
+        width: 200,
+        height: 200,
+        aspectRatio: 1,
+      },
+    };
+    expect(parsePageView(avatarWithMetadata).character?.avatarAssetId).toBe(
+      "keeper_avatar",
+    );
   });
 });

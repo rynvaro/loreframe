@@ -171,4 +171,40 @@ describe("appearance controller", () => {
     expect(controller.theme).toBe("light");
     controller.dispose();
   });
+
+  it("survives a throwing window.localStorage getter on the default path", () => {
+    // The controller resolves its default storage from
+    // window.localStorage; the getter itself may throw (for example
+    // a SecurityError when storage is blocked), so resolving it
+    // must fall back to system mode instead of failing creation.
+    const original = Object.getOwnPropertyDescriptor(window, "localStorage");
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get() {
+        throw new DOMException(
+          "Access is denied for this document.",
+          "SecurityError",
+        );
+      },
+    });
+    try {
+      let controller: ReturnType<typeof createAppearanceController> | undefined;
+      expect(() => {
+        controller = createAppearanceController();
+      }).not.toThrow();
+      expect(controller?.preference).toBe("system");
+      expect(controller?.theme).toBe("light");
+      expect(() => controller?.setPreference("dark")).not.toThrow();
+      expect(controller?.theme).toBe("dark");
+      controller?.dispose();
+    } finally {
+      if (original) {
+        Object.defineProperty(window, "localStorage", original);
+      } else {
+        // jsdom exposes localStorage on the prototype; remove the
+        // own throwing property to restore it.
+        delete (window as unknown as Record<string, unknown>).localStorage;
+      }
+    }
+  });
 });

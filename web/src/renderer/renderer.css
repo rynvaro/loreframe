@@ -20,6 +20,33 @@
   margin: 0 0 var(--lf-space-3);
 }
 
+.lf-character {
+  align-items: center;
+  display: inline-flex;
+  gap: var(--lf-space-2);
+}
+
+.lf-avatar {
+  border-radius: 50%;
+  display: block;
+  height: 2rem;
+  object-fit: cover;
+  width: 2rem;
+}
+
+.lf-avatar-fallback {
+  align-items: center;
+  background: var(--lf-surface-muted);
+  border-radius: 50%;
+  color: var(--lf-text-muted);
+  display: inline-flex;
+  font-size: 0.875rem;
+  font-weight: 600;
+  height: 2rem;
+  justify-content: center;
+  width: 2rem;
+}
+
 .lf-page-title {
   font-size: 1.25rem;
   font-weight: 600;
@@ -70,8 +97,34 @@
   object-fit: fill;
 }
 
+.lf-scene-loading {
+  align-items: center;
+  background: var(--lf-surface-muted);
+  color: var(--lf-text-muted);
+  display: flex;
+  inset: 0;
+  justify-content: center;
+  position: absolute;
+}
+
 .lf-element {
   position: absolute;
+  pointer-events: none;
+}
+
+.lf-element .lf-button, .lf-element .lf-hotspot {
+  pointer-events: auto;
+}
+
+.lf-scene .lf-button, .lf-scene .lf-hotspot {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+}
+
+.lf-flow .lf-button, .lf-flow .lf-hotspot {
+  min-width: 44px;
+  min-height: 44px;
 }
 
 .lf-button {
@@ -147,6 +200,10 @@
   pointer-events: none;
 }
 
+.lf-button-marker {
+  pointer-events: none;
+}
+
 .lf-image-element {
   display: block;
   width: 100%;
@@ -157,6 +214,13 @@
 .lf-text-element {
   margin: 0;
   color: var(--lf-text);
+}
+
+.lf-text-element-canvas {
+  background: var(--lf-surface-elevated);
+  border: 1px solid var(--lf-border);
+  border-radius: var(--lf-radius-small);
+  padding: var(--lf-space-1) var(--lf-space-2);
 }
 
 .lf-text-element-flow {

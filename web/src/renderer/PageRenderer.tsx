@@ -40,7 +40,12 @@ export function PageRenderer({
 }: PageRendererProps) {
   let parsed;
   try {
-    parsed = parsePageView(view);
+    // Editor mode is the explicit candidate-preview context: it may
+    // render unsaved manual/proposal previews that omit revisionId
+    // (D7 section 7). Player mode always requires a saved revision.
+    parsed = parsePageView(view, {
+      allowMissingRevisionId: mode === "editor",
+    });
   } catch (error) {
     const message =
       error instanceof PageViewError

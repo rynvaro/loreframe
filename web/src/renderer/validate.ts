@@ -151,10 +151,23 @@ function parseElement(
   element.visible = value.visible;
   if (kind === "button" || kind === "hotspot") {
     element.label = requiredString(value, "label", path);
-    if (value.enabled !== undefined && typeof value.enabled !== "boolean") {
-      fail(`${path}.enabled`, "must be a boolean");
+    // The Go projection always sets enabled for interactive kinds
+    // (internal/player/view.go BuildPageView); a visible
+    // interactive target without a boolean enabled is malformed
+    // and fails closed instead of defaulting to enabled. A hidden
+    // target is never rendered, so its enabled state is not
+    // required; a present value must still be a boolean.
+    if (element.visible) {
+      if (typeof value.enabled !== "boolean") {
+        fail(`${path}.enabled`, "must be a boolean for a visible interactive element");
+      }
+      element.enabled = value.enabled;
+    } else if (value.enabled !== undefined) {
+      if (typeof value.enabled !== "boolean") {
+        fail(`${path}.enabled`, "must be a boolean");
+      }
+      element.enabled = value.enabled;
     }
-    element.enabled = value.enabled as boolean | undefined;
   }
   if (kind === "image") {
     element.assetId = requiredString(value, "assetId", path);
@@ -287,12 +300,90 @@ function parsePage(value: unknown, path: string): PageViewPage {
 }
 
 /**
+ * Strict decoding options. The default context is the player (a
+ * saved revision): a nonempty revisionId is required. The editor
+ * preview context may set allowMissingRevisionId for unsaved
+ * manual/proposal candidates, which omit revisionId entirely (D7
+ * section 7); an explicitly empty revisionId is rejected in both
+ * contexts, and no fake revision identity is ever substituted.
+ */
+export interface ParsePageViewOptions {
+  allowMissingRevisionId?: boolean;
+}
+
+/**
+ * Cross-reference checks against the parsed view. The Go
+ * projection (internal/player/view.go BuildPageView) guarantees
+ * them, so a view that violates them is structurally invalid
+ * rather than a load problem: the chat character is the layout's
+ * character, the scene background and every referenced image or
+ * avatar carry approved image metadata in the view's assets.
+ * This distinguishes a structurally invalid view (rejected here)
+ * from valid metadata whose bytes fail to load (a runtime load
+ * error in the layout, not a parse error).
+ */
+function validateReferences(view: PageView): void {
+  const layout = view.page.layout;
+  if (layout.kind === "chat") {
+    if (view.character === undefined) {
+      fail("$.character", "chat layout requires character display data");
+    }
+    if (view.character.id !== layout.characterId) {
+      fail("$.character.id", "must match the chat layout characterId");
+    }
+  }
+  if (layout.kind === "scene") {
+    const backgroundId = layout.backgroundAssetId as string;
+    const background = view.assets?.[backgroundId];
+    if (!background) {
+      fail("$.assets", `scene background ${JSON.stringify(backgroundId)} has no asset metadata`);
+    }
+    if (background.kind !== "image") {
+      fail(`$.assets.${backgroundId}.kind`, "scene background must be an image asset");
+    }
+  }
+  view.page.elements.forEach((element, index) => {
+    if (element.kind === "image" && element.assetId !== undefined) {
+      const asset = view.assets?.[element.assetId];
+      if (!asset) {
+        fail(
+          `$.page.elements[${index}].assetId`,
+          `image element ${JSON.stringify(element.id)} has no asset metadata`,
+        );
+      }
+      if (asset.kind !== "image") {
+        fail(
+          `$.assets.${element.assetId}.kind`,
+          "image element asset must be an image asset",
+        );
+      }
+    }
+  });
+  if (view.character?.avatarAssetId !== undefined) {
+    const avatarId = view.character.avatarAssetId;
+    const avatar = view.assets?.[avatarId];
+    if (!avatar) {
+      fail(
+        "$.character.avatarAssetId",
+        `avatar ${JSON.stringify(avatarId)} has no asset metadata`,
+      );
+    }
+    if (avatar.kind !== "image") {
+      fail(`$.assets.${avatarId}.kind`, "avatar asset must be an image asset");
+    }
+  }
+}
+
+/**
  * Strictly decode untrusted JSON into a PageView. Throws
  * PageViewError on the first violation. Unknown fields, unsupported
  * kinds, missing required fields, invalid rects and incompatible
  * placements are all rejected; nothing is silently substituted.
  */
-export function parsePageView(value: unknown): PageView {
+export function parsePageView(
+  value: unknown,
+  options: ParsePageViewOptions = {},
+): PageView {
   if (!isRecord(value)) {
     fail("$", "must be an object");
   }
@@ -304,7 +395,14 @@ export function parsePageView(value: unknown): PageView {
   if (value.schemaVersion !== PAGE_VIEW_SCHEMA_VERSION) {
     fail("$.schemaVersion", `must be ${PAGE_VIEW_SCHEMA_VERSION}`);
   }
-  const revisionId = requiredString(value, "revisionId", "$");
+  let revisionId: string | undefined;
+  if (value.revisionId === undefined) {
+    if (!options.allowMissingRevisionId) {
+      fail("$.revisionId", "must be a non-empty string");
+    }
+  } else {
+    revisionId = requiredString(value, "revisionId", "$");
+  }
   if (
     typeof value.stateSequence !== "number" ||
     !Number.isInteger(value.stateSequence) ||
@@ -315,10 +413,12 @@ export function parsePageView(value: unknown): PageView {
   const page = parsePage(value.page, "$.page");
   const view: PageView = {
     schemaVersion: PAGE_VIEW_SCHEMA_VERSION,
-    revisionId,
     stateSequence: value.stateSequence,
     page,
   };
+  if (revisionId !== undefined) {
+    view.revisionId = revisionId;
+  }
   if (value.assets !== undefined) {
     if (!isRecord(value.assets)) {
       fail("$.assets", "must be an object");
@@ -332,8 +432,6 @@ export function parsePageView(value: unknown): PageView {
   if (value.character !== undefined) {
     view.character = parseCharacter(value.character, "$.character");
   }
-  if (page.layout.kind === "chat" && view.character === undefined) {
-    fail("$.character", "chat layout requires character display data");
-  }
+  validateReferences(view);
   return view;
 }
