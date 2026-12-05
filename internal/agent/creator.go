@@ -49,12 +49,15 @@ import (
 //   - Work-scoped session ownership: a creator session belongs to
 //     one work. T10 must bind the creator session to its path work
 //     ID and reject messages for any other work.
-//   - Cumulative retention: one creator Run retains at most
-//     MaxCreatorRunRetainedBytes in the shared store (input,
-//     model output, tool results, framing). T10 must cap the Runs
-//     retained per session and report capacity_exceeded past the
-//     session budget, and must delete idle sessions to release
-//     retention. Nothing is silently trimmed.
+//   - Cumulative retention: one creator Run reserves
+//     CreatorRunRetainedReservationBytes in the shared store (a
+//     reservation estimate for admission accounting, not a
+//     verified hard bound on stored bytes — see limits.go). T10
+//     must enforce the session quota (32 attempts per
+//     conversation, one reservation each) at admission and report
+//     capacity_exceeded past it, and must delete idle sessions
+//     to release retention. Nothing is silently trimmed, and
+//     history is never compacted to make room.
 //   - Creator traces are never captured (the creator model is built
 //     without a trace store) until T10 redaction safety lands.
 type CreatorService struct {
@@ -306,12 +309,16 @@ func (s *CreatorService) reconcile(ctx context.Context, req CreatorMessageReques
 
 // verifyTerminalPublication checks a terminal Run snapshot against
 // the Session snapshot that published it. D6 requires actual
-// terminal publication, not status alone: the reservation must be
-// released, a Completed Run's final assistant message must be
-// published in the session history, and an Isolate Failed/Cancelled
-// Run must have published nothing of itself. Inconsistent stored
-// state is outcome_unavailable with the exact ref: no save, no
-// confirmed failure, and no new admission on the caller's side.
+// terminal publication, not status alone: no Run may be active at
+// all while a terminal Run is reconciled (under the host gate the
+// reservation is released before reconciliation, so any active
+// reservation is inconsistent state, not just one matching this
+// ref); a Completed Run's final assistant message must be this
+// Run's message and must be published in the session history; and
+// an Isolate Failed/Cancelled Run must have published nothing of
+// itself. Inconsistent stored state is outcome_unavailable with the
+// exact ref: no save, no confirmed failure, and no new admission on
+// the caller's side.
 func verifyTerminalPublication(ref domain.RunRef, snap domain.RunSnapshot, session domain.SessionSnapshot) error {
 	unavailable := func() error {
 		return creatorError("outcome_unavailable", "creator run outcome cannot be reconciled", ref, snap.Status)
@@ -322,15 +329,18 @@ func verifyTerminalPublication(ref domain.RunRef, snap domain.RunSnapshot, sessi
 	if !snap.Status.IsTerminal() {
 		return unavailable()
 	}
-	if session.ActiveRunID == ref.RunID {
+	if session.ActiveRunID != "" {
 		return unavailable()
 	}
 	switch snap.Status {
 	case domain.RunStatusCompleted:
 		// Inconsistent stored evidence is uncertain, not a
 		// confirmed failure: a Completed Run without its final
-		// assistant message, or with the message unpublished,
-		// cannot be finalized honestly.
+		// assistant message, with a final from another Run, or
+		// with the message unpublished, cannot be finalized
+		// honestly. The final message's own RunID must be this
+		// Run: a published message with the same ID from this
+		// Run does not make another Run's final ours.
 		if snap.FinalMessageID == "" {
 			return unavailable()
 		}
@@ -341,7 +351,7 @@ func verifyTerminalPublication(ref domain.RunRef, snap domain.RunSnapshot, sessi
 				break
 			}
 		}
-		if final == nil || final.Role != domain.MessageRoleAssistant {
+		if final == nil || final.Role != domain.MessageRoleAssistant || final.RunID != ref.RunID {
 			return unavailable()
 		}
 		if !historyHas(session.History, final.ID, ref.RunID) {
@@ -353,10 +363,8 @@ func verifyTerminalPublication(ref domain.RunRef, snap domain.RunSnapshot, sessi
 		// nothing: no message and no failure notice of this Run
 		// may appear in the session. Any publication is
 		// inconsistent stored state.
-		for i := range session.History {
-			if session.History[i].RunID == ref.RunID {
-				return unavailable()
-			}
+		if historyHasRun(session.History, ref.RunID) {
+			return unavailable()
 		}
 		for i := range session.FailureNotices {
 			if session.FailureNotices[i].Ref == ref {
@@ -367,17 +375,6 @@ func verifyTerminalPublication(ref domain.RunRef, snap domain.RunSnapshot, sessi
 	default:
 		return unavailable()
 	}
-}
-
-// historyHas reports whether the session history contains the
-// message with the given ID from the given Run.
-func historyHas(history []domain.Message, id, runID string) bool {
-	for i := range history {
-		if history[i].ID == id && history[i].RunID == runID {
-			return true
-		}
-	}
-	return false
 }
 
 // finalize turns a terminal Run snapshot into an outcome. It runs
@@ -633,31 +630,32 @@ func finalReply(snap domain.RunSnapshot) string {
 }
 
 // modelFailureError classifies a failed Run, preserving the safe
-// typed diagnostic when one exists. Precedence is fixed: a Run
-// deadline is a timeout, cancellation is a model failure, an
-// internal engine failure is an execution failure and a storage
-// failure is a storage failure; those take precedence over any
-// retained diagnostic. Any other engine failure (model, protocol)
-// reports the retained build/output diagnostic when one exists —
-// the wrapper clears it on every successful build, so a retained
-// diagnostic belongs to the invocation that failed the Run — with
-// its typed code (context_too_large, context_build_failed or
-// capacity_exceeded), never flattened into model_failed.
+// typed diagnostic when one exists. The classification is the
+// shared one in classifyTerminalFailure, so the dialogue path (T07)
+// maps the same terminal failure the same way. Precedence is
+// fixed: a timeout or cancellation takes precedence over any
+// retained diagnostic. A Run deadline and an invocation timeout
+// are both model_timeout; step-budget exhaustion is a generic
+// model failure, never a timeout; an internal engine failure is an
+// execution failure and a storage failure is a storage failure.
+// Any other engine failure (model, protocol) reports the retained
+// build/output diagnostic when one exists — the wrapper clears it
+// on every successful build, so a retained diagnostic belongs to
+// the invocation that failed the Run — with its typed code
+// (context_too_large, context_build_failed or capacity_exceeded),
+// never flattened into model_failed.
 func modelFailureError(snap domain.RunSnapshot, model *ContextModel) error {
-	if snap.Failure != nil {
-		switch snap.Failure.Code {
-		case domain.ErrorLimitExceeded:
-			if snap.Failure.Message == "run deadline exceeded" {
-				return creatorError(player.CodeModelTimeout, "creator run exceeded its deadline", snap.Ref, snap.Status)
-			}
-			return creatorError("model_failed", "creator run exhausted its step budget", snap.Ref, snap.Status)
-		case domain.ErrorCancelled:
-			return creatorError("model_failed", "creator run was cancelled", snap.Ref, snap.Status)
-		case domain.ErrorInternal:
-			return creatorError("execution_failed", "creator run failed internally", snap.Ref, snap.Status)
-		case domain.ErrorStorage:
-			return creatorError("storage_failed", "creator run failed on storage", snap.Ref, snap.Status)
-		}
+	switch classifyTerminalFailure(snap.Failure) {
+	case terminalFailureTimeout:
+		return creatorError(player.CodeModelTimeout, "creator run timed out", snap.Ref, snap.Status)
+	case terminalFailureCancelled:
+		return creatorError("model_failed", "creator run was cancelled", snap.Ref, snap.Status)
+	case terminalFailureInternal:
+		return creatorError("execution_failed", "creator run failed internally", snap.Ref, snap.Status)
+	case terminalFailureStorage:
+		return creatorError("storage_failed", "creator run failed on storage", snap.Ref, snap.Status)
+	case terminalFailureStepBudget:
+		return creatorError("model_failed", "creator run exhausted its step budget", snap.Ref, snap.Status)
 	}
 	if model != nil {
 		if diag := model.LastDiagnostic(); diag != nil {

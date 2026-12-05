@@ -145,6 +145,9 @@ func (r wireRequest) hasToolMessage() bool {
 //   - "creator huge reply" streams a ~2 MiB text answer: the
 //     ContextModel Run output bound (1 MiB) must fail the Run
 //     with the typed capacity outcome instead of retaining it.
+//   - "creator large reply" streams a ~900 KiB text answer that
+//     completes: a successful Run retaining a near-cap reply,
+//     for retained-representation measurement.
 //   - "fail please" returns a malformed chunk (protocol error).
 //   - "block please" holds the response open until the request
 //     context ends, which proves cancellation releases the provider
@@ -342,6 +345,20 @@ func answerRequest(raw []byte, n int) string {
 			b.WriteString(chunk)
 			written += len(chunk)
 		}
+		return b.String() + sseDoneFrame
+	case "creator large reply":
+		// Just under the 1 MiB Run output bound: a successful Run
+		// that retains a near-cap reply, for retained-
+		// representation measurement. The final chunk carries
+		// the "stop" finish reason the adapter requires before
+		// the terminal marker.
+		var b strings.Builder
+		chunk := sseChunk(`{"content":"`+strings.Repeat("x", 1024)+`"}`, `null`)
+		for written := 0; written < 900<<10; {
+			b.WriteString(chunk)
+			written += len(chunk)
+		}
+		b.WriteString(sseChunk(`{"content":""}`, `"stop"`))
 		return b.String() + sseDoneFrame
 	case "creator no proposal":
 		return sseTextAnswer("Just chatting.")

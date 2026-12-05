@@ -41,18 +41,45 @@ const (
 	// results. A call that would exceed the budget is rejected
 	// with a PublicError the model can act on.
 	MaxCreatorRunToolResultBytes = 1 * 1024 * 1024
-	// MaxCreatorRunRetainedBytes is the documented per-Run retained
-	// transcript budget for one creator Run: admitted input (16
-	// KiB) plus model output (MaxRunOutputBytes) plus tool results
-	// (MaxCreatorRunToolResultBytes) plus message, tool-call and
-	// notice framing overhead. It is the concrete cumulative
-	// admission/retention contract T10 enforces at the session
-	// level: a session retains at most its capped number of Runs
-	// times this budget, and admission past the session budget
-	// reports capacity_exceeded. No transcript is silently
-	// trimmed; over-budget Runs fail with the typed capacity
-	// outcome instead.
-	MaxCreatorRunRetainedBytes = 4 * 1024 * 1024
+	// CreatorRunRetainedReservationBytes is the conservative
+	// per-Run retention reservation for one creator Run, used by
+	// T10's session admission accounting. It is a reservation
+	// estimate, NOT a verified hard bound on what Axiom retains
+	// for a Run: no code in this service enforces it as a cap on
+	// stored bytes, and the store's retained representation also
+	// holds failure results, tool-call/message/step metadata and
+	// published history copies beyond the enforced caps.
+	//
+	// Basis: the enforced per-Run caps sum to about 2.02 MiB
+	// (admitted input 16 KiB + model output MaxRunOutputBytes
+	// 1 MiB + tool results MaxCreatorRunToolResultBytes 1 MiB),
+	// and the measured retained representations in
+	// TestCreatorRunRetainedRepresentation stay inside the
+	// reservation with room to spare: a small successful Run
+	// retains a 6,913 byte Run snapshot; a successful Run with a
+	// near-cap (~900 KiB) reply retains a 794,241 byte Run
+	// snapshot plus a 788,887 byte published history copy
+	// (1,583,128 bytes combined); a capacity-failed Run retains
+	// a 5,926 byte Run snapshot and a 0 byte session delta,
+	// because the engine commits no partial response on a
+	// stream error. The remaining headroom covers message,
+	// tool-call and step metadata, failure notices and the
+	// tool-result-heavy success case the caps already bound.
+	//
+	// T10 admission policy (T10 owns the gate; this constant is
+	// its accounting unit): a conversation retains at most 32
+	// model turn attempts (D7 §9 / persistence-api), so one
+	// session's quota is 32 reservations (128 MiB). Before
+	// admitting a Run, T10 checks reserved + one reservation
+	// against the quota and rejects with capacity_exceeded when
+	// the quota is exhausted — no Run is started, no model call
+	// is made. A reservation is released when its Run record is
+	// deleted (session deletion / idle-session deletion); an
+	// uncertain outcome keeps its reservation until terminally
+	// reconciled. History is never trimmed or compacted to make
+	// room, and retention never accumulates without bound: the
+	// quota, not compaction, is what stops growth.
+	CreatorRunRetainedReservationBytes = 4 * 1024 * 1024
 	// MaxSerializedRequestBytes bounds the actual serialized provider
 	// request body on the wire. It is enforced by the HTTP transport
 	// independent of DebugTrace, as a backstop against pathological

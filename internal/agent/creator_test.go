@@ -1020,6 +1020,16 @@ func TestVerifyTerminalPublication(t *testing.T) {
 		{"completed without final id", domain.RunSnapshot{Ref: ref, Status: domain.RunStatusCompleted, Transcript: completed.Transcript}, published, false},
 		{"completed final not in transcript", domain.RunSnapshot{Ref: ref, Status: domain.RunStatusCompleted, FinalMessageID: "m-missing", Transcript: []domain.Message{inputMsg}}, published, false},
 		{"completed final not published", completed, domain.SessionSnapshot{ID: "s1", History: []domain.Message{inputMsg}}, false},
+		// Wrong-final-Run: the transcript final is an assistant
+		// message from another Run (r2), while published history
+		// holds a message with the same ID from this Run (r1).
+		// The final itself must be this Run's message; matching
+		// an ID in history is not enough.
+		{"wrong final Run", domain.RunSnapshot{Ref: ref, Status: domain.RunStatusCompleted, FinalMessageID: "m-final", Transcript: []domain.Message{inputMsg, {ID: "m-final", RunID: "r2", Role: domain.MessageRoleAssistant, Text: "Other run."}}}, published, false},
+		// Active-other-Run: the session holds another Run's
+		// reservation. Under the host gate no Run may be active
+		// while a terminal Run is reconciled, not just this Run.
+		{"active other Run", completed, domain.SessionSnapshot{ID: "s1", ActiveRunID: "r2", History: published.History}, false},
 		{"failed clean", failed, empty, true},
 		{"failed with published history", failed, domain.SessionSnapshot{ID: "s1", History: []domain.Message{inputMsg}}, false},
 		{"failed with notice", failed, domain.SessionSnapshot{ID: "s1", FailureNotices: []domain.RunFailureNotice{{Ref: ref, Status: domain.RunStatusFailed}}}, false},
@@ -1138,6 +1148,9 @@ func TestCreatorModelFailurePreservesTypedDiagnostic(t *testing.T) {
 		{"no diagnostic", failed(domain.ErrorModel, "model invocation failed"), "", "model_failed"},
 		{"deadline beats diagnostic", failed(domain.ErrorLimitExceeded, "run deadline exceeded"), "context_too_large", "model_timeout"},
 		{"step budget", failed(domain.ErrorLimitExceeded, "run step budget exhausted"), "", "model_failed"},
+		{"invocation timeout", failed(domain.ErrorModel, "model invocation timed out"), "", "model_timeout"},
+		{"invocation timeout beats diagnostic", failed(domain.ErrorModel, "model invocation timed out"), "context_too_large", "model_timeout"},
+		{"invocation failure is not a timeout", failed(domain.ErrorModel, "model invocation failed"), "", "model_failed"},
 		{"cancelled beats diagnostic", failed(domain.ErrorCancelled, "run cancelled"), "context_too_large", "model_failed"},
 		{"internal", failed(domain.ErrorInternal, "fatal"), "", "execution_failed"},
 		{"storage", failed(domain.ErrorStorage, "run failed: storage error"), "", "storage_failed"},
@@ -1155,6 +1168,38 @@ func TestCreatorModelFailurePreservesTypedDiagnostic(t *testing.T) {
 				t.Fatalf("modelFailureError = %v, want creator %s", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestCreatorInvocationTimeoutIsModelTimeout verifies an
+// invocation-only timeout is classified model_timeout end to end: a
+// Run whose single model invocation exceeds its InvocationTimeout
+// fails with the pinned Axiom ErrorModel "model invocation timed
+// out", and modelFailureError maps that exact snapshot to
+// model_timeout (HTTP 504), not model_failed. The short
+// InvocationTimeout keeps the regression fast; the fixture holds the
+// response open until the invocation context ends.
+func TestCreatorInvocationTimeoutIsModelTimeout(t *testing.T) {
+	fixture := newFixtureServer(t)
+	rt := testRuntime(t, fixture, false)
+	handle, err := rt.StartRun(context.Background(), rt.CreatorModel(nil), testRegistry(t), domain.RunRequest{
+		SessionID: "s-inv-timeout",
+		Agent:     testCreatorAgent(),
+		Input:     "block please",
+		Limits:    &domain.RunLimits{MaxSteps: CreatorMaxSteps, Timeout: 30 * time.Second, InvocationTimeout: 200 * time.Millisecond},
+	})
+	if err != nil {
+		t.Fatalf("StartRun() = %v, want nil", err)
+	}
+	result := waitResult(t, handle)
+	if result.Status != domain.RunStatusFailed {
+		t.Fatalf("status = %s, want failed", result.Status)
+	}
+	if result.Failure == nil || result.Failure.Code != domain.ErrorModel || result.Failure.Message != "model invocation timed out" {
+		t.Fatalf("failure = %+v, want model_error \"model invocation timed out\"", result.Failure)
+	}
+	if err := modelFailureError(domain.RunSnapshot{Ref: result.Ref, Status: result.Status, Failure: result.Failure}, nil); !isCreatorError(err, "model_timeout") {
+		t.Fatalf("modelFailureError = %v, want creator model_timeout", err)
 	}
 }
 
@@ -1218,6 +1263,104 @@ func TestCreatorOutputBoundFailsRun(t *testing.T) {
 	defer cancel()
 	if _, err := env.store.ProposalByRequest(ctx, "sess-cap", "req-cap-1", env.requestHash(t, "creator huge reply")); !isProposalNotFound(err) {
 		t.Fatalf("ProposalByRequest = %v, want proposal_not_found (nothing persisted on a capacity failure)", err)
+	}
+}
+
+// TestCreatorRunRetainedRepresentation measures the retained
+// representation of one creator Run: the stored Run snapshot plus
+// the session-snapshot delta the Run publishes. The 4 MiB
+// reservation (CreatorRunRetainedReservationBytes) is a
+// conservative admission-accounting figure, not a bound the store
+// enforces, so this test verifies the measured representations stay
+// inside it — for a small successful Run, for a successful Run
+// retaining a near-cap reply (its published history copy retains
+// the reply a second time), and for a capacity-failed Run, whose
+// over-budget partial reply the engine discards instead of
+// retaining.
+func TestCreatorRunRetainedRepresentation(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+
+	measure := func(ref domain.RunRef) (runBytes, sessionBytes int) {
+		t.Helper()
+		snap, err := env.rt.GetRun(ctx, ref)
+		if err != nil {
+			t.Fatalf("GetRun(%+v) = %v, want nil", ref, err)
+		}
+		raw, err := json.Marshal(snap)
+		if err != nil {
+			t.Fatalf("marshal Run snapshot = %v, want nil", err)
+		}
+		runBytes = len(raw)
+		session, err := env.rt.LoadSession(ctx, ref.SessionID)
+		if err != nil {
+			t.Fatalf("LoadSession(%q) = %v, want nil", ref.SessionID, err)
+		}
+		raw, err = json.Marshal(session)
+		if err != nil {
+			t.Fatalf("marshal session snapshot = %v, want nil", err)
+		}
+		return runBytes, len(raw)
+	}
+
+	// Small successful Run: proposes and saves; publishes its
+	// final message to the session.
+	out := env.send(t, "sess-retained", "req-retained-1", "creator propose")
+	if out.Kind != CreatorOutcomeProposalSaved {
+		t.Fatalf("outcome kind = %s, want proposal_saved", out.Kind)
+	}
+	runBytes, sessionBytes := measure(out.Ref)
+	t.Logf("successful creator Run: Run snapshot %d bytes, session snapshot %d bytes", runBytes, sessionBytes)
+	if runBytes > 256*1024 {
+		t.Errorf("successful Run snapshot = %d bytes, want at most 256 KiB", runBytes)
+	}
+	if runBytes > CreatorRunRetainedReservationBytes {
+		t.Errorf("successful Run snapshot = %d bytes, want at most the %d byte reservation", runBytes, CreatorRunRetainedReservationBytes)
+	}
+
+	// Near-cap successful Run: the model answers with ~900 KiB of
+	// text, just under the 1 MiB output bound. The Run snapshot
+	// retains the reply, and the published history copy retains
+	// it a second time, so the per-Run retained representation
+	// is the Run snapshot plus the session delta.
+	large := env.send(t, "sess-retained-large", "req-retained-2", "creator large reply")
+	if large.Kind != CreatorOutcomeAnswer {
+		t.Fatalf("outcome kind = %s, want answer", large.Kind)
+	}
+	largeRunBytes, largeSessionBytes := measure(large.Ref)
+	t.Logf("near-cap creator Run: Run snapshot %d bytes, session snapshot %d bytes", largeRunBytes, largeSessionBytes)
+	if largeRunBytes < 512*1024 {
+		t.Errorf("near-cap Run snapshot = %d bytes, want more than 512 KiB (the near-cap reply must be retained)", largeRunBytes)
+	}
+	if largeRunBytes > CreatorRunRetainedReservationBytes {
+		t.Errorf("near-cap Run snapshot = %d bytes, want at most the %d byte reservation", largeRunBytes, CreatorRunRetainedReservationBytes)
+	}
+	if largeSessionBytes < 512*1024 {
+		t.Errorf("near-cap session snapshot = %d bytes, want more than 512 KiB (the published history copy must retain the reply)", largeSessionBytes)
+	}
+	if retained := largeRunBytes + largeSessionBytes; retained > CreatorRunRetainedReservationBytes {
+		t.Errorf("near-cap retained representation = %d bytes (Run snapshot + session delta), want at most the %d byte reservation", retained, CreatorRunRetainedReservationBytes)
+	}
+
+	// Capacity-failed Run: the model streams ~2 MiB, the wrapper
+	// trips the 1 MiB output bound, the Run fails with
+	// capacity_exceeded. The engine commits no partial response
+	// on a stream error, so the near-cap partial reply is not
+	// retained; under Isolate the failure publishes nothing to
+	// the session history.
+	err := env.sendErr(t, "sess-retained", "req-retained-3", "creator huge reply")
+	var cerr *CreatorError
+	if !errors.As(err, &cerr) || cerr.Code != "capacity_exceeded" {
+		t.Fatalf("SendMessage = %v, want creator capacity_exceeded", err)
+	}
+	failRunBytes, failSessionBytes := measure(cerr.RunRef)
+	t.Logf("capacity-failed creator Run: Run snapshot %d bytes, session snapshot %d bytes (delta %d bytes)", failRunBytes, failSessionBytes, failSessionBytes-sessionBytes)
+	if failRunBytes > 256*1024 {
+		t.Errorf("capacity-failed Run snapshot = %d bytes, want at most 256 KiB (the over-budget partial reply must not be retained)", failRunBytes)
+	}
+	if delta := failSessionBytes - sessionBytes; delta > 64*1024 {
+		t.Errorf("capacity-failed session delta = %d bytes, want at most 64 KiB", delta)
 	}
 }
 
