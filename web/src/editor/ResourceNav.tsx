@@ -186,7 +186,7 @@ export function ResourceNav({
         {sorted(Object.keys(definition.variables)).map((id) => (
           <Item
             key={id}
-            label={`${id} (${definition.variables[id].type})`}
+            label={`${id} (${t(definition.variables[id].type)})`}
             selected={isSelected(selection, { kind: "variable", id })}
             onSelect={() => onSelect({ kind: "variable", id })}
           />

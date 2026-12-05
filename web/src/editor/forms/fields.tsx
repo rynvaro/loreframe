@@ -93,7 +93,7 @@ export function AssetKeySelect({
           onChange(next === "" ? undefined : next);
         }}
       >
-        {allowEmpty ? <option value="">{emptyLabel ?? "None"}</option> : null}
+        {allowEmpty ? <option value="">{emptyLabel ?? t("None")}</option> : null}
         {keys.map((key) => {
           const ref = assetRefs[key];
           const meta = byCatalogId.get(ref.catalogId);

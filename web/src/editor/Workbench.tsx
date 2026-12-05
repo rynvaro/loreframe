@@ -145,6 +145,10 @@ export function Workbench({ navigation, sessionCleanup }: {
       const request = ++worksLoad.current;
       setWorksLoading(true);
       setWorksError(null);
+      if (!cursor) {
+        setWorksCursor(undefined);
+        setWorksHasMore(false);
+      }
       try {
         const page = await client.listWorks(LIST_PAGE_SIZE, cursor);
         if (request !== worksLoad.current) return;
@@ -207,8 +211,8 @@ export function Workbench({ navigation, sessionCleanup }: {
       };
     }, uncertain => window.confirm(uncertain
       ? forRoute ? copy.leaveRisk
-        : "Session creation may have succeeded. Without a returned ID, a session may remain allocated until idle expiry. Abandon the pending or unknown creation and leave?"
-      : copy.leavePlay)), [copy.leaveRisk, copy.leavePlay]);
+        : t("Session creation may have succeeded. Without a returned ID, a session may remain allocated until idle expiry. Abandon the pending or unknown creation and leave?")
+      : copy.leavePlay)), [copy.leaveRisk, copy.leavePlay, t]);
 
   const requireClean = useCallback(
     (
@@ -326,6 +330,9 @@ export function Workbench({ navigation, sessionCleanup }: {
       if (!coordinator.leaveForNewWork()) return;
       resetEntryPresentation();
       setShowCreate(false);
+      // Refresh the authoritative first page after the save/discard guard
+      // accepts departure. Saves, applies and restores may change metadata.
+      void loadWorks();
     },
     "Save or discard your edits before returning to your stories.",
     { sessionDeparture: "work" },
@@ -538,7 +545,7 @@ export function Workbench({ navigation, sessionCleanup }: {
     >
       {worksError ? (
         <p className="ed-status ed-status-error" role="alert">
-          {t("Could not list works:")} {worksError}
+          {t("Could not list works:")} {studioStatus(t, worksError)}
         </p>
       ) : null}
       {loadError ? (
@@ -601,6 +608,7 @@ export function Workbench({ navigation, sessionCleanup }: {
               client={client}
               workId={openWorkId}
               revisionId={playRevisionId}
+              statusText={(message) => studioStatus(t, message)}
               onClose={() => {
                 if (playEntryRef.current !== activePlayEntry) return;
                 playEntryRef.current = null;

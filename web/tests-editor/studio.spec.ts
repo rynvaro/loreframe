@@ -92,3 +92,120 @@ test.describe("Studio on a touch viewport", () => {
     expect(before.title).toBe("The Lantern Room");
   });
 });
+
+test("returning to My stories refreshes saved titles but never shows an abandoned draft", async ({ page, request }) => {
+  const oldTitle = "Library metadata fixture";
+  await seed(request, oldTitle);
+  await page.goto("/studio");
+  const openCard = async (title: string) => page.getByRole("listitem")
+    .filter({ has: page.getByRole("heading", { name: title, exact: true }) })
+    .getByRole("button", { name: "Continue editing" }).click();
+  const field = page.getByRole("textbox", { name: "Title", exact: true });
+  const openTitle = async () => page.getByRole("button", { name: "Title", exact: true }).click();
+  const library = page.getByRole("button", { name: "My stories", exact: true });
+  const savedTitle = "Saved card title";
+  await openCard(oldTitle);
+  await openTitle();
+  await field.fill(savedTitle);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText(/Saved as revision/)).toBeVisible();
+  await library.click();
+  await expect(page.getByRole("heading", { name: savedTitle, exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: oldTitle, exact: true })).toHaveCount(0);
+
+  await openCard(savedTitle);
+  await openTitle();
+  await field.fill("Discarded card draft");
+  await library.click();
+  await page.getByRole("button", { name: "Discard and continue" }).click();
+  await expect(page.getByRole("heading", { name: savedTitle, exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Discarded card draft", exact: true })).toHaveCount(0);
+
+  await openCard(savedTitle);
+  await openTitle();
+  await field.fill("Saved on departure");
+  await library.click();
+  await page.getByRole("button", { name: "Save and continue" }).click();
+  await expect(page.getByRole("heading", { name: "Saved on departure", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: savedTitle, exact: true })).toHaveCount(0);
+});
+
+test("Studio localizes invalid numeric and JSON input without changing the draft", async ({ page, request }) => {
+  const { workId, revisionId } = await seed(request, "Local validation fixture");
+  const edited = await request.post(`/api/works/${workId}/revisions`, { data: {
+    requestId: randomUUID(), baseRevisionId: revisionId,
+    operations: [{ op: "upsert_variable", id: "counter", variable: { type: "integer", default: 0 } }],
+  } });
+  expect(edited.ok(), await edited.text()).toBeTruthy();
+  await page.goto("/studio");
+  await page.getByLabel("Work:").selectOption(workId);
+  await page.getByRole("button", { name: "counter (integer)", exact: true }).click();
+  await page.getByRole("textbox", { name: "Default (JSON literal)", exact: true }).fill("1.25");
+  await expect(page.getByText("expected a safe integer, got 1.25", { exact: true })).toBeVisible();
+  await page.getByLabel("Language").selectOption("zh-CN");
+  const value = page.getByRole("textbox", { name: "默认值（JSON 字面量）", exact: true });
+  await expect(value).toHaveValue("1.25");
+  await expect(page.getByText("需要安全整数，当前输入为 1.25")).toBeVisible();
+  await value.fill("bad-json");
+  await expect(page.getByText("不是有效的 JSON：bad-json")).toBeVisible();
+  await value.fill("");
+  await expect(page.getByText("必须填写值", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+});
+
+test("Studio asks about leaving a pending play entry in the current locale", async ({ page, request }) => {
+  const { workId } = await seed(request, "Pending play confirmation");
+  await page.goto("/studio");
+  await page.getByLabel("Work:").selectOption(workId);
+  let received!: () => void;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { received = resolve; });
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/play-sessions", async route => {
+    const response = await route.fetch();
+    received();
+    await hold;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await page.getByRole("button", { name: "Play story", exact: true }).click();
+  await pending;
+  try {
+    await page.getByLabel("Language").selectOption("zh-CN");
+    let warning = "";
+    page.once("dialog", async dialog => { warning = dialog.message(); await dialog.dismiss(); });
+    await page.getByRole("button", { name: "我的故事", exact: true }).click();
+    expect(warning).toContain("确定放弃创建并离开吗");
+    await expect(page.getByText("正在创建游玩会话…", { exact: true })).toBeVisible();
+  } finally { release(); }
+  await expect(page.getByText(/游玩会话 .*对话会话/)).toBeVisible();
+});
+
+test("Studio translates a committed-but-unread save and keeps the revision through locale change", async ({ page, request }) => {
+  const { workId } = await seed(request, "Unread head fixture");
+  await page.goto("/studio");
+  await page.getByLabel("Work:").selectOption(workId);
+  await page.getByRole("button", { name: "Title", exact: true }).click();
+  await page.getByRole("textbox", { name: "Title", exact: true }).fill("Committed by the server");
+  let committed = "";
+  let failedHeadRead = false;
+  await page.route(`**/api/works/${workId}/revisions`, async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    const response = await route.fetch();
+    committed = (await response.json()).revisionId;
+    await route.fulfill({ response });
+  });
+  await page.route(`**/api/works/${workId}`, route => {
+    if (!committed || failedHeadRead) return route.continue();
+    failedHeadRead = true;
+    return route.fulfill({ status: 503, json: { error: { code: "execution_failed", message: "fixture read failure" } } });
+  });
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText(/The save committed, but the current head could not be read/)).toBeVisible();
+  expect(committed).toMatch(/^rev_/);
+  await page.getByLabel("Language").selectOption("zh-CN");
+  await expect(page.getByText(/保存已提交，但无法读取当前版本/)).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: committed })).toContainText("fixture read failure");
+  await page.getByRole("button", { name: "重载当前版本", exact: true }).click();
+  await expect(page.getByText(`已重载当前版本 ${committed}。`, { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Committed by the server", exact: true })).toBeVisible();
+});

@@ -16,7 +16,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
           <li key={revision.revisionId}>
             <span>
               {revision.title} — {t(revision.source)}
-              {revision.revisionId === headRevisionId ? " (head)" : ""}
+              {revision.revisionId === headRevisionId ? " " + t("(head)") : ""}
               <br />
               <span className="ed-status">{revision.createdAt}</span>
             </span>
@@ -46,7 +46,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
           </h3>
           <p className="ed-status">
             {t("Source") + " "}{t(selected.source)}{t("; parent")}{" "}
-            {selected.parentRevisionId ?? "none"}{t("; created")}{" "}
+            {selected.parentRevisionId ?? t("none")}{t("; created")}{" "}
             {selected.createdAt}.
           </p>
           <p className="ed-status">

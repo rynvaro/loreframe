@@ -1,8 +1,7 @@
-import { studioStatus, useStudioText } from "../studio-copy";
+import { studioOperation, studioStatus, useStudioText } from "../studio-copy";
 import type { ReactNode } from "react";
 import type { RevisionDetail } from "../../api";
 import type { CleanupFailure } from "../../sessions/cleanup";
-import { describeHeadOperation } from "../domain/head-operation";
 import type { EditorSnapshot } from "../domain/workbench-state";
 
 type Status = Pick<EditorSnapshot,
@@ -55,7 +54,7 @@ export function RevisionStatus({
       ) : null}
       {recovery.kind === "unknown" ? (
         <p className="ed-status ed-status-error" role="alert">
-          {t("Unresolved") + " "}{describeHeadOperation(recovery.operation)}{t(": the response was lost. The outcome is unknown — the request may have committed. Retry the exact request, or abandon it. Abandoning does not roll it back; reload the head to reconcile.")}{" "}
+          {t("Unresolved") + " "}{studioOperation(t, recovery.operation)}{t(": the response was lost. The outcome is unknown — the request may have committed. Retry the exact request, or abandon it. Abandoning does not roll it back; reload the head to reconcile.")}{" "}
           <button
             type="button"
             className="ed-button"
@@ -96,7 +95,7 @@ export function RevisionStatus({
       ) : null}
       {recovery.kind === "sync-required" ? (
         <p className="ed-status" role="status">
-          {t("Head sync required:") + " "}{recovery.reason}
+          {t("Head sync required:") + " "}{studioStatus(t, recovery.reason)}
         </p>
       ) : null}
       {committedRevisionId ? (
@@ -106,7 +105,7 @@ export function RevisionStatus({
       {cleanupFailure ? (
         <p className="ed-status ed-status-error" role="alert">
           {t("Could not close the") + " "}{t(cleanupFailure.kind)} {" " + t("session")}{" "}
-          {cleanupFailure.sessionId}: {cleanupFailure.message}{t(". The session may still be alive on the server.")}{" "}
+          {cleanupFailure.sessionId}: {studioStatus(t, cleanupFailure.message)}{t(". The session may still be alive on the server.")}{" "}
           <button
             type="button"
             className="ed-button"

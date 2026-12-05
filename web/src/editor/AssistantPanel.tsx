@@ -53,7 +53,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
           >
             <strong>{t({ user: "You", assistant: "Copilot", system: "System" }[message.role])}:</strong>
             {message.role === "assistant" ? <AssistantMarkdown text={message.text} /> :
-              <div className="studio-message-plain">{message.text}</div>}
+              <div className="studio-message-plain">{message.role === "system" ? studioStatus(t, message.text) : message.text}</div>}
           </div>
         ))}
       </div>

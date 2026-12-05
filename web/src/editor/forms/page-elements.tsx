@@ -263,7 +263,7 @@ export function ElementForm({
             <span>{t("Rectangle (normalized, 0–1)")}</span>
             <span className="ed-field-hint">
               {t("x/y nonnegative, width/height positive, x+width and y+height at most 1.")}{pageLayout === "chat"
-                ? " Chat layout does not use rectangles; remove it to convert."
+                ? " " + t("Chat layout does not use rectangles; remove it to convert.")
                 : ""}
             </span>
           </div>
