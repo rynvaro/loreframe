@@ -181,7 +181,7 @@ Use the platform to create the required reference work and perform all AC-01–0
 
 ### T15 — Product UI/UX refinement and localization
 
-See [D9 product UI design](product-ui.md) and #45. After T16, implement independent default player gallery and Studio, English/Chinese platform localization and product-quality presentation through #52–#54. T15 is a tracking gate; close after all children merge, regression and maintainer visual acceptance before T14.
+See [D9 product UI design](product-ui.md) and #45. After T16, implement independent default player gallery and Studio, English/Chinese platform localization and product-quality presentation through #52–#54. T15.1 includes D9's narrowly scoped Go static-shell routing, read-only direct entry/reload, explicit session start, guarded in-app navigation and documented best-effort unload limits; no business API changes. T15 is a tracking gate; close after all children merge, regression and maintainer visual acceptance before T14.
 
 ### T16 — Frontend architecture refactoring
 
