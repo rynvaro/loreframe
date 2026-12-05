@@ -91,7 +91,7 @@ Avoid cyclic imports. The composition root wires concrete implementations into n
 
 ![Implementation dependencies](../assets/diagrams/implementation-dependencies.svg)
 
-T01–T14 are stable planning IDs. The linked GitHub Issues in the table are the implementation backlog; each issue records its actual prerequisites and applicable acceptance checks. A dependency may be satisfied by a reviewed stable contract where expressly noted; otherwise it means the implementation is merged and verified. Milestone groupings in the roadmap are verification gates, not mandatory serial phases.
+T01–T15 are stable planning IDs; T15 was added after product inspection and executes before T14. The linked GitHub Issues in the table are the implementation backlog; each issue records its actual prerequisites and applicable acceptance checks. A dependency may be satisfied by a reviewed stable contract where expressly noted; otherwise it means the implementation is merged and verified. Milestone groupings in the roadmap are verification gates, not mandatory serial phases.
 
 | ID | Issue title | Prerequisites | Main requirement/check references |
 | --- | --- | --- | --- |
@@ -108,7 +108,8 @@ T01–T14 are stable planning IDs. The linked GitHub Issues in the table are the
 | [T11 / #20](https://github.com/rynvaro/loreframe/issues/20) | Shared frontend renderer | T02, reviewed T05 PageView contract | R-01–12 |
 | [T12 / #21](https://github.com/rynvaro/loreframe/issues/21) | Work editor frontend | T09, T10, T11 | E-01–15, R-12 |
 | [T13 / #22](https://github.com/rynvaro/loreframe/issues/22) | Player frontend | T10, T11 | FR-04–07, R-04–08, P-14–16, R-12 |
-| [T14 / #23](https://github.com/rynvaro/loreframe/issues/23) | End-to-end acceptance and delivery | T12, T13 | AC-01–07, AI-14, R-12, full regression |
+| [T14 / #23](https://github.com/rynvaro/loreframe/issues/23) | End-to-end acceptance and delivery | T12, T13, T15 | AC-01–07, AI-14, R-12, full regression |
+| [T15 / #45](https://github.com/rynvaro/loreframe/issues/45) | Product UI/UX refinement and localization | T12, T13 | D9, visual/usability approval, full regression |
 
 All 74 module-level checks (R-01–12, P-01–17, E-01–15, AI-01–16, S-01–14) remain authoritative in their source documents. Mapping above assigns primary implementation/verification responsibilities; a check can require several layers and is not declared passed by implementing only one layer.
 
@@ -168,6 +169,10 @@ Implement play selected revision, session controller, shared renderer, feed, act
 
 Use the platform to create the required reference work and perform all AC-01–07 flows. Supply approved story artwork and anchors as data, not source changes; retain initial, scene, local interaction and final worldbook revisions. Exercise both worldbook match and miss with actual outgoing model messages, failure recovery and historical playback/reopen. Run full regression, startup/restart verification and mobile browser checks. Provide runnable source, config/verification instructions, concise one-to-two-page architecture summary plus diagram, two design tradeoffs, new-scene extension example and truthful recording or screenshot evidence. Do not commit private assessment materials or model credentials. No mocked output presented as real provider success. Verify integrated editor/player appearance consistency, persistence after reload, system preference, keyboard/touch access and unchanged scene artwork/geometry in both themes (R-12).
 
+### T15 — Product UI/UX refinement and localization
+
+See [D9 product UI design](product-ui.md) and #45. Provide independent default player gallery and creator studio, English/Chinese platform localization and product-quality presentation without changing domain/runtime contracts. T15 must merge and pass regression/visual acceptance before T14.
+
 ### Integration handoff after T01–T06
 
 The merged foundations ([T01](https://github.com/rynvaro/loreframe/pull/25), [T02](https://github.com/rynvaro/loreframe/pull/26), [T03](https://github.com/rynvaro/loreframe/pull/31), [T04](https://github.com/rynvaro/loreframe/pull/33), [T05](https://github.com/rynvaro/loreframe/pull/32), [T06](https://github.com/rynvaro/loreframe/pull/27)) establish the following implementation handoff. This narrows integration work to the accepted D3–D7 contracts rather than introducing new infrastructure.
@@ -213,7 +218,8 @@ Suggested readiness waves (not effort or delivery estimates):
 | 5 | T08, T09 | Creator integration and work HTTP use completed foundations. |
 | 6 | T10 | Integrate session APIs and authoritative outcomes. |
 | 7 | T12, T13 | Independent editor/player controllers reuse common API/renderer. |
-| 8 | T14 | Real end-to-end product acceptance. |
+| 8 | T15 | Product presentation, independent entry points and localization. |
+| 9 | T14 | Real end-to-end product acceptance. |
 
 The readiness waves describe dependency constraints, not mandatory concurrency. Contract-only parallelism is allowed for T11 after T05's reviewed view contract and for the manual portion of T12 after T09. After the four merged integration PRs, the maintainer chose serial execution T10 → T12 → T13 → T14 to avoid shared-contract drift. Each task syncs with merged main, implements, verifies and passes review before the next starts. This execution choice does not add dependency edges or change scope.
 
@@ -245,4 +251,4 @@ Defer all previously excluded functionality. Single-user loopback deployment wit
 
 The design documents were reviewed for the main ownership and data contracts, requirement/check coverage and dependency planning. Creator API session identity is the host-generated Axiom SessionID, so a persisted proposal can be found directly by source_session_id plus request_id after restart; player session identity remains distinct from its dialogue identity. Session creation idempotency is explicitly bounded by retained process-local creation records; closing never resurrects an old session. Exact Go/TypeScript DTOs, SQLite migration SQL, provider schema and enforceable cumulative budgets are implementation deliverables, not additional speculative design stages. PR #1 established the accepted baseline; scoped follow-up refinements are tracked separately, without a new design stage. The cross-document contract pass aligns session closing, request identity, proposal outcomes, preview selection and work/asset references. Local verification replaces hosted CI. Implementation verification and final rendered-diagram inspection remain outstanding.
 
-All fourteen implementation issues have been created with their prerequisite links. Implementation has been authorized; T01–T11 are merged. Remaining serial execution: T12 → T13 → T14. Track current execution and verification in the linked issues and reviewed PRs, and use the roadmap for aggregate progress. Do not interpret completed task scope as passing all cross-layer checks.
+All fifteen implementation issues have been created with their prerequisite links. T01–T13 are merged; the maintainer reported combined-main regression passed at b177a06. Remaining serial execution: T15 → T14, following D9 review. Track current execution and verification in the linked issues and reviewed PRs, and use the roadmap for aggregate progress. Do not interpret completed task scope as passing all cross-layer checks.
