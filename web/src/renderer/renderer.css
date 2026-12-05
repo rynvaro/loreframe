@@ -1,0 +1,206 @@
+/* Renderer presentation (D3 sections 4, 6 and 8.1). Restrained
+   modern workbench: neutral low-saturation surfaces, a single accent,
+   system sans-serif typography, modest corner radii, lightweight
+   borders. All colors come from the shared semantic tokens; no
+   component hard-codes a theme color, and no filter is applied to
+   authored artwork. */
+
+.lf-page {
+  background: var(--lf-bg);
+  color: var(--lf-text);
+  border: 1px solid var(--lf-border);
+  border-radius: var(--lf-radius);
+  padding: var(--lf-space-3);
+}
+
+.lf-page-header {
+  display: flex;
+  align-items: baseline;
+  gap: var(--lf-space-2);
+  margin: 0 0 var(--lf-space-3);
+}
+
+.lf-page-title {
+  font-size: 1.25rem;
+  font-weight: 600;
+  margin: 0;
+}
+
+.lf-page-subtitle {
+  color: var(--lf-text-muted);
+  font-size: 0.875rem;
+}
+
+.lf-chat-feed {
+  background: var(--lf-surface);
+  border: 1px solid var(--lf-border);
+  border-radius: var(--lf-radius);
+  min-height: 8rem;
+  padding: var(--lf-space-3);
+}
+
+.lf-chat-feed-empty {
+  color: var(--lf-text-muted);
+}
+
+.lf-flow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lf-space-2);
+  margin-top: var(--lf-space-3);
+}
+
+.lf-composer {
+  margin-top: var(--lf-space-3);
+}
+
+.lf-scene {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--lf-border);
+  border-radius: var(--lf-radius);
+  background: var(--lf-surface-muted);
+}
+
+.lf-scene-background {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+}
+
+.lf-element {
+  position: absolute;
+}
+
+.lf-button {
+  appearance: none;
+  background: var(--lf-surface);
+  color: var(--lf-text);
+  border: 1px solid var(--lf-border);
+  border-radius: var(--lf-radius-small);
+  cursor: pointer;
+  font: inherit;
+  padding: var(--lf-space-2) var(--lf-space-3);
+}
+
+.lf-button:hover:not(:disabled) {
+  border-color: var(--lf-accent);
+}
+
+.lf-button:disabled {
+  color: var(--lf-disabled);
+  cursor: not-allowed;
+}
+
+.lf-button:focus-visible {
+  outline: 2px solid var(--lf-focus);
+  outline-offset: 2px;
+}
+
+.lf-button-accent {
+  background: var(--lf-accent);
+  border-color: var(--lf-accent);
+  color: var(--lf-on-accent);
+}
+
+.lf-hotspot {
+  appearance: none;
+  background: transparent;
+  border: 2px solid transparent;
+  border-radius: var(--lf-radius-small);
+  cursor: pointer;
+  font: inherit;
+  padding: 0;
+}
+
+.lf-hotspot:hover:not(:disabled) {
+  border-color: var(--lf-accent);
+}
+
+.lf-hotspot:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.lf-hotspot:focus-visible {
+  outline: 2px solid var(--lf-focus);
+  outline-offset: 2px;
+}
+
+.lf-hotspot-label {
+  background: var(--lf-surface-elevated);
+  border: 1px solid var(--lf-border);
+  border-radius: var(--lf-radius-small);
+  color: var(--lf-text);
+  display: inline-block;
+  font-size: 0.875rem;
+  padding: var(--lf-space-1) var(--lf-space-2);
+}
+
+.lf-hotspot:disabled .lf-hotspot-label {
+  color: var(--lf-disabled);
+}
+
+.lf-hotspot-marker {
+  pointer-events: none;
+}
+
+.lf-image-element {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+}
+
+.lf-text-element {
+  margin: 0;
+  color: var(--lf-text);
+}
+
+.lf-text-element-flow {
+  background: var(--lf-surface);
+  border: 1px solid var(--lf-border);
+  border-radius: var(--lf-radius-small);
+  padding: var(--lf-space-2) var(--lf-space-3);
+}
+
+.lf-missing {
+  align-items: center;
+  background: var(--lf-surface-muted);
+  border: 1px dashed var(--lf-border);
+  border-radius: var(--lf-radius-small);
+  color: var(--lf-text-muted);
+  display: flex;
+  justify-content: center;
+  min-height: 2.5rem;
+  padding: var(--lf-space-2);
+  text-align: center;
+}
+
+.lf-scene-error {
+  align-items: center;
+  background: var(--lf-surface);
+  border: 1px solid var(--lf-error);
+  border-radius: var(--lf-radius);
+  color: var(--lf-error);
+  display: flex;
+  min-height: 8rem;
+  justify-content: center;
+  padding: var(--lf-space-3);
+  text-align: center;
+}
+
+.lf-error {
+  background: var(--lf-surface);
+  border: 1px solid var(--lf-error);
+  border-radius: var(--lf-radius);
+  color: var(--lf-error);
+  padding: var(--lf-space-3);
+}
+
+.lf-selected {
+  outline: 2px solid var(--lf-accent);
+  outline-offset: 2px;
+}

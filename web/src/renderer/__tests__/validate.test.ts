@@ -1,0 +1,158 @@
+import { describe, expect, it } from "vitest";
+import { parsePageView, PageViewError } from "../validate";
+import chatFixture from "../fixtures/chat.json";
+import shopFixture from "../fixtures/shop.json";
+import nookFixture from "../fixtures/reading-nook.json";
+import marketFixture from "../fixtures/market-stall.json";
+
+function expectInvalid(value: unknown, pathFragment: string): void {
+  let caught: unknown;
+  try {
+    parsePageView(value);
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(PageViewError);
+  expect((caught as PageViewError).path).toContain(pathFragment);
+}
+
+describe("parsePageView", () => {
+  it("accepts the merged golden fixtures", () => {
+    expect(parsePageView(chatFixture).page.id).toBe("chat");
+    expect(parsePageView(shopFixture).page.id).toBe("shop");
+  });
+
+  it("accepts the independent fixtures", () => {
+    expect(parsePageView(nookFixture).page.id).toBe("nook");
+    expect(parsePageView(marketFixture).page.id).toBe("market");
+  });
+
+  it("rejects non-objects", () => {
+    expectInvalid(null, "$");
+    expectInvalid([], "$");
+    expectInvalid("chat", "$");
+  });
+
+  it("rejects unknown top-level fields and wrong schema versions", () => {
+    expectInvalid({ ...chatFixture, debug: true }, "$");
+    expectInvalid({ ...chatFixture, schemaVersion: 2 }, "schemaVersion");
+  });
+
+  it("rejects missing revision and bad state sequences", () => {
+    expectInvalid({ ...chatFixture, revisionId: "" }, "revisionId");
+    const { revisionId, ...withoutRevision } = chatFixture;
+    void revisionId;
+    expectInvalid(withoutRevision, "revisionId");
+    expectInvalid({ ...chatFixture, stateSequence: -1 }, "stateSequence");
+    expectInvalid({ ...chatFixture, stateSequence: 1.5 }, "stateSequence");
+  });
+
+  it("rejects unknown layout kinds and forbidden layout fields", () => {
+    const grid = structuredClone(chatFixture);
+    (grid.page.layout as { kind: string }).kind = "grid";
+    expectInvalid(grid, "layout.kind");
+    const chatWithBackground = structuredClone(chatFixture);
+    (chatWithBackground.page.layout as Record<string, unknown>).backgroundAssetId = "x";
+    expectInvalid(chatWithBackground, "layout");
+    const sceneWithCharacter = structuredClone(shopFixture);
+    (sceneWithCharacter.page.layout as Record<string, unknown>).characterId = "keeper";
+    expectInvalid(sceneWithCharacter, "layout");
+  });
+
+  it("rejects scene layouts without a valid aspect ratio", () => {
+    const noRatio = structuredClone(shopFixture);
+    delete (noRatio.page.layout as Record<string, unknown>).aspectRatio;
+    expectInvalid(noRatio, "aspectRatio");
+    const zeroRatio = structuredClone(shopFixture);
+    (zeroRatio.page.layout as Record<string, unknown>).aspectRatio = 0;
+    expectInvalid(zeroRatio, "aspectRatio");
+  });
+
+  it("rejects chat layouts without character display data", () => {
+    const { character, ...withoutCharacter } = chatFixture;
+    void character;
+    expectInvalid(withoutCharacter, "character");
+  });
+
+  it("rejects unknown element kinds and unknown element fields", () => {
+    const video = structuredClone(chatFixture);
+    (video.page.elements[0] as Record<string, unknown>).kind = "video";
+    expectInvalid(video, "elements[0].kind");
+    const extra = structuredClone(chatFixture);
+    (extra.page.elements[0] as Record<string, unknown>).foo = 1;
+    expectInvalid(extra, "elements[0]");
+  });
+
+  it("rejects elements carrying actionId", () => {
+    const withAction = structuredClone(chatFixture);
+    (withAction.page.elements[0] as Record<string, unknown>).actionId = "go_shop";
+    expectInvalid(withAction, "elements[0]");
+  });
+
+  it("rejects missing required element fields", () => {
+    const noLabel = structuredClone(chatFixture);
+    delete (noLabel.page.elements[0] as Record<string, unknown>).label;
+    expectInvalid(noLabel, "elements[0].label");
+    const noAsset = structuredClone(shopFixture);
+    delete (noAsset.page.elements[1] as Record<string, unknown>).assetId;
+    expectInvalid(noAsset, "elements[1].assetId");
+  });
+
+  it("rejects unsupported kind/layout combinations", () => {
+    const hotspotInChat = structuredClone(chatFixture);
+    Object.assign(hotspotInChat.page.elements[0], {
+      kind: "hotspot",
+      rect: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 },
+    });
+    expectInvalid(hotspotInChat, "elements[0]");
+  });
+
+  it("rejects prohibited and missing rects", () => {
+    const rectInChat = structuredClone(chatFixture);
+    (rectInChat.page.elements[0] as Record<string, unknown>).rect = {
+      x: 0.1,
+      y: 0.1,
+      width: 0.2,
+      height: 0.2,
+    };
+    expectInvalid(rectInChat, "elements[0].rect");
+    const noRectHotspot = structuredClone(shopFixture);
+    delete (noRectHotspot.page.elements[0] as Record<string, unknown>).rect;
+    expectInvalid(noRectHotspot, "elements[0].rect");
+  });
+
+  it("rejects invalid rects", () => {
+    const cases: Array<Record<string, unknown>> = [
+      { x: -0.1, y: 0.1, width: 0.2, height: 0.2 },
+      { x: 0.9, y: 0.1, width: 0.2, height: 0.2 },
+      { x: 0.1, y: 0.1, width: 0, height: 0.2 },
+      { x: 0.1, y: 0.9, width: 0.2, height: 0.2 },
+    ];
+    for (const rect of cases) {
+      const view = structuredClone(shopFixture);
+      (view.page.elements[0] as Record<string, unknown>).rect = rect;
+      expectInvalid(view, "elements[0].rect");
+    }
+  });
+
+  it("rejects duplicate element ids and non-boolean visibility", () => {
+    const duplicate = structuredClone(shopFixture);
+    duplicate.page.elements.push({ ...duplicate.page.elements[2] });
+    expectInvalid(duplicate, "elements[3].id");
+    const badVisible = structuredClone(chatFixture);
+    (badVisible.page.elements[0] as Record<string, unknown>).visible = "yes";
+    expectInvalid(badVisible, "elements[0].visible");
+  });
+
+  it("rejects enabled on display-only kinds", () => {
+    const enabledImage = structuredClone(shopFixture);
+    (enabledImage.page.elements[1] as Record<string, unknown>).enabled = true;
+    expectInvalid(enabledImage, "elements[1]");
+  });
+
+  it("rejects malformed asset metadata", () => {
+    const badAsset = structuredClone(shopFixture);
+    (badAsset.assets as Record<string, Record<string, unknown>>).shop_art.width = 0;
+    expectInvalid(badAsset, "assets.shop_art.width");
+  });
+});

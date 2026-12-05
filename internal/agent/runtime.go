@@ -19,21 +19,13 @@ import (
 // gets a fresh Kernel bound at construction time, and the Store
 // serializes admission per Session. A Runtime is safe for concurrent
 // use.
-//
-// The creator model is a second provider-model instance built
-// without a trace store: creator Runs never capture debug traces,
-// fail-closed until T10 redaction safety lands. Character Runs use
-// the traced model when DebugTrace is enabled. Both models share the
-// configuration and enforce the serialized-request bound; only the
-// capture differs.
 type Runtime struct {
-	cfg          ProviderConfig
-	store        store.Store
-	deleter      store.SessionDeleter
-	model        *openai.Model
-	creatorModel *openai.Model
-	traces       *TraceStore
-	empty        *tool.StaticRegistry
+	cfg     ProviderConfig
+	store   store.Store
+	deleter store.SessionDeleter
+	model   *openai.Model
+	traces  *TraceStore
+	empty   *tool.StaticRegistry
 }
 
 // NewRuntime builds the integration from cfg and fails configuration
@@ -59,24 +51,13 @@ func NewRuntime(cfg ProviderConfig) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The creator model never captures traces: creator Runs carry
-	// authored work content the trace redaction review (T10) has
-	// not cleared yet, so the fail-closed policy is enforced by
-	// construction, not by a flag a caller could forget. The
-	// serialized-request bound still applies: it is independent of
-	// capture.
-	creatorModel, err := buildProviderModel(cfg, nil)
-	if err != nil {
-		return nil, err
-	}
 	return &Runtime{
-		cfg:          cfg,
-		store:        s,
-		deleter:      deleter,
-		model:        m,
-		creatorModel: creatorModel,
-		traces:       traces,
-		empty:        tool.NewStaticRegistry(),
+		cfg:     cfg,
+		store:   s,
+		deleter: deleter,
+		model:   m,
+		traces:  traces,
+		empty:   tool.NewStaticRegistry(),
 	}, nil
 }
 
@@ -102,15 +83,6 @@ func (r *Runtime) EmptyRegistry() *tool.StaticRegistry { return r.empty }
 // transparent pass-through. The wrapper is never shared across Runs.
 func (r *Runtime) CharacterModel(enrich Enricher) *ContextModel {
 	return &ContextModel{Inner: r.model, Enrich: enrich}
-}
-
-// CreatorModel returns a fresh per-Run ContextModel wrapping the
-// creator provider model. enrich derives the invocation request; nil
-// means transparent pass-through. The wrapper is never shared across
-// Runs. The creator model never captures debug traces (see
-// NewRuntime): creator Runs are untraced until T10 redaction safety.
-func (r *Runtime) CreatorModel(enrich Enricher) *ContextModel {
-	return &ContextModel{Inner: r.creatorModel, Enrich: enrich}
 }
 
 // CharacterAgent returns the agent definition for one character

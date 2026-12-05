@@ -110,9 +110,8 @@ func (s *Service) Activate(ctx context.Context, sessionID string, req ActivateRe
 	// An uncertain session is fenced against new operations, but
 	// the record lookup above still replays recorded outcomes.
 	if sess.uncertain {
-		runID := sess.uncertainRunID
 		sess.mu.Unlock()
-		return nil, uncertainFenceError(sessionID, runID)
+		return nil, errRequest(CodeOutcomeUnavailable, "session %q has an unreconciled dialogue outcome", sessionID)
 	}
 	if len(sess.records) >= s.cfg.MaxRequestRecords {
 		sess.mu.Unlock()
@@ -182,37 +181,18 @@ func actionPayload(req ActivateRequest) string {
 // never push the session over its budget. The uncertain flag is
 // set before the message is fitted, so the measured size includes
 // it. When uncertain is true the record is marked uncertain and
-// the session is fenced until T10 reconciliation. An uncertain
-// dialogue record also retains whether its Run was admitted by
-// the turn itself (UncertainOwn on the error and the record): the
-// first response, the replay and the fence all carry the same
-// distinction.
+// the session is fenced until T10 reconciliation.
 func (s *Service) finalizeFailure(sess *Session, requestID string, re *RuntimeError, uncertain bool) *RuntimeError {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	if rec, ok := sess.records[requestID]; ok {
 		rec.done = true
-		rec.err = &RuntimeError{Code: re.Code, Phase: re.Phase, Message: re.Message, RunID: re.RunID, UncertainOwn: re.UncertainOwn}
+		rec.err = &RuntimeError{Code: re.Code, Phase: re.Phase, Message: re.Message}
 		rec.uncertain = uncertain
-		if rec.kind == requestKindDialogue {
-			// The retained error carries the Run identity with
-			// it, so an uncertain or over-budget dialogue outcome
-			// keeps the exact Run T10 must reconcile. The
-			// admission correlation (sequence, character, page)
-			// is set on the record by the dialogue caller before
-			// this call. The uncertain-own flag travels with
-			// the Run identity so the retained record, the
-			// replay and the fence agree on whether the Run
-			// belongs to this turn.
-			rec.dialogueRunID = re.RunID
-			rec.uncertainOwn = re.UncertainOwn
-		}
 		rec.err.Message = fitRetainedMessage(rec, sess.recordBytes, s.cfg.MaxSessionRecordBytes)
 		sess.recordBytes += rec.recordBytes()
 		if uncertain {
 			sess.uncertain = true
-			sess.uncertainRunID = rec.dialogueRunID
-			sess.uncertainOwn = rec.uncertainOwn
 		}
 		sess.touch(s.cfg.Clock())
 		bounded := *rec.err

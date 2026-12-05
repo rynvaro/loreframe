@@ -2,8 +2,6 @@ package player
 
 import (
 	"encoding/json"
-	"math"
-	"strings"
 	"sync"
 	"time"
 
@@ -128,21 +126,14 @@ type requestRecord struct {
 	dialogueSequence  int64
 	dialogueCharacter string
 	dialoguePage      string
-	dialogueRunID     string // the Axiom Run that produced the reply, for history correlation
 
 	// Failure outcome: the terminal error of a confirmed failure.
 	// uncertain is true when the outcome is outcome_unavailable:
 	// the admitted operation may or may not have committed, so it
 	// must never be re-executed and the session is fenced until
-	// T10 reconciliation. uncertainOwn, meaningful only with
-	// uncertain, says whether the Run in dialogueRunID was
-	// admitted by this turn (true) or was an active reservation
-	// observed before admission, or unknown (false): T10 may
-	// publish an own Run's reply to the turn, but must never
-	// attach a foreign Run's reply to it.
-	err          *RuntimeError
-	uncertain    bool
-	uncertainOwn bool
+	// T10 reconciliation.
+	err       *RuntimeError
+	uncertain bool
 }
 
 // retainedError is the canonical JSON form of a retained failure.
@@ -159,18 +150,13 @@ type retainedDialogue struct {
 	Sequence  int64  `json:"sequence"`
 	Character string `json:"character"`
 	Page      string `json:"page"`
-	RunID     string `json:"runId,omitempty"`
 }
 
 // retainedRecord is the canonical JSON form of a retained request
 // record. recordBytes measures exactly this: every retained field
 // (request identity, payload and the full outcome, including the
 // snapshot page and sequence) is counted, so the session record
-// byte budget bounds the real retained size. A dialogue failure
-// also retains its Run correlation (RunID, admission sequence,
-// character and page) at the top level, so an uncertain or
-// over-budget outcome keeps the exact Run T10 must reconcile even
-// though no reply text is retained.
+// byte budget bounds the real retained size.
 type retainedRecord struct {
 	Kind      requestKind       `json:"kind"`
 	Request   string            `json:"requestId"`
@@ -182,36 +168,24 @@ type retainedRecord struct {
 	Page      string            `json:"page,omitempty"`
 	Sequence  int64             `json:"sequence,omitempty"`
 	Uncertain bool              `json:"uncertain,omitempty"`
-	// UncertainOwn is set only on an uncertain dialogue record:
-	// the Run in RunID was admitted by this turn. A foreign or
-	// unknown identity omits it.
-	UncertainOwn bool   `json:"uncertainOwn,omitempty"`
-	RunID        string `json:"runId,omitempty"`
-	Character    string `json:"character,omitempty"`
 }
 
 // retainedJSON returns the canonical JSON of the retained record.
 func (r *requestRecord) retainedJSON() ([]byte, error) {
 	rec := retainedRecord{
-		Kind:         r.kind,
-		Request:      r.requestID,
-		Payload:      r.payload,
-		Uncertain:    r.uncertain,
-		UncertainOwn: r.uncertainOwn,
+		Kind:      r.kind,
+		Request:   r.requestID,
+		Payload:   r.payload,
+		Uncertain: r.uncertain,
 	}
 	if r.err != nil {
 		rec.Error = &retainedError{Code: r.err.Code, Phase: r.err.Phase, Message: r.err.Message}
-		rec.RunID = r.dialogueRunID
-		rec.Sequence = r.dialogueSequence
-		rec.Character = r.dialogueCharacter
-		rec.Page = r.dialoguePage
 	} else if r.reply != nil {
 		rec.Reply = &retainedDialogue{
 			Reply:     r.reply.Text,
 			Sequence:  r.dialogueSequence,
 			Character: r.dialogueCharacter,
 			Page:      r.dialoguePage,
-			RunID:     r.dialogueRunID,
 		}
 	} else {
 		rec.Event = r.event
@@ -232,10 +206,7 @@ func (r *requestRecord) recordBytesFloor() int {
 		n += len(r.err.Code) + len(r.err.Phase) + len(r.err.Message)
 	}
 	if r.reply != nil {
-		n += len(r.reply.Text) + len(r.dialogueCharacter) + len(r.dialoguePage) + len(r.dialogueRunID) + 16
-	}
-	if r.err != nil {
-		n += len(r.dialogueRunID) + len(r.dialogueCharacter) + len(r.dialoguePage) + 20
+		n += len(r.reply.Text) + len(r.dialogueCharacter) + len(r.dialoguePage) + 16
 	}
 	if r.event != nil {
 		n += eventBytes(r.event)
@@ -265,12 +236,8 @@ func (r *requestRecord) recordBytes() int {
 // creating the record, so a confirmed failure always fits
 // afterwards. For dialogue the uncertain fallback is larger than
 // the capacity fallback (longer fixed message plus the uncertain
-// flag and, for an own admitted Run, the uncertainOwn flag), so
-// the reservation covers the maximum of both; an uncertain turn
-// then fits without truncation. Both dialogue fallbacks carry the maximum Run correlation (a 32-character Run
-// ID plus the admission sequence, character and page at their
-// length bounds), so a retained uncertain or over-budget outcome
-// never exceeds the reservation either.
+// flag), so the reservation covers the maximum of both; an
+// uncertain turn then fits without truncation.
 func minimalOutcomeBytes(kind requestKind, requestID, payload string) int {
 	capacity := &requestRecord{
 		kind:      kind,
@@ -281,13 +248,6 @@ func minimalOutcomeBytes(kind requestKind, requestID, payload string) int {
 	}
 	n := capacity.recordBytes()
 	if kind == requestKindDialogue {
-		capacity.dialogueRunID = strings.Repeat("0", 32)
-		capacity.dialogueSequence = math.MaxInt64
-		capacity.dialogueCharacter = strings.Repeat("c", work.MaxIDLength)
-		capacity.dialoguePage = strings.Repeat("p", work.MaxIDLength)
-		if c := capacity.recordBytes(); c > n {
-			n = c
-		}
 		uncertain := &requestRecord{
 			kind:      kind,
 			requestID: requestID,
@@ -296,13 +256,6 @@ func minimalOutcomeBytes(kind requestKind, requestID, payload string) int {
 			err:       uncertainOutcomeError(),
 			uncertain: true,
 		}
-		uncertain.dialogueRunID = strings.Repeat("0", 32)
-		uncertain.dialogueSequence = math.MaxInt64
-		uncertain.dialogueCharacter = strings.Repeat("c", work.MaxIDLength)
-		uncertain.dialoguePage = strings.Repeat("p", work.MaxIDLength)
-		// The worst case is an own admitted Run: the retained
-		// JSON then also carries the uncertainOwn flag.
-		uncertain.uncertainOwn = true
 		if u := uncertain.recordBytes(); u > n {
 			n = u
 		}
@@ -363,21 +316,7 @@ type Session struct {
 	cleanupFailed bool // cleanup failed; admission fenced, retry close only
 	closed        bool // cleanup succeeded; the session is removed or being removed, never resurrected
 	uncertain     bool // an admitted dialogue outcome is unreconciled; fenced until T10 reconciliation
-	// uncertainRunID is the Axiom Run the unreconciled outcome
-	// belongs to, or "" when its identity is unknown (no Run was
-	// admitted for it, or the reservation released before its
-	// identity could be read). T10 reconciles against exactly
-	// this Run when set; an empty value means there is no known
-	// Run to reconcile and the fence clears only after verifying
-	// the dialogue session has no active Run.
-	uncertainRunID string
-	// uncertainOwn says whether the Run in uncertainRunID was
-	// admitted by the fenced turn itself. T10 may publish an own
-	// Run's reply to the turn; a foreign Run's reply must never
-	// be attached to it. False covers both the foreign and the
-	// unknown cases.
-	uncertainOwn bool
-	lastActivity time.Time
+	lastActivity  time.Time
 }
 
 // lifecycleState reports the session lifecycle flags. It may be
@@ -386,29 +325,6 @@ func (s *Session) lifecycleState() (closed, fenced, uncertain bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.closed, s.cleanupFailed, s.uncertain
-}
-
-// uncertainRun returns the Axiom Run the session's unreconciled
-// outcome belongs to, or "" when its identity is unknown. It
-// may be called with or without the gate; the value is read under
-// mu.
-func (s *Session) uncertainRun() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.uncertainRunID
-}
-
-// uncertainOwnRun reports whether the session's unreconciled
-// outcome belongs to a Run admitted by the fenced turn itself.
-// T10 may publish such a Run's reply to the turn once terminal;
-// a false value means the Run was a foreign reservation (or its
-// identity is unknown) and its reply must never be attached to
-// the turn. It may be called with or without the gate; the value
-// is read under mu.
-func (s *Session) uncertainOwnRun() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.uncertainOwn
 }
 
 // isClosing reports whether a cleanup is executing. It may be

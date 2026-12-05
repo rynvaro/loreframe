@@ -291,30 +291,11 @@ func TestDialogueUncertainOutcomeFencesSession(t *testing.T) {
 	svc, _, dlg, _ := testService(t, Config{})
 	res := mustStart(t, svc, "work_1", "rev_1")
 	dlg.mu.Lock()
-	dlg.sendErr = &RuntimeError{Code: CodeOutcomeUnavailable, Phase: "candidate", Message: "run outcome unknown", RunID: "run-abc"}
+	dlg.sendErr = errCandidate(CodeOutcomeUnavailable, "run outcome unknown")
 	dlg.mu.Unlock()
 	_, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
 	if !hasCode(err, CodeOutcomeUnavailable) {
 		t.Fatalf("err = %v, want outcome_unavailable", err)
-	}
-	if err.(*RuntimeError).RunID != "run-abc" {
-		t.Fatalf("uncertain outcome RunID = %q, want %q (the Run T10 must reconcile)", err.(*RuntimeError).RunID, "run-abc")
-	}
-	// The stored record retains the exact Run plus the admission
-	// correlation, so T10 can reconcile it.
-	sess, status := svc.lookup(res.SessionID)
-	if status != lookupOK {
-		t.Fatalf("lookup status = %v, want ok", status)
-	}
-	sess.mu.Lock()
-	rec := sess.records["d-1"]
-	uncertainRunID := sess.uncertainRunID
-	sess.mu.Unlock()
-	if rec == nil || rec.dialogueRunID != "run-abc" || rec.dialogueCharacter != "keeper" || rec.dialoguePage != "chat" || rec.dialogueSequence != 0 {
-		t.Fatalf("stored record = %+v, want the Run and admission correlation retained", rec)
-	}
-	if uncertainRunID != "run-abc" {
-		t.Fatalf("session uncertain RunID = %q, want %q", uncertainRunID, "run-abc")
 	}
 	// Same-ID retry returns the recorded uncertain outcome with no
 	// second provider call.
@@ -322,40 +303,23 @@ func TestDialogueUncertainOutcomeFencesSession(t *testing.T) {
 	if !hasCode(err, CodeOutcomeUnavailable) {
 		t.Fatalf("retry err = %v, want the recorded outcome_unavailable", err)
 	}
-	if err.(*RuntimeError).RunID != "run-abc" {
-		t.Fatalf("retry RunID = %q, want %q", err.(*RuntimeError).RunID, "run-abc")
-	}
 	if dlg.calls() != 1 {
 		t.Fatalf("dialogue calls = %d, want 1 (never re-executed)", dlg.calls())
 	}
-	// New operations are fenced, and the fence carries the Run.
+	// New operations are fenced.
 	_, err = svc.Activate(context.Background(), res.SessionID, ActivateRequest{PageID: "chat", ElementID: "visit", ExpectedStateSequence: 0, RequestID: "a-1"})
 	if !hasCode(err, CodeOutcomeUnavailable) {
 		t.Fatalf("Activate on an uncertain session = %v, want outcome_unavailable", err)
-	}
-	if err.(*RuntimeError).RunID != "run-abc" {
-		t.Fatalf("Activate fence RunID = %q, want %q", err.(*RuntimeError).RunID, "run-abc")
 	}
 	_, err = svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-2", ExpectedStateSequence: 0, Input: "again"})
 	if !hasCode(err, CodeOutcomeUnavailable) {
 		t.Fatalf("SendMessage on an uncertain session = %v, want outcome_unavailable", err)
 	}
-	if err.(*RuntimeError).RunID != "run-abc" {
-		t.Fatalf("SendMessage fence RunID = %q, want %q", err.(*RuntimeError).RunID, "run-abc")
+	if _, err := svc.Inspect(context.Background(), res.SessionID); !hasCode(err, CodeOutcomeUnavailable) {
+		t.Fatalf("Inspect on an uncertain session = %v, want outcome_unavailable", err)
 	}
-	_, inspectErr := svc.Inspect(context.Background(), res.SessionID)
-	if !hasCode(inspectErr, CodeOutcomeUnavailable) {
-		t.Fatalf("Inspect on an uncertain session = %v, want outcome_unavailable", inspectErr)
-	}
-	if inspectErr.(*RuntimeError).RunID != "run-abc" {
-		t.Fatalf("Inspect fence RunID = %q, want %q", inspectErr.(*RuntimeError).RunID, "run-abc")
-	}
-	closeErr := svc.Close(context.Background(), res.SessionID)
-	if !hasCode(closeErr, CodeOutcomeUnavailable) {
-		t.Fatalf("Close on an uncertain session = %v, want outcome_unavailable", closeErr)
-	}
-	if closeErr.(*RuntimeError).RunID != "run-abc" {
-		t.Fatalf("Close fence RunID = %q, want %q", closeErr.(*RuntimeError).RunID, "run-abc")
+	if err := svc.Close(context.Background(), res.SessionID); !hasCode(err, CodeOutcomeUnavailable) {
+		t.Fatalf("Close on an uncertain session = %v, want outcome_unavailable", err)
 	}
 	if dlg.closeCount() != 0 {
 		t.Fatalf("close calls = %d, want 0 (no cleanup while the Run may be active)", dlg.closeCount())
@@ -366,118 +330,6 @@ func TestDialogueUncertainOutcomeFencesSession(t *testing.T) {
 	}
 	if _, err := svc.Inspect(context.Background(), res.SessionID); !hasCode(err, CodeOutcomeUnavailable) {
 		t.Fatalf("Inspect after sweep = %v, want outcome_unavailable (still fenced)", err)
-	}
-}
-
-// An uncertain record distinguishes the turn's own admitted Run
-// from a foreign reservation observed before admission, and the
-// distinction survives retention and replay: T10 may publish an
-// own Run's reply to the turn, but must never attach a foreign
-// Run's reply to it. An unknown identity is conservatively
-// foreign: the fence clears only after verifying no Run is
-// active, and nothing is published to the turn.
-func TestDialogueUncertainOwnVsForeign(t *testing.T) {
-	cases := []struct {
-		name      string
-		sendErr   error
-		wantOwn   bool
-		wantRunID string
-	}{
-		{
-			name:      "own admitted run",
-			sendErr:   &RuntimeError{Code: CodeOutcomeUnavailable, Phase: "candidate", Message: "run outcome unknown", RunID: "run-own", UncertainOwn: true},
-			wantOwn:   true,
-			wantRunID: "run-own",
-		},
-		{
-			name:      "foreign active run",
-			sendErr:   &RuntimeError{Code: CodeOutcomeUnavailable, Phase: "candidate", Message: "run outcome unknown", RunID: "run-foreign", UncertainOwn: false},
-			wantOwn:   false,
-			wantRunID: "run-foreign",
-		},
-		{
-			name:      "unknown identity is foreign",
-			sendErr:   &RuntimeError{Code: CodeOutcomeUnavailable, Phase: "candidate", Message: "run outcome unknown"},
-			wantOwn:   false,
-			wantRunID: "",
-		},
-		{
-			name:      "cancelled wait without identity is foreign",
-			sendErr:   context.Canceled,
-			wantOwn:   false,
-			wantRunID: "",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			svc, _, dlg, _ := testService(t, Config{})
-			res := mustStart(t, svc, "work_1", "rev_1")
-			dlg.mu.Lock()
-			dlg.sendErr = tc.sendErr
-			dlg.mu.Unlock()
-			_, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
-			if !hasCode(err, CodeOutcomeUnavailable) {
-				t.Fatalf("err = %v, want outcome_unavailable", err)
-			}
-			re, ok := err.(*RuntimeError)
-			if !ok {
-				t.Fatalf("err = %T, want *RuntimeError", err)
-			}
-			if re.UncertainOwn != tc.wantOwn {
-				t.Fatalf("first UncertainOwn = %v, want %v", re.UncertainOwn, tc.wantOwn)
-			}
-			if re.RunID != tc.wantRunID {
-				t.Fatalf("first RunID = %q, want %q", re.RunID, tc.wantRunID)
-			}
-			sess, status := svc.lookup(res.SessionID)
-			if status != lookupOK {
-				t.Fatalf("lookup status = %v, want ok", status)
-			}
-			sess.mu.Lock()
-			rec := sess.records["d-1"]
-			own := sess.uncertainOwn
-			runID := sess.uncertainRunID
-			sess.mu.Unlock()
-			if rec == nil {
-				t.Fatal("no record retained for the uncertain turn")
-			}
-			if rec.uncertainOwn != tc.wantOwn {
-				t.Fatalf("stored record uncertainOwn = %v, want %v", rec.uncertainOwn, tc.wantOwn)
-			}
-			if own != tc.wantOwn {
-				t.Fatalf("session uncertainOwn = %v, want %v", own, tc.wantOwn)
-			}
-			if runID != tc.wantRunID {
-				t.Fatalf("session uncertain RunID = %q, want %q", runID, tc.wantRunID)
-			}
-			// The retained JSON carries the distinction exactly
-			// when the Run is the turn's own.
-			data, jerr := rec.retainedJSON()
-			if jerr != nil {
-				t.Fatalf("retainedJSON: %v", jerr)
-			}
-			if tc.wantOwn && !strings.Contains(string(data), `"uncertainOwn":true`) {
-				t.Fatalf("retained JSON = %s, want uncertainOwn true", data)
-			}
-			if !tc.wantOwn && strings.Contains(string(data), "uncertainOwn") {
-				t.Fatalf("retained JSON = %s, want no uncertainOwn field", data)
-			}
-			// Same-ID retry replays the same outcome with the
-			// same distinction and never re-executes the turn.
-			_, err = svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
-			if !hasCode(err, CodeOutcomeUnavailable) {
-				t.Fatalf("retry err = %v, want the recorded outcome_unavailable", err)
-			}
-			if err.(*RuntimeError).UncertainOwn != tc.wantOwn {
-				t.Fatalf("retry UncertainOwn = %v, want %v", err.(*RuntimeError).UncertainOwn, tc.wantOwn)
-			}
-			if err.(*RuntimeError).RunID != tc.wantRunID {
-				t.Fatalf("retry RunID = %q, want %q", err.(*RuntimeError).RunID, tc.wantRunID)
-			}
-			if dlg.calls() != 1 {
-				t.Fatalf("dialogue calls = %d, want 1 (never re-executed)", dlg.calls())
-			}
-		})
 	}
 }
 
@@ -499,49 +351,27 @@ func TestDialogueCancelledWaitIsUncertain(t *testing.T) {
 }
 
 // A reply that does not fit the retained record budget is recorded
-// as a bounded capacity outcome carrying the committed Run's
-// identity, never re-run.
+// as a bounded capacity outcome, never re-run.
 func TestDialogueLargeReplyBoundedCapacity(t *testing.T) {
 	// 512 admits the turn: the reservation covers the larger
-	// uncertain fallback (about 490 bytes for this request,
-	// including the maximum Run correlation), and the 1000-byte
-	// reply still does not fit.
+	// uncertain fallback (about 260 bytes for this request), and
+	// the 1000-byte reply still does not fit.
 	svc, _, dlg, _ := testService(t, Config{MaxSessionRecordBytes: 512})
 	res := mustStart(t, svc, "work_1", "rev_1")
 	dlg.mu.Lock()
 	dlg.replyText = strings.Repeat("x", 1000)
-	dlg.replyRunID = "run-abc"
 	dlg.mu.Unlock()
 	_, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
 	if !hasCode(err, CodeCapacityExceeded) {
 		t.Fatalf("err = %v, want capacity_exceeded for an oversize reply", err)
 	}
-	if err.(*RuntimeError).RunID != "run-abc" {
-		t.Fatalf("capacity outcome RunID = %q, want %q (the committed Run identity)", err.(*RuntimeError).RunID, "run-abc")
-	}
 	if dlg.calls() != 1 {
 		t.Fatalf("dialogue calls = %d, want 1 (the turn ran exactly once)", dlg.calls())
 	}
-	// The stored record retains the Run reference, so T10 can
-	// resolve the committed reply from Axiom history by RunRef.
-	sess, status := svc.lookup(res.SessionID)
-	if status != lookupOK {
-		t.Fatalf("lookup status = %v, want ok", status)
-	}
-	sess.mu.Lock()
-	rec := sess.records["d-1"]
-	sess.mu.Unlock()
-	if rec == nil || rec.dialogueRunID != "run-abc" {
-		t.Fatalf("stored record = %+v, want the committed RunID retained", rec)
-	}
-	// Same-ID retry replays the bounded capacity outcome with the
-	// same Run reference.
+	// Same-ID retry replays the bounded capacity outcome.
 	_, err = svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
 	if !hasCode(err, CodeCapacityExceeded) {
 		t.Fatalf("retry err = %v, want the recorded capacity_exceeded", err)
-	}
-	if err.(*RuntimeError).RunID != "run-abc" {
-		t.Fatalf("retry RunID = %q, want %q", err.(*RuntimeError).RunID, "run-abc")
 	}
 	if dlg.calls() != 1 {
 		t.Fatalf("dialogue calls = %d, want 1 (no re-run)", dlg.calls())
@@ -552,8 +382,7 @@ func TestDialogueLargeReplyBoundedCapacity(t *testing.T) {
 // turn still fits afterwards.
 func TestDialogueInvalidRequestsConsumeNoBudget(t *testing.T) {
 	// 512 admits the valid turn: the reservation covers the larger
-	// uncertain fallback (about 490 bytes for this request,
-	// including the maximum Run correlation).
+	// uncertain fallback (about 260 bytes for this request).
 	svc, _, dlg, _ := testService(t, Config{MaxSessionRecordBytes: 512})
 	res := mustStart(t, svc, "work_1", "rev_1")
 	for i := 0; i < 10; i++ {
@@ -658,7 +487,7 @@ func TestDialogueUncertainFitsReservedBudget(t *testing.T) {
 // A confirmed failure with a long provider message returns the
 // same bounded diagnostic on the first response and on replay.
 func TestDialogueFailureSameBoundedDiagnostic(t *testing.T) {
-	svc, _, dlg, _ := testService(t, Config{MaxSessionRecordBytes: 512})
+	svc, _, dlg, _ := testService(t, Config{MaxSessionRecordBytes: 300})
 	res := mustStart(t, svc, "work_1", "rev_1")
 	dlg.mu.Lock()
 	dlg.sendErr = errCandidate(CodeModelFailed, "%s", strings.Repeat("z", 2000))
@@ -682,38 +511,5 @@ func TestDialogueFailureSameBoundedDiagnostic(t *testing.T) {
 	}
 	if dlg.calls() != 1 {
 		t.Fatalf("dialogue calls = %d, want 1 (never re-executed)", dlg.calls())
-	}
-}
-
-// T07: the Run that produced a reply is correlation metadata on
-// the result and the reply, and a replay carries the original
-// RunID. The fake returns a fixed RunID so the retained replay
-// path is exercised.
-func TestDialogueRunIDRetainedAndReplayed(t *testing.T) {
-	svc, _, dlg, _ := testService(t, Config{})
-	res := mustStart(t, svc, "work_1", "rev_1")
-	dlg.mu.Lock()
-	dlg.replyRunID = "run-abc"
-	dlg.mu.Unlock()
-	req := SendMessageRequest{RequestID: "d-1", Input: "hello"}
-	first := mustSend(t, svc, res.SessionID, req)
-	if first.RunID != "run-abc" {
-		t.Fatalf("result RunID = %q, want %q", first.RunID, "run-abc")
-	}
-	if first.Reply == nil || first.Reply.RunID != "run-abc" {
-		t.Fatalf("reply = %+v, want RunID %q", first.Reply, "run-abc")
-	}
-	second := mustSend(t, svc, res.SessionID, req)
-	if !second.Replayed {
-		t.Fatal("second send is not a replay, want the retained outcome")
-	}
-	if second.RunID != "run-abc" {
-		t.Fatalf("replay RunID = %q, want %q", second.RunID, "run-abc")
-	}
-	if second.Reply == nil || second.Reply.RunID != "run-abc" {
-		t.Fatalf("replay reply = %+v, want RunID %q", second.Reply, "run-abc")
-	}
-	if dlg.calls() != 1 {
-		t.Fatalf("dialogue calls = %d, want 1 (replay must not re-invoke)", dlg.calls())
 	}
 }

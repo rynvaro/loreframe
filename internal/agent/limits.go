@@ -23,63 +23,6 @@ const (
 	// the transport enforces the separate serialized-request bound
 	// on the actual wire bytes.
 	MaxDerivedRequestBytes = 256 * 1024
-	// MaxRunOutputBytes bounds the cumulative model-generated output
-	// (assistant text plus tool-call arguments) of one Run,
-	// enforced by the ContextModel stream wrapper while the
-	// response is produced, not after an unbounded allocation (D7
-	// §9). It bounds what one Run can retain in its transcript:
-	// the adapter's own 16 MiB per-invocation response budget
-	// remains the backstop for models used without the wrapper.
-	// A Run whose output exceeds the bound fails with the typed
-	// capacity_exceeded diagnostic.
-	MaxRunOutputBytes = 1 * 1024 * 1024
-	// MaxCreatorRunToolResultBytes bounds the cumulative tool-result
-	// bytes one creator Run can produce, enforced by the staging
-	// executors. Each result is already capped individually
-	// (MaxCreatorToolResultBytes); this bounds their sum, so a Run
-	// cannot retain an unbounded transcript through many small
-	// results. A call that would exceed the budget is rejected
-	// with a PublicError the model can act on.
-	MaxCreatorRunToolResultBytes = 1 * 1024 * 1024
-	// CreatorRunRetainedReservationBytes is the conservative
-	// per-Run retention reservation for one creator Run, used by
-	// T10's session admission accounting. It is a reservation
-	// estimate, NOT a verified hard bound on what Axiom retains
-	// for a Run: no code in this service enforces it as a cap on
-	// stored bytes, and the store's retained representation also
-	// holds failure results, tool-call/message/step metadata and
-	// published history copies beyond the enforced caps.
-	//
-	// Basis: the enforced per-Run caps sum to about 2.02 MiB
-	// (admitted input 16 KiB + model output MaxRunOutputBytes
-	// 1 MiB + tool results MaxCreatorRunToolResultBytes 1 MiB),
-	// and the measured retained representations in
-	// TestCreatorRunRetainedRepresentation stay inside the
-	// reservation with room to spare: a small successful Run
-	// retains a 6,913 byte Run snapshot; a successful Run with a
-	// near-cap (~900 KiB) reply retains a 794,241 byte Run
-	// snapshot plus a 788,887 byte published history copy
-	// (1,583,128 bytes combined); a capacity-failed Run retains
-	// a 5,926 byte Run snapshot and a 0 byte session delta,
-	// because the engine commits no partial response on a
-	// stream error. The remaining headroom covers message,
-	// tool-call and step metadata, failure notices and the
-	// tool-result-heavy success case the caps already bound.
-	//
-	// T10 admission policy (T10 owns the gate; this constant is
-	// its accounting unit): a conversation retains at most 32
-	// model turn attempts (D7 §9 / persistence-api), so one
-	// session's quota is 32 reservations (128 MiB). Before
-	// admitting a Run, T10 checks reserved + one reservation
-	// against the quota and rejects with capacity_exceeded when
-	// the quota is exhausted — no Run is started, no model call
-	// is made. A reservation is released when its Run record is
-	// deleted (session deletion / idle-session deletion); an
-	// uncertain outcome keeps its reservation until terminally
-	// reconciled. History is never trimmed or compacted to make
-	// room, and retention never accumulates without bound: the
-	// quota, not compaction, is what stops growth.
-	CreatorRunRetainedReservationBytes = 4 * 1024 * 1024
 	// MaxSerializedRequestBytes bounds the actual serialized provider
 	// request body on the wire. It is enforced by the HTTP transport
 	// independent of DebugTrace, as a backstop against pathological
@@ -120,14 +63,6 @@ const (
 	// CharacterMaxSteps bounds one character dialogue Run: a text
 	// only agent normally needs one model invocation.
 	CharacterMaxSteps = 1
-	// DefaultDialogueReconcileTimeout bounds the drain after an
-	// interrupted dialogue wait: the adapter requests cancellation
-	// and waits at most this long for the Run to terminate before
-	// reconciling the stored snapshots. It is at least the single
-	// invocation timeout, so a cooperative cancellation has time
-	// to land; a Run still in flight afterwards is reported
-	// uncertain rather than waited on without bound.
-	DefaultDialogueReconcileTimeout = 60 * time.Second
 	// CreatorMaxSteps bounds one creator Run, which may iterate over
 	// scoped tools.
 	CreatorMaxSteps = 16
@@ -135,20 +70,11 @@ const (
 	// model or tool invocation inside it.
 	RunTimeout        = 120 * time.Second
 	InvocationTimeout = 60 * time.Second
-	// DefaultCreatorReconcileTimeout bounds the drain after an
-	// interrupted creator wait: the cancelled Run has this long to
-	// reach its terminal snapshot before reconciliation decides
-	// from stored state.
-	DefaultCreatorReconcileTimeout = 60 * time.Second
 )
 
 // DefaultMaxDerivedRequestBytes is the ContextModel request bound
 // used when a wrapper is built without an explicit value.
 const DefaultMaxDerivedRequestBytes = MaxDerivedRequestBytes
-
-// DefaultMaxRunOutputBytes is the ContextModel output bound used
-// when a wrapper is built without an explicit value.
-const DefaultMaxRunOutputBytes = MaxRunOutputBytes
 
 // ValidateInput rejects a user input that exceeds the admitted byte
 // bound. It runs before any model call is admitted, so an oversized

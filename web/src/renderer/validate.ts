@@ -1,0 +1,339 @@
+// Strict PageView decoding (D3 sections 2, 3 and 6; R-03). A PageView
+// is a display-safe projection, never authored data: unknown fields,
+// missing required fields, incompatible placements, invalid
+// references and unsupported kinds are rejected with a controlled
+// error instead of silently substituted. The projection never carries
+// actionId, condition definitions, effect arguments or the Work
+// definition; an element that carries actionId is rejected. The
+// server is authoritative for visibility and enabled state; this
+// decoder only checks shape and placement.
+
+import {
+  ELEMENT_KINDS,
+  findComponentCapability,
+  findLayoutCapability,
+  LAYOUT_KINDS,
+  rectRuleFor,
+} from "./capabilities";
+import {
+  PAGE_VIEW_SCHEMA_VERSION,
+  type AssetDisplay,
+  type CharacterDisplay,
+  type ElementKind,
+  type LayoutDisplay,
+  type LayoutKind,
+  type PageView,
+  type PageViewPage,
+  type Rect,
+  type ViewElement,
+} from "./types";
+
+/** A controlled rejection of an invalid PageView, with a JSON path. */
+export class PageViewError extends Error {
+  readonly code = "invalid_page_view";
+  readonly path: string;
+
+  constructor(path: string, message: string) {
+    super(`${path}: ${message}`);
+    this.name = "PageViewError";
+    this.path = path;
+  }
+}
+
+function fail(path: string, message: string): never {
+  throw new PageViewError(path, message);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function checkKeys(
+  value: Record<string, unknown>,
+  allowed: readonly string[],
+  path: string,
+): void {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) {
+      fail(path, `unknown field ${JSON.stringify(key)}`);
+    }
+  }
+}
+
+function requiredString(
+  value: Record<string, unknown>,
+  field: string,
+  path: string,
+): string {
+  const fieldValue = value[field];
+  if (typeof fieldValue !== "string" || fieldValue === "") {
+    fail(`${path}.${field}`, "must be a non-empty string");
+  }
+  return fieldValue;
+}
+
+function optionalString(
+  value: Record<string, unknown>,
+  field: string,
+  path: string,
+): string | undefined {
+  const fieldValue = value[field];
+  if (fieldValue === undefined) {
+    return undefined;
+  }
+  if (typeof fieldValue !== "string") {
+    fail(`${path}.${field}`, "must be a string");
+  }
+  return fieldValue;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function parseRect(value: unknown, path: string): Rect {
+  if (!isRecord(value)) {
+    fail(path, "must be an object");
+  }
+  checkKeys(value, ["x", "y", "width", "height"], path);
+  const rect: Rect = { x: 0, y: 0, width: 0, height: 0 };
+  for (const field of ["x", "y", "width", "height"] as const) {
+    if (!isFiniteNumber(value[field])) {
+      fail(`${path}.${field}`, "must be a finite number");
+    }
+    rect[field] = value[field];
+  }
+  if (rect.x < 0 || rect.y < 0) {
+    fail(path, "x and y must be non-negative");
+  }
+  if (rect.width <= 0 || rect.height <= 0) {
+    fail(path, "width and height must be positive");
+  }
+  if (rect.x + rect.width > 1 || rect.y + rect.height > 1) {
+    fail(path, "rect must stay inside the unit square");
+  }
+  return rect;
+}
+
+const ELEMENT_FIELDS: Record<ElementKind, readonly string[]> = {
+  button: ["id", "kind", "label", "rect", "visible", "enabled"],
+  hotspot: ["id", "kind", "label", "rect", "visible", "enabled"],
+  image: ["id", "kind", "assetId", "alt", "rect", "visible"],
+  text: ["id", "kind", "text", "rect", "visible"],
+};
+
+function parseElement(
+  value: unknown,
+  layoutKind: LayoutKind,
+  path: string,
+): ViewElement {
+  if (!isRecord(value)) {
+    fail(path, "must be an object");
+  }
+  if (typeof value.kind !== "string" || !ELEMENT_KINDS.includes(value.kind as ElementKind)) {
+    fail(`${path}.kind`, `unsupported element kind ${JSON.stringify(value.kind)}`);
+  }
+  const kind = value.kind as ElementKind;
+  checkKeys(value, ELEMENT_FIELDS[kind], path);
+  const capability = findComponentCapability(kind);
+  if (!capability) {
+    fail(`${path}.kind`, `unsupported element kind ${JSON.stringify(kind)}`);
+  }
+  const rule = rectRuleFor(kind, layoutKind);
+  if (rule === undefined) {
+    fail(path, `element kind ${JSON.stringify(kind)} is not supported in ${JSON.stringify(layoutKind)} layout`);
+  }
+  const id = requiredString(value, "id", path);
+  const element: ViewElement = { id, kind, visible: true };
+  if (typeof value.visible !== "boolean") {
+    fail(`${path}.visible`, "must be a boolean");
+  }
+  element.visible = value.visible;
+  if (kind === "button" || kind === "hotspot") {
+    element.label = requiredString(value, "label", path);
+    if (value.enabled !== undefined && typeof value.enabled !== "boolean") {
+      fail(`${path}.enabled`, "must be a boolean");
+    }
+    element.enabled = value.enabled as boolean | undefined;
+  }
+  if (kind === "image") {
+    element.assetId = requiredString(value, "assetId", path);
+    element.alt = optionalString(value, "alt", path);
+  }
+  if (kind === "text") {
+    element.text = requiredString(value, "text", path);
+  }
+  if (rule === "prohibited") {
+    if (value.rect !== undefined) {
+      fail(`${path}.rect`, `rect is prohibited in ${JSON.stringify(layoutKind)} layout`);
+    }
+  } else if (rule === "required") {
+    if (value.rect === undefined) {
+      fail(`${path}.rect`, `rect is required for ${kind} in ${JSON.stringify(layoutKind)} layout`);
+    }
+    element.rect = parseRect(value.rect, `${path}.rect`);
+  } else if (value.rect !== undefined) {
+    element.rect = parseRect(value.rect, `${path}.rect`);
+  }
+  return element;
+}
+
+function parseLayout(value: unknown, path: string): LayoutDisplay {
+  if (!isRecord(value)) {
+    fail(path, "must be an object");
+  }
+  if (typeof value.kind !== "string" || !LAYOUT_KINDS.includes(value.kind as LayoutKind)) {
+    fail(`${path}.kind`, `unsupported layout kind ${JSON.stringify(value.kind)}`);
+  }
+  const kind = value.kind as LayoutKind;
+  const capability = findLayoutCapability(kind);
+  if (!capability) {
+    fail(`${path}.kind`, `unsupported layout kind ${JSON.stringify(kind)}`);
+  }
+  checkKeys(
+    value,
+    ["kind", "characterId", "backgroundAssetId", "aspectRatio"],
+    path,
+  );
+  const layout: LayoutDisplay = { kind };
+  if (kind === "chat") {
+    layout.characterId = requiredString(value, "characterId", path);
+    if (value.backgroundAssetId !== undefined || value.aspectRatio !== undefined) {
+      fail(path, "chat layout forbids backgroundAssetId and aspectRatio");
+    }
+  } else {
+    layout.backgroundAssetId = requiredString(value, "backgroundAssetId", path);
+    if (!isFiniteNumber(value.aspectRatio) || value.aspectRatio <= 0) {
+      fail(`${path}.aspectRatio`, "must be a finite positive number");
+    }
+    layout.aspectRatio = value.aspectRatio;
+    if (value.characterId !== undefined) {
+      fail(path, "scene layout forbids characterId");
+    }
+  }
+  return layout;
+}
+
+function parseAssetDisplay(value: unknown, path: string): AssetDisplay {
+  if (!isRecord(value)) {
+    fail(path, "must be an object");
+  }
+  checkKeys(value, ["catalogId", "kind", "width", "height", "aspectRatio"], path);
+  const catalogId = requiredString(value, "catalogId", path);
+  const kind = requiredString(value, "kind", path);
+  if (
+    typeof value.width !== "number" ||
+    !Number.isInteger(value.width) ||
+    value.width <= 0
+  ) {
+    fail(`${path}.width`, "must be a positive integer");
+  }
+  if (
+    typeof value.height !== "number" ||
+    !Number.isInteger(value.height) ||
+    value.height <= 0
+  ) {
+    fail(`${path}.height`, "must be a positive integer");
+  }
+  if (!isFiniteNumber(value.aspectRatio) || value.aspectRatio <= 0) {
+    fail(`${path}.aspectRatio`, "must be a finite positive number");
+  }
+  return {
+    catalogId,
+    kind,
+    width: value.width,
+    height: value.height,
+    aspectRatio: value.aspectRatio,
+  };
+}
+
+function parseCharacter(value: unknown, path: string): CharacterDisplay {
+  if (!isRecord(value)) {
+    fail(path, "must be an object");
+  }
+  checkKeys(value, ["id", "name", "avatarAssetId"], path);
+  const character: CharacterDisplay = {
+    id: requiredString(value, "id", path),
+    name: requiredString(value, "name", path),
+  };
+  const avatarAssetId = optionalString(value, "avatarAssetId", path);
+  if (avatarAssetId !== undefined) {
+    character.avatarAssetId = avatarAssetId;
+  }
+  return character;
+}
+
+function parsePage(value: unknown, path: string): PageViewPage {
+  if (!isRecord(value)) {
+    fail(path, "must be an object");
+  }
+  checkKeys(value, ["id", "title", "layout", "elements"], path);
+  const id = requiredString(value, "id", path);
+  const title = requiredString(value, "title", path);
+  const layout = parseLayout(value.layout, `${path}.layout`);
+  if (!Array.isArray(value.elements)) {
+    fail(`${path}.elements`, "must be an array");
+  }
+  const seen = new Set<string>();
+  const elements = value.elements.map((element, index) => {
+    const parsed = parseElement(element, layout.kind, `${path}.elements[${index}]`);
+    if (seen.has(parsed.id)) {
+      fail(`${path}.elements[${index}].id`, `duplicate element id ${JSON.stringify(parsed.id)}`);
+    }
+    seen.add(parsed.id);
+    return parsed;
+  });
+  return { id, title, layout, elements };
+}
+
+/**
+ * Strictly decode untrusted JSON into a PageView. Throws
+ * PageViewError on the first violation. Unknown fields, unsupported
+ * kinds, missing required fields, invalid rects and incompatible
+ * placements are all rejected; nothing is silently substituted.
+ */
+export function parsePageView(value: unknown): PageView {
+  if (!isRecord(value)) {
+    fail("$", "must be an object");
+  }
+  checkKeys(
+    value,
+    ["schemaVersion", "revisionId", "stateSequence", "page", "assets", "character"],
+    "$",
+  );
+  if (value.schemaVersion !== PAGE_VIEW_SCHEMA_VERSION) {
+    fail("$.schemaVersion", `must be ${PAGE_VIEW_SCHEMA_VERSION}`);
+  }
+  const revisionId = requiredString(value, "revisionId", "$");
+  if (
+    typeof value.stateSequence !== "number" ||
+    !Number.isInteger(value.stateSequence) ||
+    value.stateSequence < 0
+  ) {
+    fail("$.stateSequence", "must be a non-negative integer");
+  }
+  const page = parsePage(value.page, "$.page");
+  const view: PageView = {
+    schemaVersion: PAGE_VIEW_SCHEMA_VERSION,
+    revisionId,
+    stateSequence: value.stateSequence,
+    page,
+  };
+  if (value.assets !== undefined) {
+    if (!isRecord(value.assets)) {
+      fail("$.assets", "must be an object");
+    }
+    const assets: Record<string, AssetDisplay> = {};
+    for (const [assetId, asset] of Object.entries(value.assets)) {
+      assets[assetId] = parseAssetDisplay(asset, `$.assets.${assetId}`);
+    }
+    view.assets = assets;
+  }
+  if (value.character !== undefined) {
+    view.character = parseCharacter(value.character, "$.character");
+  }
+  if (page.layout.kind === "chat" && view.character === undefined) {
+    fail("$.character", "chat layout requires character display data");
+  }
+  return view;
+}

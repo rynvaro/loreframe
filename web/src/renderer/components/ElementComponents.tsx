@@ -1,0 +1,142 @@
+// Element renderers (D3 sections 2 and 4). Native accessible
+// buttons for interactive targets; display-only image/text never
+// dispatch. Disabled targets never dispatch actions in player mode;
+// in editor mode a click selects the element instead (D3 section 8).
+// All renderers receive typed display props plus callbacks; none
+// evaluates conditions, mutates state or fetches data.
+
+import type { AssetResolver } from "../assets";
+import type { ViewElement } from "../types";
+
+export type RenderMode = "player" | "editor";
+
+export interface ElementCallbacks {
+  onActivate?: (elementId: string) => void;
+  onSelect?: (elementId: string) => void;
+  selected?: boolean;
+}
+
+export interface ElementRendererProps extends ElementCallbacks {
+  element: ViewElement;
+  mode: RenderMode;
+  assetResolver: AssetResolver;
+  /** "flow" renders in the flow area; "canvas" positions in the scene. */
+  presentation: "flow" | "canvas";
+  /**
+   * Render an interactive element as a non-interactive visual marker
+   * (small-target fallback): the accessible activation path is the
+   * flow-area button with the same elementId.
+   */
+  markerOnly?: boolean;
+}
+
+function useActivation(
+  element: ViewElement,
+  mode: RenderMode,
+  callbacks: ElementCallbacks,
+): { disabled: boolean; onClick: (() => void) | undefined } {
+  const enabled = element.enabled !== false;
+  if (mode === "editor") {
+    return {
+      disabled: false,
+      onClick: callbacks.onSelect
+        ? () => callbacks.onSelect?.(element.id)
+        : undefined,
+    };
+  }
+  return {
+    disabled: !enabled,
+    onClick: enabled
+      ? () => callbacks.onActivate?.(element.id)
+      : undefined,
+  };
+}
+
+export function ButtonElement({
+  element,
+  mode,
+  onActivate,
+  onSelect,
+  selected,
+}: ElementRendererProps) {
+  const { disabled, onClick } = useActivation(element, mode, {
+    onActivate,
+    onSelect,
+  });
+  return (
+    <button
+      type="button"
+      className={`lf-button${selected ? " lf-selected" : ""}`}
+      disabled={mode === "player" ? disabled : false}
+      aria-label={element.label}
+      onClick={onClick}
+    >
+      {element.label}
+    </button>
+  );
+}
+
+export function HotspotElement({
+  element,
+  mode,
+  onActivate,
+  onSelect,
+  selected,
+  markerOnly,
+}: ElementRendererProps) {
+  if (markerOnly) {
+    return (
+      <span className="lf-hotspot-marker" aria-hidden="true">
+        <span className="lf-hotspot-label">{element.label}</span>
+      </span>
+    );
+  }
+  const { disabled, onClick } = useActivation(element, mode, {
+    onActivate,
+    onSelect,
+  });
+  return (
+    <button
+      type="button"
+      className={`lf-hotspot${selected ? " lf-selected" : ""}`}
+      disabled={mode === "player" ? disabled : false}
+      aria-label={element.label}
+      onClick={onClick}
+    >
+      <span className="lf-hotspot-label">{element.label}</span>
+    </button>
+  );
+}
+
+export function ImageElement({
+  element,
+  assetResolver,
+}: ElementRendererProps) {
+  const resolved = element.assetId
+    ? assetResolver(element.assetId)
+    : undefined;
+  if (!resolved) {
+    return (
+      <div
+        className="lf-missing"
+        role="img"
+        aria-label={element.alt ?? "Image unavailable"}
+      >
+        Image unavailable
+      </div>
+    );
+  }
+  return (
+    <img
+      className="lf-image-element"
+      src={resolved.src}
+      width={resolved.width}
+      height={resolved.height}
+      alt={element.alt ?? ""}
+    />
+  );
+}
+
+export function TextElement({ element }: ElementRendererProps) {
+  return <p className="lf-text-element">{element.text}</p>;
+}

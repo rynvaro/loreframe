@@ -1,0 +1,76 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { parsePageView } from "../validate";
+import chatFixture from "../fixtures/chat.json";
+import shopFixture from "../fixtures/shop.json";
+import nookFixture from "../fixtures/reading-nook.json";
+import marketFixture from "../fixtures/market-stall.json";
+
+// The web fixture copies are snapshots of the merged Go projection
+// (internal/player/testdata/pageview). This test pins the contract:
+// the copies must stay deep-equal to the Go originals, so the
+// renderer is verified against the canonical display contract, not
+// a drifted copy.
+
+const goFixturePath = (name: string): string =>
+  path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "..",
+    "..",
+    "..",
+    "internal",
+    "player",
+    "testdata",
+    "pageview",
+    name,
+  );
+
+describe("fixture contract", () => {
+  it("matches the merged Go projection for both golden fixtures", () => {
+    expect(chatFixture).toEqual(
+      JSON.parse(readFileSync(goFixturePath("chat.json"), "utf-8")),
+    );
+    expect(shopFixture).toEqual(
+      JSON.parse(readFileSync(goFixturePath("shop.json"), "utf-8")),
+    );
+  });
+
+  it("renders independent fixtures without platform changes (R-10)", () => {
+    const nook = parsePageView(nookFixture);
+    expect(nook.page.layout.kind).toBe("scene");
+    expect(nook.page.elements.map((e) => e.kind)).toEqual([
+      "hotspot",
+      "text",
+      "image",
+      "button",
+    ]);
+    const market = parsePageView(marketFixture);
+    expect(market.page.layout.kind).toBe("chat");
+    expect(market.page.elements.map((e) => e.kind)).toEqual([
+      "text",
+      "button",
+      "button",
+    ]);
+    // Independent works: different pages, revisions and asset catalogs.
+    expect(nook.page.id).not.toBe(shopFixture.page.id);
+    expect(nook.revisionId).not.toBe(shopFixture.revisionId);
+    expect(Object.keys(nook.assets ?? {})).not.toEqual(
+      Object.keys(shopFixture.assets ?? {}),
+    );
+  });
+
+  it("carries no actionId or authoring data in any fixture", () => {
+    const serialized = JSON.stringify([
+      chatFixture,
+      shopFixture,
+      nookFixture,
+      marketFixture,
+    ]);
+    expect(serialized).not.toContain("actionId");
+    expect(serialized).not.toContain("visibleWhen");
+    expect(serialized).not.toContain("persona");
+  });
+});

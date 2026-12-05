@@ -48,14 +48,9 @@ func (s *TurnSnapshot) clone() *TurnSnapshot {
 }
 
 // DialogueReply is the provider reply for one dialogue turn. It is
-// display text only; it never carries gameplay mutations. RunID is
-// correlation metadata, not display text: the Axiom Run that
-// produced the reply, within the turn's dialogue session. It lets
-// the player and later reconciliation correlate the reply with its
-// committed history; replays carry the original RunID.
+// display text only; it never carries gameplay mutations.
 type DialogueReply struct {
-	Text  string `json:"text"`
-	RunID string `json:"runId,omitempty"`
+	Text string `json:"text"`
 }
 
 // DialogueService is the narrow character dialogue port. T07 wires
@@ -68,20 +63,12 @@ type DialogueReply struct {
 //
 // Error classification is the service's contract: a confirmed
 // terminal failure is a *RuntimeError with a terminal code (for
-// example model_failed, context_too_large, model_timeout or
-// context_build_failed); an uncertain outcome is a *RuntimeError
+// example model_failed); an uncertain outcome is a *RuntimeError
 // with CodeOutcomeUnavailable, or a cancelled/deadline context
-// (the Run may still commit). An uncertain outcome carries the
-// exact Run identity in the error's RunID when a Run was admitted,
-// plus whether that Run belongs to this turn (UncertainOwn): an
-// own Run's reply may be published to the turn once terminal, a
-// foreign Run's reply never may. An uncertain outcome with no
-// RunID means its identity is unknown and is conservatively
-// foreign. A cancellation known before Start is a confirmed
-// failure, not an uncertain outcome: no Run was admitted and no
-// fence is raised. The player records an uncertain outcome without
-// re-executing it and fences the session until T10 reconciliation.
-// A plain non-RuntimeError failure is a confirmed model failure.
+// (the Run may still commit). The player records an uncertain
+// outcome without re-executing it and fences the session until
+// T10 reconciliation. A plain non-RuntimeError failure is a
+// confirmed model failure.
 type DialogueService interface {
 	// SendTurn runs one admitted turn. ctx governs the turn
 	// lifetime; the service holds the session gate until SendTurn
@@ -101,13 +88,11 @@ type DialogueService interface {
 // the recorded correlation (identities, character, page, sequence
 // and input); the full admission-time values and events are
 // preserved through the admitted call only, not retained per
-// record. RunID is the Axiom Run that produced the reply, within
-// the turn's dialogue session; a replay carries the original RunID.
+// record.
 type DialogueResult struct {
 	Reply    *DialogueReply `json:"reply"`
 	Snapshot *TurnSnapshot  `json:"-"`
 	Replayed bool           `json:"replayed"`
-	RunID    string         `json:"runId,omitempty"`
 }
 
 // clone returns an owned copy of the result.
@@ -236,16 +221,15 @@ func (s *Service) SendMessage(ctx context.Context, sessionID string, req SendMes
 			return nil, &err
 		}
 		reply := *rec.reply
-		corr := dialogueCorrelation{sequence: rec.dialogueSequence, character: rec.dialogueCharacter, page: rec.dialoguePage, runID: rec.dialogueRunID}
+		corr := dialogueCorrelation{sequence: rec.dialogueSequence, character: rec.dialogueCharacter, page: rec.dialoguePage}
 		sess.mu.Unlock()
 		return s.replayDialogue(sess, req.RequestID, req.Input, &reply, corr)
 	}
 	// An uncertain session is fenced against new operations, but
 	// the record lookup above still replays recorded outcomes.
 	if sess.uncertain {
-		runID := sess.uncertainRunID
 		sess.mu.Unlock()
-		return nil, uncertainFenceError(sessionID, runID)
+		return nil, errRequest(CodeOutcomeUnavailable, "session %q has an unreconciled dialogue outcome", sessionID)
 	}
 	if len(sess.records) >= s.cfg.MaxRequestRecords {
 		sess.mu.Unlock()
@@ -314,8 +298,7 @@ func (s *Service) SendMessage(ctx context.Context, sessionID string, req SendMes
 	// alone serializes the session, and the snapshot is immutable.
 	reply, err := s.cfg.Dialogue.SendTurn(ctx, snap.clone())
 	if err != nil {
-		corr := dialogueCorrelation{sequence: state.StateSequence, character: characterID, page: state.CurrentPageID}
-		return nil, s.recordDialogueError(sess, req.RequestID, corr, err)
+		return nil, s.recordDialogueError(sess, req.RequestID, err)
 	}
 	if reply == nil {
 		err := errCandidate(CodeModelFailed, "dialogue turn failed")
@@ -326,8 +309,8 @@ func (s *Service) SendMessage(ctx context.Context, sessionID string, req SendMes
 	// reply: the turn ran exactly once and is never re-run.
 	prospective := &requestRecord{
 		kind: requestKindDialogue, requestID: req.RequestID, payload: payload, done: true,
-		reply: &DialogueReply{Text: reply.Text, RunID: reply.RunID}, dialogueSequence: state.StateSequence,
-		dialogueCharacter: characterID, dialoguePage: state.CurrentPageID, dialogueRunID: reply.RunID,
+		reply: &DialogueReply{Text: reply.Text}, dialogueSequence: state.StateSequence,
+		dialogueCharacter: characterID, dialoguePage: state.CurrentPageID,
 	}
 	if _, err := prospective.retainedJSON(); err != nil {
 		err := errCandidate(CodeExecutionFailed, "dialogue outcome cannot be serialized: %v", err)
@@ -337,41 +320,30 @@ func (s *Service) SendMessage(ctx context.Context, sessionID string, req SendMes
 	fits := sess.recordBytes+prospective.recordBytes() <= s.cfg.MaxSessionRecordBytes
 	sess.mu.Unlock()
 	if !fits {
-		// The turn committed in Axiom history but its reply does
-		// not fit the retained record budget. Record the bounded
-		// authoritative reference (the Run plus admission
-		// correlation) instead of the reply text: the Run identity
-		// and sequence boundary survive, the text is retrievable
-		// from the Axiom session history by RunRef, and nothing
-		// is silently trimmed. The caller sees capacity_exceeded
-		// with the Run it belongs to.
-		corr := dialogueCorrelation{sequence: state.StateSequence, character: characterID, page: state.CurrentPageID, runID: reply.RunID}
-		return nil, s.recordDialogueOverBudget(sess, req.RequestID, reply.RunID, corr)
+		err := errOperation(CodeCapacityExceeded, "request record byte capacity %d reached", s.cfg.MaxSessionRecordBytes)
+		return nil, s.recordFailure(sess, req.RequestID, err)
 	}
 	sess.mu.Lock()
 	if rec, ok := sess.records[req.RequestID]; ok {
 		rec.done = true
-		rec.reply = &DialogueReply{Text: reply.Text, RunID: reply.RunID}
+		rec.reply = &DialogueReply{Text: reply.Text}
 		rec.dialogueSequence = state.StateSequence
 		rec.dialogueCharacter = characterID
 		rec.dialoguePage = state.CurrentPageID
-		rec.dialogueRunID = reply.RunID
 		sess.recordBytes += rec.recordBytes()
 	}
 	sess.touch(s.cfg.Clock())
 	sess.mu.Unlock()
-	return &DialogueResult{Reply: &DialogueReply{Text: reply.Text, RunID: reply.RunID}, Snapshot: snap, RunID: reply.RunID}, nil
+	return &DialogueResult{Reply: &DialogueReply{Text: reply.Text}, Snapshot: snap}, nil
 }
 
 // dialogueCorrelation is the replay correlation retained for a
-// dialogue success: the admission sequence, character and page,
-// plus the Axiom Run that produced the reply. The full
-// TurnSnapshot is not retained per record.
+// dialogue success: the admission sequence, character and page.
+// The full TurnSnapshot is not retained per record.
 type dialogueCorrelation struct {
 	sequence  int64
 	character string
 	page      string
-	runID     string
 }
 
 // replayDialogue rebuilds a recorded dialogue result from the
@@ -381,7 +353,7 @@ type dialogueCorrelation struct {
 // admitted call only.
 func (s *Service) replayDialogue(sess *Session, requestID, input string, reply *DialogueReply, corr dialogueCorrelation) (*DialogueResult, error) {
 	return &DialogueResult{
-		Reply: &DialogueReply{Text: reply.Text, RunID: corr.runID},
+		Reply: &DialogueReply{Text: reply.Text},
 		Snapshot: &TurnSnapshot{
 			PlaySessionID:     sess.id,
 			DialogueSessionID: sess.dialogueSessionID,
@@ -393,7 +365,6 @@ func (s *Service) replayDialogue(sess *Session, requestID, input string, reply *
 			Input:             input,
 		},
 		Replayed: true,
-		RunID:    corr.runID,
 	}, nil
 }
 
@@ -413,109 +384,29 @@ func uncertainOutcomeError() *RuntimeError {
 // error is a confirmed failure, recorded like any admitted
 // operation. Both paths finalize through the single bounded
 // record path (finalizeFailure), so a stored record never
-// exceeds the session record byte budget. corr is the admission
-// correlation (sequence, character, page) retained on the record
-// with the outcome, so an uncertain or over-budget record keeps
-// the exact Run and its admission context for T10 reconciliation.
+// exceeds the session record byte budget.
 //
 // Extension point (T10): reconciliation verifies the actual Axiom
 // Run terminal state for the recorded turn and either replaces the
 // uncertain outcome with the confirmed outcome or clears the
 // fence. Nothing here invents a terminal Run status.
-//
-// Reconciliation contract (T10): the recorded outcome carries the
-// Run identity in the error's RunID and on the record, plus whether
-// the Run was admitted by this turn (UncertainOwn). Reconcile the
-// Run with a bounded context (Runtime.Reconcile), classify the
-// stored Run and Session snapshots with the same rules as the
-// adapter, and apply the confirmed outcome to the fenced record.
-// An own Run's reply may be published to this turn once its
-// terminal record verifies; a foreign Run's reply must never be
-// attached to it — the busy turn stays unanswered (a new request
-// ID starts a new turn) and only the fence clears once the foreign
-// Run is terminal. An uncertain record with no RunID means its
-// identity is unknown (the reservation released before it could be
-// read, or the service reported none): treat it conservatively as
-// foreign and clear the fence only after verifying the dialogue
-// session has no active Run. A pre-admission cancellation is a
-// confirmed failure, not an uncertain record: no Run was admitted
-// and no fence is raised. No second session registry and no forced
-// cleanup: the fence is the only gate.
-func (s *Service) recordDialogueError(sess *Session, requestID string, corr dialogueCorrelation, err error) error {
+func (s *Service) recordDialogueError(sess *Session, requestID string, err error) error {
 	if isUncertainDialogueError(err) {
-		return s.recordUncertain(sess, requestID, corr, err)
+		return s.recordUncertain(sess, requestID)
 	}
 	modelErr := errCandidate(CodeModelFailed, "dialogue turn failed")
 	if re, ok := err.(*RuntimeError); ok {
 		modelErr = re
 	}
-	s.setDialogueCorrelation(sess, requestID, corr)
 	return s.recordFailure(sess, requestID, modelErr)
-}
-
-// setDialogueCorrelation retains the admission correlation on a
-// dialogue request record: the state sequence, character and page
-// the turn was admitted on. The caller must not hold the session
-// mutex. It runs before finalizeFailure so the correlation is part
-// of the measured retained record.
-func (s *Service) setDialogueCorrelation(sess *Session, requestID string, corr dialogueCorrelation) {
-	sess.mu.Lock()
-	defer sess.mu.Unlock()
-	if rec, ok := sess.records[requestID]; ok {
-		rec.dialogueSequence = corr.sequence
-		rec.dialogueCharacter = corr.character
-		rec.dialoguePage = corr.page
-	}
 }
 
 // recordUncertain finalizes an uncertain dialogue outcome through
 // the same bounded failure path as confirmed failures and fences
 // the session until T10 reconciliation. The recorded outcome is
-// the fixed bounded diagnostic plus the Run identity when the
-// service reported one; the turn is never re-executed. The record
-// also retains whether the Run was admitted by this turn
-// (UncertainOwn): an own Run's reply may be published to the
-// turn once terminal, while a foreign Run's reply must never be
-// attached to it. An error without a Run identity (a raw cancelled
-// wait from a service that reports none, or a reservation that
-// released before its identity could be read) records an
-// uncertain outcome with no Run to reconcile and is
-// conservatively foreign: T10 clears the fence only after
-// verifying the dialogue session has no active Run. See the
-// reconciliation contract on recordDialogueError.
-func (s *Service) recordUncertain(sess *Session, requestID string, corr dialogueCorrelation, err error) *RuntimeError {
-	re := uncertainOutcomeError()
-	if rerr, ok := err.(*RuntimeError); ok {
-		re.RunID = rerr.RunID
-		// Own only when the service both says so and names
-		// the Run: an unnamed identity is unknown, never own.
-		re.UncertainOwn = rerr.UncertainOwn && rerr.RunID != ""
-	}
-	s.setDialogueCorrelation(sess, requestID, corr)
-	return s.finalizeFailure(sess, requestID, re, true)
-}
-
-// recordDialogueOverBudget records a committed turn whose reply
-// does not fit the retained record budget. The reply text lives in
-// the Axiom session history under the retained Run; the record
-// keeps the bounded authoritative reference (the Run plus
-// admission correlation) and the capacity outcome, never the reply
-// text and never a silent truncation. The same-ID retry replays
-// this outcome; the turn is never re-executed.
-//
-// Stop policy: the committed history now holds an over-budget
-// reply, so the next turn's derived request exceeds the
-// derived-request bound and fails explicitly with
-// context_too_large before any provider call. The session is not
-// fenced by the over-budget turn itself — the Run is terminal and
-// its outcome is known — but no further turn can be derived until
-// T10 provides history compaction. The over-budget reply stays
-// retrievable from Axiom history by its RunRef.
-func (s *Service) recordDialogueOverBudget(sess *Session, requestID string, runID string, corr dialogueCorrelation) *RuntimeError {
-	re := errOperation(CodeCapacityExceeded, "request record byte capacity %d reached", s.cfg.MaxSessionRecordBytes)
-	re.RunID = runID
-	s.setDialogueCorrelation(sess, requestID, corr)
-	return s.finalizeFailure(sess, requestID, re, false)
+// the fixed bounded diagnostic; the turn is never re-executed.
+func (s *Service) recordUncertain(sess *Session, requestID string) *RuntimeError {
+	return s.finalizeFailure(sess, requestID, uncertainOutcomeError(), true)
 }
 
 // isUncertainDialogueError reports whether a SendTurn error means
