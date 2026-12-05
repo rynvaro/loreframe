@@ -1,3 +1,4 @@
+import { createSessionCleanup } from "../sessions/cleanup";
 // Workbench (T12, D5). The actual workbench replaces the
 // fixture-only App: creation/reopen, resource navigation, typed
 // property forms, an edit buffer with save/discard, preview, saved
@@ -118,15 +119,8 @@ export function Workbench() {
   useEffect(() => {
     setAbandonArmed(false);
   }, [recovery]);
-  // A session close that failed while its panel was unmounting
-  // (a work switch): the session id and a bounded manual retry
-  // live here, where the author still is, instead of being
-  // swallowed by the unmounting panel.
-  const [cleanupFailure, setCleanupFailure] = useState<{
-    kind: "creator" | "play";
-    sessionId: string;
-    message: string;
-  } | null>(null);
+  const [cleanup] = useState(() => createSessionCleanup(client));
+  const cleanupFailure = useSyncExternalStore(cleanup.subscribe, cleanup.getSnapshot);
   const loadWorks = useCallback(
     async (cursor?: string) => {
       try {
@@ -247,6 +241,7 @@ export function Workbench() {
 
   const handleRejected = useCallback(
     async (gen: number, workId: string) => {
+      if (!isCurrent(gen, workId)) return;
       // The panel closes first (the proposal is terminal; its
       // buttons must not stay enabled during the reload), and the
       // notice is written only if this session is still current.
@@ -259,29 +254,11 @@ export function Workbench() {
     [loadProposals, isCurrent],
   );
 
-  // A failed session close reported by an unmounted panel: one
-  // bounded manual retry here, where the author still is. The
-  // session id is the retry handle; a failed retry keeps the
-  // notice with the new error instead of swallowing it.
   const retryCleanupClose = useCallback(async () => {
-    if (!cleanupFailure) return;
-    try {
-      if (cleanupFailure.kind === "creator") {
-        await client.closeCreatorSession(cleanupFailure.sessionId);
-      } else {
-        await client.closePlaySession(cleanupFailure.sessionId);
-      }
-      setCleanupFailure(null);
-      setNotice(
-        `Closed the ${cleanupFailure.kind} session ${cleanupFailure.sessionId}.`,
-      );
-    } catch (err) {
-      setCleanupFailure({
-        ...cleanupFailure,
-        message: describeApiError(err),
-      });
+    if (cleanupFailure && await cleanup.retry(cleanupFailure)) {
+      setNotice(`Closed the ${cleanupFailure.kind} session ${cleanupFailure.sessionId}.`);
     }
-  }, [client, cleanupFailure]);
+  }, [cleanup, cleanupFailure, setNotice]);
 
   const previewForPane: PreviewChoice =
     previewChoice ??
@@ -386,7 +363,7 @@ export function Workbench() {
         head && openWorkId ? (
           <>
             <AssistantPanel
-              key={openWorkId}
+              key={workGen}
               client={client}
               workId={openWorkId}
               generation={workGen}
@@ -409,7 +386,7 @@ export function Workbench() {
                 )
               }
               onProposalSaved={handleProposalSaved}
-              onCleanupFailed={setCleanupFailure}
+              onCleanupFailed={cleanup.report}
             />
             {selectedProposal ? (
               <>
@@ -422,7 +399,7 @@ export function Workbench() {
                   Back to proposals
                 </button>
                 <ProposalReview
-                  key={selectedProposal.proposalId}
+                  key={`${workGen}:${selectedProposal.proposalId}`}
                   client={client}
                   proposal={selectedProposal}
                   workId={openWorkId}
@@ -878,7 +855,7 @@ export function Workbench() {
           />
 
           <HistoryPanel
-            key={openWorkId}
+            key={workGen}
             client={client}
             workId={openWorkId}
             generation={workGen}
@@ -924,7 +901,7 @@ export function Workbench() {
 
           {playRevisionId ? (
             <PlayEntry
-              key={playRevisionId}
+              key={`${workGen}:${playRevisionId}`}
               client={client}
               workId={openWorkId}
               revisionId={playRevisionId}
@@ -940,7 +917,7 @@ export function Workbench() {
                   creationRisksRef.current.play = request;
                 }
               }}
-              onCleanupFailed={setCleanupFailure}
+              onCleanupFailed={cleanup.report}
             />
           ) : null}
         </>
