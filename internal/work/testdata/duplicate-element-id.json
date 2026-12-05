@@ -1,0 +1,232 @@
+{
+  "actions": {
+    "deliver": {
+      "effects": [
+        {
+          "kind": "set",
+          "value": true,
+          "variable": "metKeeper"
+        },
+        {
+          "kind": "set",
+          "value": 1,
+          "variable": "booksRead"
+        },
+        {
+          "kind": "set",
+          "value": 0.75,
+          "variable": "warmth"
+        },
+        {
+          "kind": "set",
+          "value": "welcome",
+          "variable": "greeting"
+        },
+        {
+          "kind": "notify",
+          "text": "You left the parcel on the counter."
+        }
+      ],
+      "when": {
+        "all": [
+          {
+            "equals": false,
+            "variable": "metKeeper"
+          },
+          {
+            "equals": 0,
+            "variable": "booksRead"
+          }
+        ]
+      }
+    },
+    "go_chat": {
+      "effects": [
+        {
+          "kind": "navigate",
+          "pageId": "chat"
+        }
+      ]
+    },
+    "go_shop": {
+      "effects": [
+        {
+          "kind": "navigate",
+          "pageId": "shop"
+        }
+      ]
+    }
+  },
+  "assets": {
+    "parcel_art": {
+      "catalogId": "parcel_v1",
+      "kind": "image"
+    },
+    "portrait_art": {
+      "catalogId": "parcel_v1",
+      "kind": "image"
+    },
+    "shop_art": {
+      "catalogId": "bookshop_v1",
+      "kind": "image"
+    }
+  },
+  "characters": {
+    "keeper": {
+      "avatarAssetId": "portrait_art",
+      "name": "Avery",
+      "persona": "A friendly bookshop keeper"
+    },
+    "visitor": {
+      "name": "Sam",
+      "persona": "A curious visitor"
+    }
+  },
+  "entryPageId": "chat",
+  "opening": {
+    "characterId": "keeper",
+    "text": "Welcome in."
+  },
+  "pages": {
+    "chat": {
+      "elements": [
+        {
+          "actionId": "go_shop",
+          "id": "visit",
+          "kind": "button",
+          "label": "Visit the shop"
+        },
+        {
+          "id": "motto",
+          "kind": "text",
+          "text": "Every book finds its reader."
+        },
+        {
+          "alt": "Portrait of the keeper",
+          "assetId": "portrait_art",
+          "id": "portrait",
+          "kind": "image"
+        },
+        {
+          "id": "visit",
+          "kind": "text",
+          "text": "Again"
+        }
+      ],
+      "layout": {
+        "characterId": "keeper",
+        "kind": "chat"
+      },
+      "title": "Messages"
+    },
+    "shop": {
+      "elements": [
+        {
+          "actionId": "deliver",
+          "id": "counter",
+          "kind": "hotspot",
+          "label": "Leave parcel",
+          "rect": {
+            "height": 0.2,
+            "width": 0.4,
+            "x": 0.3,
+            "y": 0.55
+          }
+        },
+        {
+          "assetId": "parcel_art",
+          "id": "parcel_image",
+          "kind": "image",
+          "rect": {
+            "height": 0.1,
+            "width": 0.12,
+            "x": 0.43,
+            "y": 0.58
+          },
+          "visibleWhen": {
+            "all": [
+              {
+                "equals": true,
+                "variable": "metKeeper"
+              }
+            ]
+          }
+        },
+        {
+          "id": "note",
+          "kind": "text",
+          "rect": {
+            "height": 0.1,
+            "width": 0.3,
+            "x": 0.05,
+            "y": 0.05
+          },
+          "text": "Please ring the bell."
+        },
+        {
+          "actionId": "go_chat",
+          "id": "return",
+          "kind": "button",
+          "label": "Return to messages",
+          "rect": {
+            "height": 0.08,
+            "width": 0.15,
+            "x": 0.8,
+            "y": 0.9
+          }
+        }
+      ],
+      "layout": {
+        "aspectRatio": 1.5,
+        "backgroundAssetId": "shop_art",
+        "kind": "scene"
+      },
+      "title": "Bookshop"
+    }
+  },
+  "schemaVersion": 1,
+  "title": "Fixture Full",
+  "variables": {
+    "booksRead": {
+      "default": 0,
+      "type": "integer"
+    },
+    "greeting": {
+      "default": "hello",
+      "type": "string"
+    },
+    "metKeeper": {
+      "default": false,
+      "type": "boolean"
+    },
+    "warmth": {
+      "default": 0.5,
+      "type": "number"
+    }
+  },
+  "worldbook": {
+    "delivery": {
+      "content": "The parcel contains a rare book.",
+      "enabled": true,
+      "keywords": [
+        "parcel",
+        "delivery"
+      ],
+      "when": {
+        "all": [
+          {
+            "equals": true,
+            "variable": "metKeeper"
+          }
+        ]
+      }
+    },
+    "shop": {
+      "content": "The shop has stood here for fifty years.",
+      "enabled": false,
+      "keywords": [
+        "bookshop"
+      ]
+    }
+  }
+}

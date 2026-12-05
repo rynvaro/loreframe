@@ -1,0 +1,43 @@
+{
+  "assets": {
+    "bookshop_v1": {
+      "anchors": {
+        "bookshelf": {
+          "height": 0.66,
+          "width": 0.24,
+          "x": 0.04,
+          "y": 0.12
+        },
+        "counter": {
+          "height": 0.2,
+          "width": 0.4,
+          "x": 0.3,
+          "y": 0.55
+        },
+        "window": {
+          "height": 0.4,
+          "width": 0.214,
+          "x": 0.746,
+          "y": 0.12
+        }
+      },
+      "aspectRatio": 1.5,
+      "description": "The Quiet Bookshop interior: shelves, counter, window and sign.",
+      "digest": "sha256:0df0045ec30b3b87df2bb3379bd1512aab8fae8febaa61ce8d8466fddc3f7c90",
+      "height": 1000,
+      "kind": "image",
+      "path": "backgrounds/bookshop.svg",
+      "width": 1500
+    },
+    "parcel_v1": {
+      "aspectRatio": 1.2,
+      "description": "A wrapped parcel with a ribbon bow.",
+      "digest": "sha256:8d6177a6229638c14bc4aab0203e3d9b2d297aef01d6081ca7296040741f43e0",
+      "height": 250,
+      "kind": "image",
+      "path": "objects/parcel.svg",
+      "width": 300
+    }
+  },
+  "version": 1
+}

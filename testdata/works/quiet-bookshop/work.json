@@ -1,0 +1,152 @@
+{
+  "actions": {
+    "deliver": {
+      "effects": [
+        {
+          "kind": "set",
+          "value": true,
+          "variable": "parcelDelivered"
+        },
+        {
+          "kind": "notify",
+          "text": "You left the parcel on the counter."
+        }
+      ],
+      "when": {
+        "all": [
+          {
+            "equals": false,
+            "variable": "parcelDelivered"
+          }
+        ]
+      }
+    },
+    "go_chat": {
+      "effects": [
+        {
+          "kind": "navigate",
+          "pageId": "chat"
+        }
+      ]
+    },
+    "go_shop": {
+      "effects": [
+        {
+          "kind": "navigate",
+          "pageId": "shop"
+        }
+      ]
+    }
+  },
+  "assets": {
+    "parcel_art": {
+      "catalogId": "parcel_v1",
+      "kind": "image"
+    },
+    "shop_art": {
+      "catalogId": "bookshop_v1",
+      "kind": "image"
+    }
+  },
+  "characters": {
+    "keeper": {
+      "name": "Avery",
+      "persona": "A friendly bookshop keeper"
+    }
+  },
+  "entryPageId": "chat",
+  "opening": {
+    "characterId": "keeper",
+    "text": "Could you leave the parcel on the counter?"
+  },
+  "pages": {
+    "chat": {
+      "elements": [
+        {
+          "actionId": "go_shop",
+          "id": "visit",
+          "kind": "button",
+          "label": "Visit the shop"
+        }
+      ],
+      "layout": {
+        "characterId": "keeper",
+        "kind": "chat"
+      },
+      "title": "Messages"
+    },
+    "shop": {
+      "elements": [
+        {
+          "actionId": "deliver",
+          "id": "counter",
+          "kind": "hotspot",
+          "label": "Leave parcel",
+          "rect": {
+            "height": 0.2,
+            "width": 0.4,
+            "x": 0.3,
+            "y": 0.55
+          }
+        },
+        {
+          "assetId": "parcel_art",
+          "id": "parcel_image",
+          "kind": "image",
+          "rect": {
+            "height": 0.1,
+            "width": 0.12,
+            "x": 0.43,
+            "y": 0.58
+          },
+          "visibleWhen": {
+            "all": [
+              {
+                "equals": true,
+                "variable": "parcelDelivered"
+              }
+            ]
+          }
+        },
+        {
+          "actionId": "go_chat",
+          "id": "return",
+          "kind": "button",
+          "label": "Return to messages"
+        }
+      ],
+      "layout": {
+        "aspectRatio": 1.5,
+        "backgroundAssetId": "shop_art",
+        "kind": "scene"
+      },
+      "title": "Bookshop"
+    }
+  },
+  "schemaVersion": 1,
+  "title": "The Quiet Bookshop",
+  "variables": {
+    "parcelDelivered": {
+      "default": false,
+      "type": "boolean"
+    }
+  },
+  "worldbook": {
+    "delivery": {
+      "content": "The parcel contains a rare book for tonight's reading.",
+      "enabled": true,
+      "keywords": [
+        "parcel",
+        "delivery"
+      ],
+      "when": {
+        "all": [
+          {
+            "equals": true,
+            "variable": "parcelDelivered"
+          }
+        ]
+      }
+    }
+  }
+}
