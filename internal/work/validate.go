@@ -10,8 +10,23 @@ import (
 // Validation error codes. They mirror the D7 error envelope: a code,
 // a human-readable message and field details with JSON paths.
 const (
-	// CodeInvalidInput covers malformed input, unknown kinds, empty
-	// required values, invalid IDs and exceeded limits.
+	// CodeRequestTooLarge covers an input document or operation batch
+	// over its byte limit, before any decoding (D7 413).
+	CodeRequestTooLarge = "request_too_large"
+	// CodeMalformedRequest covers input that is not well-formed JSON
+	// of the expected top-level shape, including trailing data (D7 400).
+	CodeMalformedRequest = "malformed_request"
+	// CodeCandidateTooLarge covers a decoded or operation-produced
+	// candidate whose canonical serialized form exceeds MaxWorkBytes.
+	// The request itself was acceptable; the resulting content is not
+	// (D7 422), so it is distinct from CodeRequestTooLarge.
+	CodeCandidateTooLarge = "candidate_too_large"
+	// CodeDiffTooLarge covers a diff whose canonical serialized form
+	// exceeds MaxDiffBytes (D7 422). The diff is rejected, never trimmed.
+	CodeDiffTooLarge = "diff_too_large"
+	// CodeInvalidInput covers well-formed input with invalid values:
+	// unknown kinds or operations, missing or disallowed fields, empty
+	// required values, invalid IDs and exceeded count limits.
 	CodeInvalidInput = "invalid_input"
 	// CodeInvalidWork covers definition-level problems.
 	CodeInvalidWork = "invalid_work"
@@ -44,9 +59,29 @@ type FieldError struct {
 	Message string `json:"message"`
 }
 
-// ValidationError collects all problems found in a definition.
+// Validation error phases. The phase, not a detail code alone, selects
+// the D7 error envelope; T09 owns the actual HTTP mapping.
+const (
+	// PhaseRequest: the raw document or operation batch exceeds its
+	// byte limit (413 request_too_large) or is not well-formed JSON of
+	// the expected shape, including duplicate keys and trailing data
+	// (400 malformed_request).
+	PhaseRequest = "request"
+	// PhaseOperation: well-formed operation input is invalid, such as
+	// an unknown operation, missing or disallowed fields, invalid
+	// target IDs or too many operations (400 invalid_input).
+	PhaseOperation = "operation"
+	// PhaseCandidate: an accepted document or batch cannot produce a
+	// valid candidate from its base: missing targets, invalid final
+	// content, candidate_too_large or diff_too_large (422). Detail
+	// codes such as invalid_input still refine the cause.
+	PhaseCandidate = "candidate"
+)
+
+// ValidationError collects all problems found in one phase.
 // Validation is not fail-fast: callers get every problem at once.
 type ValidationError struct {
+	Phase   string       `json:"phase"`
 	Details []FieldError `json:"details"`
 }
 
@@ -88,7 +123,8 @@ type Catalog interface {
 //
 // Validate also enforces the canonical serialized work bound: a
 // definition whose marshaled JSON exceeds MaxWorkBytes is rejected
-// with a single size error before any other semantic validation runs,
+// with a single candidate_too_large error before any other semantic
+// validation runs,
 // so an over-limit candidate cannot be reported as a pile of
 // unrelated problems.
 //
@@ -102,16 +138,16 @@ func Validate(def *WorkDefinition, catalog Catalog) error {
 	if def != nil {
 		data, err := json.Marshal(def)
 		if err != nil {
-			return &ValidationError{Details: []FieldError{{
+			return &ValidationError{Phase: PhaseCandidate, Details: []FieldError{{
 				Path:    "$",
 				Code:    CodeInvalidWork,
 				Message: fmt.Sprintf("work definition cannot be serialized: %v", err),
 			}}}
 		}
 		if len(data) > MaxWorkBytes {
-			return &ValidationError{Details: []FieldError{{
+			return &ValidationError{Phase: PhaseCandidate, Details: []FieldError{{
 				Path:    "$",
-				Code:    CodeInvalidInput,
+				Code:    CodeCandidateTooLarge,
 				Message: fmt.Sprintf("work definition is %d bytes, over the %d byte limit", len(data), MaxWorkBytes),
 			}}}
 		}
@@ -121,7 +157,7 @@ func Validate(def *WorkDefinition, catalog Catalog) error {
 	if len(v.details) == 0 {
 		return nil
 	}
-	return &ValidationError{Details: v.details}
+	return &ValidationError{Phase: PhaseCandidate, Details: v.details}
 }
 
 type validator struct {

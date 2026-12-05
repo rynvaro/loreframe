@@ -271,8 +271,8 @@ func TestValidateSizeBound(t *testing.T) {
 	if len(ve.Details) != 1 {
 		t.Fatalf("Validate(300 KiB default): %d problems, want exactly 1 (the size error)", len(ve.Details))
 	}
-	if ve.Details[0].Path != "$" || ve.Details[0].Code != CodeInvalidInput {
-		t.Errorf("Validate(300 KiB default): detail = %+v, want path $ code %s", ve.Details[0], CodeInvalidInput)
+	if ve.Details[0].Path != "$" || ve.Details[0].Code != CodeCandidateTooLarge {
+		t.Errorf("Validate(300 KiB default): detail = %+v, want path $ code %s", ve.Details[0], CodeCandidateTooLarge)
 	}
 }
 
