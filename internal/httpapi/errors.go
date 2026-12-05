@@ -296,53 +296,71 @@ func fromRepositoryError(re *work.RepositoryError) *apiError {
 // context_too_large is 422 and model_timeout is 504, while
 // context_build_failed maps to 500 execution_failed with a fixed
 // safe diagnostic (a build diagnostic may carry host-side internals).
+// A storage failure keeps its code (storage_failed, 500), and a
+// Run identity, when known, is carried in the error context as
+// runRef (D7 section 8): a committed over-budget reply, or a
+// reconciled failure, is retrievable by that exact reference.
 func fromPlayerError(re *player.RuntimeError) *apiError {
 	msg := re.Message
 	if msg == "" {
 		msg = "player operation failed"
 	}
+	var status int
+	code := re.Code
 	switch re.Code {
 	case player.CodeRevisionNotFound:
-		return &apiError{status: http.StatusNotFound, code: re.Code, message: msg}
+		status = http.StatusNotFound
 	case player.CodeSessionNotFound, player.CodeSessionExpired:
-		return &apiError{status: http.StatusNotFound, code: re.Code, message: msg}
+		status = http.StatusNotFound
 	case player.CodeSessionClosed:
-		return &apiError{status: http.StatusConflict, code: re.Code, message: msg}
+		status = http.StatusConflict
 	case player.CodeCleanupFailed:
-		return &apiError{status: http.StatusInternalServerError, code: re.Code, message: msg}
+		status = http.StatusInternalServerError
 	case player.CodeOutcomeUnavailable:
-		return &apiError{status: http.StatusInternalServerError, code: re.Code, message: msg}
+		status = http.StatusInternalServerError
 	case player.CodeInvalidElement:
-		return &apiError{status: http.StatusUnprocessableEntity, code: re.Code, message: msg}
+		status = http.StatusUnprocessableEntity
 	case player.CodeInvalidAction:
-		return &apiError{status: http.StatusUnprocessableEntity, code: work.CodeInvalidReference, message: msg}
+		status = http.StatusUnprocessableEntity
+		code = work.CodeInvalidReference
 	case player.CodeActionNotAllowed:
-		return &apiError{status: http.StatusUnprocessableEntity, code: re.Code, message: msg}
+		status = http.StatusUnprocessableEntity
 	case player.CodeStaleState:
-		return &apiError{status: http.StatusConflict, code: re.Code, message: msg}
+		status = http.StatusConflict
 	case player.CodeIdempotencyConflict:
-		return &apiError{status: http.StatusConflict, code: re.Code, message: msg}
+		status = http.StatusConflict
 	case player.CodeBusy:
-		return &apiError{status: http.StatusConflict, code: re.Code, message: msg}
+		status = http.StatusConflict
 	case player.CodeExecutionFailed:
-		return &apiError{status: http.StatusInternalServerError, code: re.Code, message: msg}
+		status = http.StatusInternalServerError
 	case player.CodeModelFailed:
-		return &apiError{status: http.StatusBadGateway, code: re.Code, message: msg}
+		status = http.StatusBadGateway
 	case player.CodeCapacityExceeded:
-		return &apiError{status: http.StatusTooManyRequests, code: re.Code, message: msg}
+		status = http.StatusTooManyRequests
 	case player.CodeInvalidInput:
-		return &apiError{status: http.StatusBadRequest, code: re.Code, message: msg}
+		status = http.StatusBadRequest
 	case player.CodeRequestTooLarge:
-		return &apiError{status: http.StatusRequestEntityTooLarge, code: re.Code, message: msg}
+		status = http.StatusRequestEntityTooLarge
 	case player.CodeContextTooLarge:
-		return &apiError{status: http.StatusUnprocessableEntity, code: re.Code, message: msg}
+		status = http.StatusUnprocessableEntity
 	case player.CodeModelTimeout:
-		return &apiError{status: http.StatusGatewayTimeout, code: re.Code, message: msg}
+		status = http.StatusGatewayTimeout
 	case player.CodeContextBuildFailed:
-		return &apiError{status: http.StatusInternalServerError, code: player.CodeExecutionFailed, message: "context could not be built"}
+		status = http.StatusInternalServerError
+		code = player.CodeExecutionFailed
+		msg = "context could not be built"
+	case work.CodeStorageFailed:
+		status = http.StatusInternalServerError
 	default:
-		return &apiError{status: http.StatusInternalServerError, code: player.CodeExecutionFailed, message: "player operation failed"}
+		status = http.StatusInternalServerError
+		code = player.CodeExecutionFailed
+		msg = "player operation failed"
 	}
+	e := &apiError{status: status, code: code, message: msg}
+	if re.RunID != "" {
+		e.withContext("runRef", map[string]any{"sessionId": re.SessionID, "runId": re.RunID})
+	}
+	return e
 }
 
 // isCreatorCode reports whether err is an agent.CreatorError with
@@ -353,18 +371,21 @@ func isCreatorCode(err error, code string) bool {
 }
 
 // fromCreatorError maps an agent.CreatorError to its D7 envelope.
-// The D7 wire codes are: session_not_found is 404;
-// session_closed, busy, stale_revision and idempotency_conflict
-// are 409; capacity_exceeded is 429; model_timeout is 504;
-// model_failed is 502; outcome_unavailable, storage_failed and
-// execution_failed are 500; invalid_input is 400. The internal
+// The D7 wire codes are: session_not_found, work_not_found and
+// revision_not_found are 404; session_closed, busy, stale_revision
+// and idempotency_conflict are 409; context_too_large is 422;
+// capacity_exceeded is 429; model_timeout is 504; model_failed is
+// 502; outcome_unavailable, storage_failed, execution_failed and
+// cleanup_failed are 500; invalid_input is 400. The internal
 // session_busy code (the Axiom store's busy outcome, D6 section
 // 73) is not a D7 wire code: it maps to busy here, the same
 // pattern fromPlayerError uses when it maps CodeInvalidAction to
-// work.CodeInvalidReference. A Run identity, when known, is
-// carried in the error context as runRef/runStatus (D7 section
-// 8). An unknown code fails closed as execution_failed without
-// echoing it.
+// work.CodeInvalidReference. context_build_failed maps to 500
+// execution_failed with a fixed safe diagnostic (a build
+// diagnostic may carry host-side internals). A Run identity, when
+// known, is carried in the error context as runRef/runStatus (D7
+// section 8). An unknown code fails closed as execution_failed
+// without echoing it.
 func fromCreatorError(ce *agent.CreatorError) *apiError {
 	msg := ce.Message
 	if msg == "" {
@@ -373,20 +394,26 @@ func fromCreatorError(ce *agent.CreatorError) *apiError {
 	var status int
 	code := ce.Code
 	switch ce.Code {
-	case "session_not_found":
+	case "session_not_found", work.CodeWorkNotFound, work.CodeRevisionNotFound:
 		status = http.StatusNotFound
 	case "session_closed", "stale_revision", "idempotency_conflict":
 		status = http.StatusConflict
 	case "session_busy":
 		status = http.StatusConflict
 		code = player.CodeBusy
+	case "context_too_large":
+		status = http.StatusUnprocessableEntity
+	case "context_build_failed":
+		status = http.StatusInternalServerError
+		code = player.CodeExecutionFailed
+		msg = "context could not be built"
 	case "capacity_exceeded":
 		status = http.StatusTooManyRequests
 	case "model_timeout":
 		status = http.StatusGatewayTimeout
 	case "model_failed":
 		status = http.StatusBadGateway
-	case "outcome_unavailable", "storage_failed", "execution_failed":
+	case "outcome_unavailable", "storage_failed", "execution_failed", "cleanup_failed":
 		status = http.StatusInternalServerError
 	case "invalid_input":
 		status = http.StatusBadRequest

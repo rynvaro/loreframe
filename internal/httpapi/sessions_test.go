@@ -61,6 +61,14 @@ func (f *fakeProviderServer) handle(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	w.Header().Set("Content-Type", "text/event-stream")
 	switch {
+	case strings.Contains(string(raw), "proposal rejected"):
+		_, _ = w.Write([]byte(sseText("That did not work.")))
+	case strings.Contains(string(raw), "creator propose bad"):
+		_, _ = w.Write([]byte(sseToolCall("call_bad", "propose_changes", `{"operations":[{"op":"upsert_element","pageId":"chat","element":{"id":"bad","kind":"button","label":"Bad","actionId":"missing-action"}}]}`)))
+	case strings.Contains(string(raw), "huge response"):
+		_, _ = w.Write([]byte(sseText(strings.Repeat("x", 2<<20))))
+	case strings.Contains(string(raw), "big please"):
+		_, _ = w.Write([]byte(sseText(strings.Repeat("x", 300<<10))))
 	case strings.Contains(string(raw), "candidateId"):
 		_, _ = w.Write([]byte(sseText("Proposed.")))
 	case strings.Contains(string(raw), "creator propose"):
@@ -311,19 +319,20 @@ func TestPlaySessionsLifecycle(t *testing.T) {
 		t.Fatalf("traceRef = %q, want the run %q", msg.TraceRef, msg.RunID)
 	}
 
-	// The feed carries the committed action event and both committed
-	// dialogue messages (the user input and the reply).
+	// The feed carries the authored opening once, then the
+	// committed action event and both committed dialogue messages
+	// (the user input and the reply).
 	status, data, _ = ts.do(t, http.MethodGet, "/api/play-sessions/"+start.SessionID+"/feed", nil, nil)
 	if status != http.StatusOK {
 		t.Fatalf("feed: status = %d, body = %s", status, data)
 	}
 	var feed player.FeedPage
 	decodeJSON(t, data, &feed)
-	if len(feed.Entries) != 3 {
-		t.Fatalf("feed entries = %+v, want the action event and both dialogue messages", feed.Entries)
+	if len(feed.Entries) != 4 {
+		t.Fatalf("feed entries = %+v, want the opening, the action event and both dialogue messages", feed.Entries)
 	}
-	if feed.Entries[0].Kind != "action" || feed.Entries[1].Role != "user" || feed.Entries[2].Role != "assistant" {
-		t.Fatalf("feed entries = %+v, want action, user, assistant in order", feed.Entries)
+	if feed.Entries[0].Kind != "opening" || feed.Entries[1].Kind != "action" || feed.Entries[2].Role != "user" || feed.Entries[3].Role != "assistant" {
+		t.Fatalf("feed entries = %+v, want opening, action, user, assistant in order", feed.Entries)
 	}
 
 	// Close, then the read reports session_not_found.
@@ -713,15 +722,20 @@ func TestCreatorErrorMapping(t *testing.T) {
 		status   int
 	}{
 		{"session_not_found", "session_not_found", http.StatusNotFound},
+		{"work_not_found", "work_not_found", http.StatusNotFound},
+		{"revision_not_found", "revision_not_found", http.StatusNotFound},
 		{"session_closed", "session_closed", http.StatusConflict},
 		{"session_busy", "busy", http.StatusConflict},
 		{"stale_revision", "stale_revision", http.StatusConflict},
 		{"idempotency_conflict", "idempotency_conflict", http.StatusConflict},
+		{"context_too_large", "context_too_large", http.StatusUnprocessableEntity},
+		{"context_build_failed", "execution_failed", http.StatusInternalServerError},
 		{"capacity_exceeded", "capacity_exceeded", http.StatusTooManyRequests},
 		{"model_timeout", "model_timeout", http.StatusGatewayTimeout},
 		{"model_failed", "model_failed", http.StatusBadGateway},
 		{"outcome_unavailable", "outcome_unavailable", http.StatusInternalServerError},
 		{"storage_failed", "storage_failed", http.StatusInternalServerError},
+		{"cleanup_failed", "cleanup_failed", http.StatusInternalServerError},
 		{"execution_failed", "execution_failed", http.StatusInternalServerError},
 		{"invalid_input", "invalid_input", http.StatusBadRequest},
 	}
@@ -740,6 +754,37 @@ func TestCreatorErrorMapping(t *testing.T) {
 	got := fromCreatorError(ce)
 	if got.context == nil || got.context["runRef"] == nil || got.context["runStatus"] != "failed" {
 		t.Errorf("run context = %v, want runRef and runStatus failed", got.context)
+	}
+}
+
+// TestPlayerErrorMapping checks the player error mapping the
+// review asked for: a storage failure keeps its code (not
+// execution_failed), and a Run identity is carried in the error
+// context as runRef so a committed over-budget reply is
+// retrievable by that exact reference.
+func TestPlayerErrorMapping(t *testing.T) {
+	re := &player.RuntimeError{Code: work.CodeStorageFailed, Phase: work.PhaseOperation, Message: "dialect unavailable", RunID: "run-9", SessionID: "sess-9"}
+	got := fromPlayerError(re)
+	if got.status != http.StatusInternalServerError || got.code != work.CodeStorageFailed {
+		t.Errorf("storage_failed: got %d/%s, want 500/storage_failed", got.status, got.code)
+	}
+	ref, ok := got.context["runRef"].(map[string]any)
+	if !ok {
+		t.Fatalf("runRef = %v, want a runRef map", got.context)
+	}
+	if ref["sessionId"] != "sess-9" || ref["runId"] != "run-9" {
+		t.Errorf("runRef = %v, want {sessionId: sess-9, runId: run-9}", ref)
+	}
+	// A Run-less error carries no runRef.
+	got = fromPlayerError(&player.RuntimeError{Code: player.CodeModelFailed, Phase: work.PhaseOperation, Message: "nope"})
+	if got.context["runRef"] != nil {
+		t.Errorf("runRef = %v, want none without a Run identity", got.context["runRef"])
+	}
+	// A capacity error with a Run keeps its Run identity (the
+	// committed over-budget reply is retrievable by it).
+	got = fromPlayerError(&player.RuntimeError{Code: player.CodeCapacityExceeded, Phase: work.PhaseOperation, Message: "record budget", RunID: "run-7", SessionID: "sess-7"})
+	if got.status != http.StatusTooManyRequests || got.context["runRef"] == nil {
+		t.Errorf("capacity with Run: got %d/%v, want 429 with runRef", got.status, got.context)
 	}
 }
 
@@ -881,6 +926,68 @@ func TestStaticServing(t *testing.T) {
 	}
 }
 
+// A symlink inside the web directory pointing outside it must not
+// serve the outside file, and a symlink to an outside directory
+// must not serve through it either. Normal serving still works
+// through the same handler.
+func TestStaticServingSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	webDir := filepath.Join(root, "web")
+	if err := os.MkdirAll(webDir, 0o755); err != nil {
+		t.Fatalf("mkdir web: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<html>UI</html>"), 0o644); err != nil {
+		t.Fatalf("write index: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "secret.txt"), []byte("SECRET"), 0o644); err != nil {
+		t.Fatalf("write secret: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(root, "secret.txt"), filepath.Join(webDir, "escape.txt")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if err := os.Symlink(root, filepath.Join(webDir, "outside")); err != nil {
+		t.Fatalf("symlink dir: %v", err)
+	}
+	ts := newSessionTestServer(t, sessionServerOptions{webDir: webDir})
+	status, data, _ := ts.do(t, http.MethodGet, "/escape.txt", nil, nil)
+	if status != http.StatusNotFound || strings.Contains(string(data), "SECRET") {
+		t.Fatalf("GET /escape.txt: status = %d, body = %s, want a typed 404 without the outside content", status, data)
+	}
+	status, data, _ = ts.do(t, http.MethodGet, "/outside/secret.txt", nil, nil)
+	if status != http.StatusNotFound || strings.Contains(string(data), "SECRET") {
+		t.Fatalf("GET /outside/secret.txt: status = %d, body = %s, want a typed 404", status, data)
+	}
+	status, data, _ = ts.do(t, http.MethodGet, "/", nil, nil)
+	if status != http.StatusOK || string(data) != "<html>UI</html>" {
+		t.Fatalf("GET /: status = %d, body = %s", status, data)
+	}
+}
+
+// A file over the 16 MiB static limit fails closed with 500
+// storage_failed instead of being served, even when the size is
+// only known at read time.
+func TestStaticServingOversizeFile(t *testing.T) {
+	root := t.TempDir()
+	webDir := filepath.Join(root, "web")
+	if err := os.MkdirAll(webDir, 0o755); err != nil {
+		t.Fatalf("mkdir web: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<html>UI</html>"), 0o644); err != nil {
+		t.Fatalf("write index: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "big.bin"), make([]byte, maxStaticFileBytes+1), 0o644); err != nil {
+		t.Fatalf("write big: %v", err)
+	}
+	ts := newSessionTestServer(t, sessionServerOptions{webDir: webDir})
+	status, data, _ := ts.do(t, http.MethodGet, "/big.bin", nil, nil)
+	if status != http.StatusInternalServerError {
+		t.Fatalf("GET /big.bin: status = %d, body = %.100s, want 500", status, data)
+	}
+	if got := decodeError(t, data).Error.Code; got != work.CodeStorageFailed {
+		t.Fatalf("GET /big.bin code = %q, want storage_failed", got)
+	}
+}
+
 // TestStaticServingDisabled covers backend-only verification: with
 // no web directory, the UI root is a typed 404 and the API still
 // works.
@@ -924,5 +1031,192 @@ func TestSessionRoutesHostGuard(t *testing.T) {
 	var e errorEnvelope
 	if err := json.Unmarshal(rec.Body.Bytes(), &e); err != nil || e.Error.Code != CodeForbidden {
 		t.Fatalf("foreign Host envelope = %s, want forbidden", rec.Body.String())
+	}
+}
+
+// A completed creator Run whose final proposal attempt failed is
+// a D7 422 error with the known runRef/runStatus, not an HTTP 200
+// outcome. (Review #41 finding 4 reproduction:
+// summarizeCreatorOutcome returned 200 no_valid_candidate.)
+func TestCreatorMessageNoValidCandidateIs422(t *testing.T) {
+	ts := newSessionTestServer(t, sessionServerOptions{})
+	w, rev := ts.mustCreateRichWork(t, "cs-nvc", "NoValid")
+	sess := ts.mustCreateCreatorSession(t, w, "cs-nvc-create")
+	status, data, _ := ts.do(t, http.MethodPost, "/api/creator-sessions/"+sess.SessionID+"/messages",
+		map[string]any{"requestId": "cs-nvc-msg", "baseRevisionId": rev, "input": "creator propose bad then chat"}, nil)
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("message: status = %d, body = %s", status, data)
+	}
+	env := decodeError(t, data)
+	if env.Error.Code != "no_valid_candidate" {
+		t.Fatalf("error code = %q, want no_valid_candidate", env.Error.Code)
+	}
+	ref, ok := env.Error.Context["runRef"].(map[string]any)
+	if !ok || ref["runId"] == "" || ref["sessionId"] == "" {
+		t.Fatalf("runRef = %v, want a known session/run identity", env.Error.Context["runRef"])
+	}
+	if env.Error.Context["runStatus"] != "completed" {
+		t.Fatalf("runStatus = %v, want completed", env.Error.Context["runStatus"])
+	}
+}
+
+// A creator context that grows past the derived-request bound
+// reports 422 context_too_large through the real fake-provider
+// HTTP path, not a mapper-only case.
+func TestCreatorMessageContextTooLargeIs422(t *testing.T) {
+	ts := newSessionTestServer(t, sessionServerOptions{})
+	w, rev := ts.mustCreateRichWork(t, "cs-ctl", "TooLarge")
+	sess := ts.mustCreateCreatorSession(t, w, "cs-ctl-create")
+	big := strings.Repeat("a", 16*1024)
+	for i := 0; i < 32; i++ {
+		status, data, _ := ts.do(t, http.MethodPost, "/api/creator-sessions/"+sess.SessionID+"/messages",
+			map[string]any{"requestId": fmt.Sprintf("cs-ctl-%d", i), "baseRevisionId": rev, "input": big}, nil)
+		if status == http.StatusUnprocessableEntity {
+			env := decodeError(t, data)
+			if env.Error.Code != "context_too_large" {
+				t.Fatalf("turn %d error code = %q, want context_too_large", i, env.Error.Code)
+			}
+			return
+		}
+		if status != http.StatusOK {
+			t.Fatalf("turn %d: status = %d, body = %s", i, status, data)
+		}
+	}
+	t.Fatal("no turn failed with context_too_large after 32 attempts")
+}
+
+// A committed over-budget reply is distinguished from a failed
+// output cap: the error is capacity_exceeded WITH the Run
+// reference, and the reply is retrievable from the feed by that
+// exact reference.
+func TestPlayerOverBudgetReplyCarriesRunRef(t *testing.T) {
+	ts := newSessionTestServer(t, sessionServerOptions{})
+	w, rev := ts.mustCreateRichWork(t, "ps-big", "Big")
+	start := ts.mustCreatePlaySession(t, "ps-big-create", w, rev)
+	status, data, _ := ts.do(t, http.MethodPost, "/api/play-sessions/"+start.SessionID+"/messages",
+		map[string]any{"requestId": "ps-big-msg", "expectedStateSequence": 0, "input": "big please"}, nil)
+	if status != http.StatusTooManyRequests {
+		t.Fatalf("message: status = %d, body = %s", status, data)
+	}
+	env := decodeError(t, data)
+	if env.Error.Code != player.CodeCapacityExceeded {
+		t.Fatalf("error code = %q, want capacity_exceeded", env.Error.Code)
+	}
+	ref, ok := env.Error.Context["runRef"].(map[string]any)
+	if !ok || ref["runId"] == "" || ref["sessionId"] == "" {
+		t.Fatalf("runRef = %v, want the committed Run reference", env.Error.Context["runRef"])
+	}
+	runID, _ := ref["runId"].(string)
+	status, data, _ = ts.do(t, http.MethodGet, "/api/play-sessions/"+start.SessionID+"/feed", nil, nil)
+	if status != http.StatusOK {
+		t.Fatalf("feed: status = %d, body = %s", status, data)
+	}
+	var feed player.FeedPage
+	decodeJSON(t, data, &feed)
+	// The reply is chunked (300 KiB at 128 KiB per chunk): the
+	// chunks for this Run reassemble to the committed reply.
+	var rebuilt strings.Builder
+	chunks := 0
+	for _, e := range feed.Entries {
+		if e.RunID == runID && e.Kind == "message" && e.Role == "assistant" {
+			rebuilt.WriteString(e.Text)
+			chunks++
+		}
+	}
+	if rebuilt.Len() != 300*1024 {
+		t.Fatalf("over-budget reply = %d bytes, want %d", rebuilt.Len(), 300*1024)
+	}
+	if chunks != 3 {
+		t.Fatalf("chunks = %d, want 3 (300 KiB at 128 KiB per chunk)", chunks)
+	}
+}
+
+// A session holding a near-cap reply keeps every read route
+// bounded: the feed, the traces and the session inspection each
+// return 200 with a body inside the 2 MiB HTTP cap.
+func TestAggregateReadsStayBounded(t *testing.T) {
+	ts := newSessionTestServer(t, sessionServerOptions{debugTrace: true})
+	w, rev := ts.mustCreateRichWork(t, "ps-agg", "Aggregate")
+	start := ts.mustCreatePlaySession(t, "ps-agg-create", w, rev)
+	status, data, _ := ts.do(t, http.MethodPost, "/api/play-sessions/"+start.SessionID+"/messages",
+		map[string]any{"requestId": "ps-agg-msg", "expectedStateSequence": 0, "input": "big please"}, nil)
+	if status != http.StatusTooManyRequests {
+		t.Fatalf("message: status = %d, body = %s", status, data)
+	}
+	for _, route := range []string{
+		"/api/play-sessions/" + start.SessionID + "/feed",
+		"/api/play-sessions/" + start.SessionID + "/traces",
+		"/api/play-sessions/" + start.SessionID,
+	} {
+		status, data, _ := ts.do(t, http.MethodGet, route, nil, nil)
+		if status != http.StatusOK {
+			t.Fatalf("GET %s: status = %d, body = %.200s", route, status, data)
+		}
+		if len(data) > MaxHTTPResponseBytes {
+			t.Fatalf("GET %s: body = %d bytes, want at most the %d HTTP cap", route, len(data), MaxHTTPResponseBytes)
+		}
+	}
+}
+
+// A failed output cap is the same code but a different outcome:
+// the Run failed, so no reply is committed for its Run.
+func TestPlayerFailedOutputCapHasNoCommittedReply(t *testing.T) {
+	ts := newSessionTestServer(t, sessionServerOptions{})
+	w, rev := ts.mustCreateRichWork(t, "ps-huge", "Huge")
+	start := ts.mustCreatePlaySession(t, "ps-huge-create", w, rev)
+	status, data, _ := ts.do(t, http.MethodPost, "/api/play-sessions/"+start.SessionID+"/messages",
+		map[string]any{"requestId": "ps-huge-msg", "expectedStateSequence": 0, "input": "huge response"}, nil)
+	if status != http.StatusTooManyRequests {
+		t.Fatalf("message: status = %d, body = %s", status, data)
+	}
+	env := decodeError(t, data)
+	if env.Error.Code != player.CodeCapacityExceeded {
+		t.Fatalf("error code = %q, want capacity_exceeded", env.Error.Code)
+	}
+	var runID string
+	if ref, ok := env.Error.Context["runRef"].(map[string]any); ok {
+		runID, _ = ref["runId"].(string)
+	}
+	status, data, _ = ts.do(t, http.MethodGet, "/api/play-sessions/"+start.SessionID+"/feed", nil, nil)
+	if status != http.StatusOK {
+		t.Fatalf("feed: status = %d, body = %s", status, data)
+	}
+	var feed player.FeedPage
+	decodeJSON(t, data, &feed)
+	for _, e := range feed.Entries {
+		if runID != "" && e.RunID == runID && e.Kind == "message" && e.Role == "assistant" {
+			t.Fatalf("feed = %+v, want no committed reply for the failed Run %s", feed.Entries, runID)
+		}
+	}
+}
+
+// creatorWorkID distinguishes an actually missing revision from
+// a storage failure and from a cancelled context: only the
+// genuinely missing revision reports session_not_found.
+// (Review #41 finding 4 reproduction: every revision lookup
+// failure became session_not_found, including storage errors.)
+func TestCreatorWorkIDDistinguishesLookupFailures(t *testing.T) {
+	ts := newSessionTestServer(t, sessionServerOptions{})
+	_, rev := ts.mustCreateRichWork(t, "cw-1", "Work")
+	srv := ts.server
+	ctx := context.Background()
+	// A genuinely missing revision: session_not_found.
+	if _, err := srv.creatorWorkID(ctx, "no-such-session", "no-such-revision"); !isCreatorCode(err, "session_not_found") {
+		t.Fatalf("creatorWorkID(missing revision) = %v, want session_not_found", err)
+	}
+	// A cancelled context: the caller's cancellation, not a
+	// missing session.
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := srv.creatorWorkID(cancelled, "no-such-session", rev); !errors.Is(err, context.Canceled) {
+		t.Fatalf("creatorWorkID(cancelled) = %v, want context.Canceled", err)
+	}
+	// A storage failure: close the store, then the lookup fails
+	// in the database, not in the revision table.
+	if err := ts.store.Close(); err != nil {
+		t.Fatalf("store.Close: %v", err)
+	}
+	if _, err := srv.creatorWorkID(ctx, "no-such-session", rev); !isCreatorCode(err, "storage_failed") {
+		t.Fatalf("creatorWorkID(closed store) = %v, want storage_failed", err)
 	}
 }

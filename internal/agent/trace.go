@@ -75,6 +75,14 @@ type DialogueTurnTrace struct {
 	// capped rather than complete.
 	Reasons     []MatchReason
 	ReasonTotal int
+	// Diagnostic is the typed build/output diagnostic of the
+	// turn's most recent invocation, when one failed: a fixed
+	// safe code (context_too_large, context_build_failed or
+	// capacity_exceeded), never caller text. It is retained on
+	// the turn trace so a later delayed reconciliation can
+	// classify the turn after the ContextModel wrapper is gone.
+	// It is host-side metadata, never exposed on the wire.
+	Diagnostic *BuildDiagnostic
 }
 
 // MaxTurnTraceReasons bounds the retained match reasons of one
@@ -98,6 +106,29 @@ type TraceStore struct {
 // NewTraceStore returns an empty trace store.
 func NewTraceStore() *TraceStore {
 	return &TraceStore{traces: make(map[string][]ContextTrace), turns: make(map[string][]DialogueTurnTrace)}
+}
+
+// RetainedBytes returns the exact trace bytes retained for one
+// session: the sum of the stored request bodies plus the encoded
+// size of the retained turn traces. It is infallible — an
+// in-memory read of the store — so the admission gate can refresh
+// its host-retained level from it without a failure path. A
+// missing session retains nothing.
+func (s *TraceStore) RetainedBytes(sessionID string) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var total int64
+	for _, trace := range s.traces[sessionID] {
+		total += int64(len(trace.RequestBody))
+	}
+	for _, turn := range s.turns[sessionID] {
+		raw, err := json.Marshal(turn)
+		if err != nil {
+			continue
+		}
+		total += int64(len(raw))
+	}
+	return total
 }
 
 // Record appends one trace for a session, dropping the oldest traces
@@ -180,6 +211,49 @@ func (s *TraceStore) RecordTurn(sessionID string, turn DialogueTurnTrace) {
 	s.turns[sessionID] = list
 }
 
+// AttachTurnDiagnostic retains the typed build/output
+// diagnostic on one dialogue turn trace, for a later delayed
+// reconciliation. The diagnostic is stored as a value copy; a
+// missing turn trace is a no-op, and a nil diagnostic clears a
+// retained one. The diagnostic is fixed safe metadata (a code
+// and a fixed message), never caller text.
+func (s *TraceStore) AttachTurnDiagnostic(sessionID, runID string, diag *BuildDiagnostic) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.turns[sessionID] {
+		if s.turns[sessionID][i].RunID != runID {
+			continue
+		}
+		if diag == nil {
+			s.turns[sessionID][i].Diagnostic = nil
+			return
+		}
+		stored := *diag
+		s.turns[sessionID][i].Diagnostic = &stored
+		return
+	}
+}
+
+// TurnDiagnostic returns the typed build/output diagnostic
+// retained on one dialogue turn trace, or nil when none was
+// retained or the turn trace is absent. The returned value is a
+// copy; the caller owns it.
+func (s *TraceStore) TurnDiagnostic(sessionID, runID string) *BuildDiagnostic {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.turns[sessionID] {
+		if s.turns[sessionID][i].RunID != runID {
+			continue
+		}
+		if s.turns[sessionID][i].Diagnostic == nil {
+			return nil
+		}
+		stored := *s.turns[sessionID][i].Diagnostic
+		return &stored
+	}
+	return nil
+}
+
 // ListTurns returns the retained dialogue turn correlation records
 // of a session in admission order. The returned slice and its
 // reason lists are copies; the caller owns them.
@@ -192,6 +266,10 @@ func (s *TraceStore) ListTurns(sessionID string) []DialogueTurnTrace {
 		out[i] = list[i]
 		out[i].MatchedIDs = append([]string(nil), list[i].MatchedIDs...)
 		out[i].Reasons = append([]MatchReason(nil), list[i].Reasons...)
+		if list[i].Diagnostic != nil {
+			stored := *list[i].Diagnostic
+			out[i].Diagnostic = &stored
+		}
 	}
 	return out
 }
@@ -387,7 +465,10 @@ func (t *traceTransport) redact(body []byte) ([]byte, bool) {
 		}
 		return nil, false
 	}
-	redacted, changed := redactJSONValue(value, t.secrets)
+	redacted, changed, err := redactJSONValue(value, t.secrets, 0)
+	if err != nil {
+		return nil, false
+	}
 	if !changed {
 		return bytes.Clone(body), true
 	}
@@ -401,20 +482,65 @@ func (t *traceTransport) redact(body []byte) ([]byte, bool) {
 	return out, true
 }
 
+// maxSerializedRedactDepth bounds nested serialized JSON decoding
+// during redaction: a string that itself parses as a JSON object
+// or array is redacted the same way, but only this many
+// string-to-JSON transitions deep. Deeper nesting fails closed to
+// unavailable, so an adversarial body cannot force unbounded
+// recursion on the inspection path. Structural map/array nesting
+// does not count toward this bound: it is already bounded by the
+// JSON decoder's own nesting limit and the 256 KiB body cap.
+// Real payloads nest at most three serialized levels (an arguments
+// string, then an inner serialized string), so the cap is generous.
+const maxSerializedRedactDepth = 8
+
 // redactJSONValue returns a copy of a decoded JSON value with
-// credentials removed, and whether anything was redacted. It
-// redacts in three ways, all on the inspection-only copy: (1) the
-// value of any key naming a credential is replaced wholesale with
-// "[redacted]", at any depth, whether or not the value matches a
-// configured secret; (2) every configured secret is replaced
-// inside string values; (3) a string value that itself parses as a
-// JSON object or array — a nested serialized field, such as a tool
-// argument carried as a string — is redacted the same way and
-// re-encoded. Object keys are otherwise left alone. Numbers,
-// booleans and null pass through unchanged.
-func redactJSONValue(value any, secrets []string) (any, bool) {
+// credentials removed, whether anything was redacted, and whether
+// the value is unsafe to retain. It redacts in three ways, all on
+// the inspection-only copy: (1) the value of any key naming a
+// credential is replaced wholesale with "[redacted]", at any depth,
+// whether or not the value matches a configured secret; (2) every
+// configured secret is replaced inside string values; (3) a string
+// value that itself parses as a JSON object or array — a nested
+// serialized field, such as a tool argument carried as a string —
+// is redacted the same way and re-encoded. Object keys are otherwise
+// left alone, except for one fail-closed rule: a decoded key that
+// CONTAINS a configured secret substring makes the whole body
+// unsafe (an error), because the secret would otherwise survive
+// redaction unchanged in the stored trace, and renaming the key
+// could collide with another key. The key is checked after JSON
+// decoding, so an escaped key is caught too. Numbers, booleans and
+// null pass through unchanged.
+func redactJSONValue(value any, secrets []string, depth int) (any, bool, error) {
 	switch v := value.(type) {
 	case string:
+		// A nested serialized field is checked first: recurse
+		// into a string that parses as a JSON object or array,
+		// and re-encode the redacted result. The recursion
+		// checks decoded keys for configured secrets, so it must
+		// run before any raw replacement on the serialized
+		// string, which would otherwise destroy that evidence.
+		// Other JSON values (a string, number, boolean or null)
+		// are not serialized fields: re-encoding them would
+		// unwrap or reformat the value, so they are left alone.
+		var nested any
+		if err := json.Unmarshal([]byte(v), &nested); err == nil {
+			switch nested.(type) {
+			case map[string]any, []any:
+				if depth >= maxSerializedRedactDepth {
+					return nil, false, errUnsafeRedaction
+				}
+				redacted, nestedChanged, err := redactJSONValue(nested, secrets, depth+1)
+				if err != nil {
+					return nil, false, err
+				}
+				if nestedChanged {
+					if raw, err := json.Marshal(redacted); err == nil {
+						return string(raw), true, nil
+					}
+				}
+			}
+		}
 		changed := false
 		for _, secret := range secrets {
 			if secret == "" {
@@ -425,48 +551,60 @@ func redactJSONValue(value any, secrets []string) (any, bool) {
 				changed = true
 			}
 		}
-		// A nested serialized field: recurse into a string that
-		// parses as a JSON object or array, and re-encode the
-		// redacted result. Other JSON values (a string, number,
-		// boolean or null) are not serialized fields:
-		// re-encoding them would unwrap or reformat the value,
-		// so they are left alone.
-		var nested any
-		if err := json.Unmarshal([]byte(v), &nested); err == nil {
-			switch nested.(type) {
-			case map[string]any, []any:
-				if redacted, nestedChanged := redactJSONValue(nested, secrets); nestedChanged {
-					if raw, err := json.Marshal(redacted); err == nil {
-						return string(raw), true
-					}
-				}
-			}
-		}
-		return v, changed
+		return v, changed, nil
 	case map[string]any:
 		changed := false
 		for key, val := range v {
+			if containsConfiguredSecret(key, secrets) {
+				return nil, false, errUnsafeRedaction
+			}
 			if isSecretKey(key) {
 				v[key] = "[redacted]"
 				changed = true
 				continue
 			}
-			redacted, childChanged := redactJSONValue(val, secrets)
+			redacted, childChanged, err := redactJSONValue(val, secrets, depth)
+			if err != nil {
+				return nil, false, err
+			}
 			v[key] = redacted
 			changed = changed || childChanged
 		}
-		return v, changed
+		return v, changed, nil
 	case []any:
 		changed := false
 		for i, val := range v {
-			redacted, childChanged := redactJSONValue(val, secrets)
+			redacted, childChanged, err := redactJSONValue(val, secrets, depth)
+			if err != nil {
+				return nil, false, err
+			}
 			v[i] = redacted
 			changed = changed || childChanged
 		}
-		return v, changed
+		return v, changed, nil
 	default:
-		return value, false
+		return value, false, nil
 	}
+}
+
+// errUnsafeRedaction marks a body that cannot be proven
+// secret-free: a decoded key contains a configured secret, or
+// nested serialized JSON runs deeper than the redaction bound.
+// The caller fails closed to unavailable.
+var errUnsafeRedaction = errors.New("agent: redaction unsafe")
+
+// containsConfiguredSecret reports whether s contains any
+// non-empty configured secret.
+func containsConfiguredSecret(s string, secrets []string) bool {
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		if strings.Contains(s, secret) {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *traceTransport) RoundTrip(req *http.Request) (*http.Response, error) {

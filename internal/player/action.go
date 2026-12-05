@@ -83,41 +83,34 @@ func (s *Service) Activate(ctx context.Context, sessionID string, req ActivateRe
 		return nil, err
 	}
 	defer sess.gate.Unlock()
+	now := s.cfg.Clock()
+	payload := actionPayload(req)
+	// A recorded outcome for this request ID replays (or
+	// conflicts) before the unresolved fence: an unrelated
+	// already-recorded outcome is not blocked by another
+	// request's unresolved Run. An uncertain record is left for
+	// the reconciliation below.
+	if res, err, handled := s.lookupActionRecord(sess, req, payload); handled {
+		return res, err
+	}
 	// An uncertain session fences new operations. Attempt to
 	// resolve the fenced outcome first (T10), like SendMessage.
 	if err := s.reconcileIfUncertain(sess); err != nil {
 		return nil, err
 	}
-	now := s.cfg.Clock()
-	payload := actionPayload(req)
 
-	sess.mu.Lock()
-	// The request record check precedes all mutable preconditions.
-	if rec, ok := sess.records[req.RequestID]; ok {
-		if !rec.done {
-			sess.mu.Unlock()
-			return nil, errOperation(CodeBusy, "request %q is already in flight", req.RequestID)
-		}
-		if rec.kind != requestKindAction || rec.payload != payload {
-			sess.mu.Unlock()
-			return nil, errOperation(CodeIdempotencyConflict, "requestId %q was used with a different operation", req.RequestID)
-		}
-		if rec.err != nil {
-			err := *rec.err
-			sess.mu.Unlock()
-			return nil, &err
-		}
-		event := rec.event.clone()
-		snapshot := GameState{CurrentPageID: rec.snapshot.CurrentPageID, Values: copyValues(rec.snapshot.Values), StateSequence: rec.snapshot.StateSequence}
-		sess.mu.Unlock()
-		return s.replayAction(sess, req.RequestID, event, snapshot)
+	// The reconciliation above may have resolved the fenced
+	// record: look it up again before admitting a new action.
+	if res, err, handled := s.lookupActionRecord(sess, req, payload); handled {
+		return res, err
 	}
+	sess.mu.Lock()
 	// An uncertain session is fenced against new operations, but
 	// the record lookup above still replays recorded outcomes.
 	if sess.uncertain {
 		runID := sess.uncertainRunID
 		sess.mu.Unlock()
-		return nil, uncertainFenceError(sessionID, runID)
+		return nil, uncertainFenceError(sess, runID)
 	}
 	if len(sess.records) >= s.cfg.MaxRequestRecords {
 		sess.mu.Unlock()
@@ -197,7 +190,7 @@ func (s *Service) finalizeFailure(sess *Session, requestID string, re *RuntimeEr
 	defer sess.mu.Unlock()
 	if rec, ok := sess.records[requestID]; ok {
 		rec.done = true
-		rec.err = &RuntimeError{Code: re.Code, Phase: re.Phase, Message: re.Message, RunID: re.RunID, UncertainOwn: re.UncertainOwn}
+		rec.err = &RuntimeError{Code: re.Code, Phase: re.Phase, Message: re.Message, RunID: re.RunID, SessionID: re.SessionID, UncertainOwn: re.UncertainOwn}
 		rec.uncertain = uncertain
 		if rec.kind == requestKindDialogue {
 			// The retained error carries the Run identity with
@@ -419,6 +412,50 @@ func (s *Service) executeAction(sess *Session, before GameState, req ActivateReq
 		Event:         event.clone(),
 		View:          view,
 	}, nil
+}
+
+// lookupActionRecord replays or conflicts a recorded action
+// outcome for one request ID, before any mutable precondition.
+// It returns handled=false when no record exists (the caller
+// admits a new action) or when the record is uncertain: the
+// fenced request's own retry must reconcile, not replay the
+// uncertain error. A record still in flight reports busy; a kind
+// or payload mismatch reports an idempotency conflict; a recorded
+// error is returned as a copy; otherwise the recorded action
+// replays with its committed snapshot. The caller must hold the
+// session gate; the helper takes the session mutex itself.
+func (s *Service) lookupActionRecord(sess *Session, req ActivateRequest, payload string) (*ActionResult, error, bool) {
+	sess.mu.Lock()
+	rec, ok := sess.records[req.RequestID]
+	if !ok {
+		sess.mu.Unlock()
+		return nil, nil, false
+	}
+	if rec.uncertain {
+		// The fenced request's own retry reconciles first;
+		// a replay here would return the uncertain error
+		// instead of the terminal outcome.
+		sess.mu.Unlock()
+		return nil, nil, false
+	}
+	if !rec.done {
+		sess.mu.Unlock()
+		return nil, errOperation(CodeBusy, "request %q is already in flight", req.RequestID), true
+	}
+	if rec.kind != requestKindAction || rec.payload != payload {
+		sess.mu.Unlock()
+		return nil, errOperation(CodeIdempotencyConflict, "requestId %q was used with a different operation", req.RequestID), true
+	}
+	if rec.err != nil {
+		err := *rec.err
+		sess.mu.Unlock()
+		return nil, &err, true
+	}
+	event := rec.event.clone()
+	snapshot := GameState{CurrentPageID: rec.snapshot.CurrentPageID, Values: copyValues(rec.snapshot.Values), StateSequence: rec.snapshot.StateSequence}
+	sess.mu.Unlock()
+	res, err := s.replayAction(sess, req.RequestID, event, snapshot)
+	return res, err, true
 }
 
 // replayAction rebuilds a recorded successful action result from

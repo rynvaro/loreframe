@@ -107,6 +107,92 @@ func gatedTurn(sessionID string) *player.TurnSnapshot {
 	}
 }
 
+// Reconciling a foreign Run that holds no slot here must not
+// settle: settling it would consume an outstanding reservation
+// belonging to another Run of the same session.
+func TestGatedDialogueForeignReconcileDoesNotSettle(t *testing.T) {
+	gate := admission.NewGate(admission.Config{})
+	inner := &fakeInnerDialogue{reconcileRes: &player.ReconciledTurn{Terminal: true}}
+	gated, _ := newGatedTest(t, inner, gate)
+	ctx := context.Background()
+	if err := gate.AdmitSession("dlg-1"); err != nil {
+		t.Fatal(err)
+	}
+	// One outstanding reservation for a real Run of this session.
+	if err := gate.ReserveRun("dlg-1"); err != nil {
+		t.Fatalf("ReserveRun: %v", err)
+	}
+	// Reconcile a foreign Run that never held a slot here.
+	if _, err := gated.ReconcileTurn(ctx, "dlg-1", "run-foreign", false); err != nil {
+		t.Fatalf("ReconcileTurn: %v", err)
+	}
+	// The reservation is still outstanding: a second reservation
+	// plus two settles with an excess each must both charge. If
+	// the foreign reconcile had settled, the second settle would
+	// be a no-op and the total would fall short by the excess.
+	if err := gate.ReserveRun("dlg-1"); err != nil {
+		t.Fatalf("second ReserveRun: %v", err)
+	}
+	gate.SettleRun("dlg-1", admission.DefaultReservationBytes+1024)
+	gate.SettleRun("dlg-1", admission.DefaultReservationBytes+1024)
+	want := int64(2*admission.DefaultReservationBytes + 2048)
+	if got := gate.Retained("dlg-1"); got != want {
+		t.Fatalf("Retained = %d, want %d (the foreign reconcile consumed a reservation)", got, want)
+	}
+}
+
+// A Run admitted on a session with prior history measures the
+// initial transcript copy: its snapshot carries the history it
+// started from, so the quota impact of a late Run's large snapshot
+// is charged at settle.
+func TestMeasureRetainedIncludesInitialTranscript(t *testing.T) {
+	setup := newDialogueSetup(t, false, nil)
+	res := setup.start(t)
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	reply1, err := setup.svc.SendMessage(ctx, res.SessionID, player.SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
+	if err != nil {
+		t.Fatalf("first SendMessage = %v, want nil", err)
+	}
+	reply2, err := setup.svc.SendMessage(ctx, res.SessionID, player.SendMessageRequest{RequestID: "d-2", ExpectedStateSequence: 0, Input: "hello again"})
+	if err != nil {
+		t.Fatalf("second SendMessage = %v, want nil", err)
+	}
+	m1, err := setup.rt.MeasureRetained(ctx, domain.RunRef{SessionID: res.DialogueSessionID, RunID: reply1.RunID})
+	if err != nil {
+		t.Fatalf("MeasureRetained first = %v, want nil", err)
+	}
+	m2, err := setup.rt.MeasureRetained(ctx, domain.RunRef{SessionID: res.DialogueSessionID, RunID: reply2.RunID})
+	if err != nil {
+		t.Fatalf("MeasureRetained second = %v, want nil", err)
+	}
+	// The second Run's snapshot carries the first turn's history
+	// as its initial transcript, so it measures larger than the
+	// first Run's snapshot did.
+	if m2 <= m1 {
+		t.Fatalf("MeasureRetained second = %d, want more than first %d", m2, m1)
+	}
+	// Recompute the second measure from the snapshots: the Run
+	// snapshot plus the published history copy for that Run.
+	snap, err := setup.rt.GetRun(ctx, domain.RunRef{SessionID: res.DialogueSessionID, RunID: reply2.RunID})
+	if err != nil {
+		t.Fatalf("GetRun = %v, want nil", err)
+	}
+	session, err := setup.rt.LoadSession(ctx, res.DialogueSessionID)
+	if err != nil {
+		t.Fatalf("LoadSession = %v, want nil", err)
+	}
+	want := int64(len(mustMarshalJSON(t, snap)))
+	for i := range session.History {
+		if session.History[i].RunID == reply2.RunID {
+			want += int64(len(mustMarshalJSON(t, session.History[i])))
+		}
+	}
+	if m2 != want {
+		t.Fatalf("MeasureRetained second = %d, want %d", m2, want)
+	}
+}
+
 // A fifth concurrent Run is rejected immediately with
 // capacity_exceeded and never reaches the inner service; the slot
 // frees when the blocking Run completes.
@@ -418,8 +504,11 @@ func TestGatedDialogueRealTurnSettles(t *testing.T) {
 	if gate.RunsInFlight() != 0 {
 		t.Fatalf("RunsInFlight = %d, want 0", gate.RunsInFlight())
 	}
-	if got := gate.Retained(res.DialogueSessionID); got != admission.DefaultReservationBytes {
-		t.Fatalf("Retained = %d, want the reservation", got)
+	// The reservation stands (the measured representation is below
+	// it), and the host level — the turn's captured traces — is
+	// accounted on top of it.
+	if got, want := gate.Retained(res.DialogueSessionID), admission.DefaultReservationBytes+rt.MeasureHostRetained(res.DialogueSessionID); got != want {
+		t.Fatalf("Retained = %d, want the reservation plus the host level %d", got, want)
 	}
 	if gate.SessionCount() != 1 {
 		t.Fatalf("SessionCount = %d, want 1", gate.SessionCount())

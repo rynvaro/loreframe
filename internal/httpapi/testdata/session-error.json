@@ -1,0 +1,1 @@
+{"error":{"code":"no_valid_candidate","message":"proposal rejected (candidate): invalid_reference at pages.chat.elements[1].actionId;","context":{"runRef":{"runId":"id_00000000000000000000000000000000","sessionId":"id_00000000000000000000000000000000"},"runStatus":"completed"}}}

@@ -1909,3 +1909,219 @@ func TestDialogueFailedRunPublishesNoHistory(t *testing.T) {
 	}
 	t.Logf("after malformed: history has %d messages", len(snap.History))
 }
+
+// A missing own session is unrecoverable, not a confirmed model
+// failure: absence is not verified terminal publication. (Review
+// #41 finding 3 reproduction: ReconcileTurn used to report
+// model_failed for a missing own Run/session.)
+func TestDialogueReconcileTurnMissingOwnSessionIsUnrecoverable(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	adapter, err := NewDialogueAdapter(s.rt, s.reader)
+	if err != nil {
+		t.Fatalf("NewDialogueAdapter: %v", err)
+	}
+	rec, err := adapter.ReconcileTurn(context.Background(), "no-such-session", "run-1", true)
+	if err != nil {
+		t.Fatalf("ReconcileTurn: %v", err)
+	}
+	if !rec.Terminal {
+		t.Fatal("ReconcileTurn(missing own session): Terminal = false, want true")
+	}
+	if rec.Err == nil || player.ErrorCode(rec.Err) != player.CodeOutcomeUnavailable {
+		t.Fatalf("ReconcileTurn(missing own session) err = %v, want outcome_unavailable", rec.Err)
+	}
+	if rec.Err.RunID != "run-1" {
+		t.Fatalf("ReconcileTurn(missing own session) err = %v, want the Run identity carried", rec.Err)
+	}
+}
+
+// A missing own Run record with no active reservation for it is
+// unrecoverable, not a confirmed model failure.
+func TestDialogueReconcileTurnMissingOwnRunIsUnrecoverable(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	s.send(t, started.SessionID, "req-1", 0, "hello")
+	adapter, err := NewDialogueAdapter(s.rt, s.reader)
+	if err != nil {
+		t.Fatalf("NewDialogueAdapter: %v", err)
+	}
+	rec, err := adapter.ReconcileTurn(context.Background(), started.DialogueSessionID, "bogus-run", true)
+	if err != nil {
+		t.Fatalf("ReconcileTurn: %v", err)
+	}
+	if !rec.Terminal {
+		t.Fatal("ReconcileTurn(missing own Run): Terminal = false, want true")
+	}
+	if rec.Err == nil || player.ErrorCode(rec.Err) != player.CodeOutcomeUnavailable {
+		t.Fatalf("ReconcileTurn(missing own Run) err = %v, want outcome_unavailable", rec.Err)
+	}
+	if rec.Err.RunID != "bogus-run" {
+		t.Fatalf("ReconcileTurn(missing own Run) err = %v, want the Run identity carried", rec.Err)
+	}
+}
+
+// A missing foreign Run with a different active reservation does
+// not clear the fence: the active Run may still publish, and the
+// fence must stay raised until the session is verified idle.
+func TestDialogueReconcileTurnMissingForeignRunWithActiveReservationStaysFenced(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	blockCtx, blockCancel := context.WithCancel(context.Background())
+	defer blockCancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- s.sendErrCtx(t, blockCtx, started.SessionID, "req-block", 0, "block please")
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for s.fx.count() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if s.fx.count() == 0 {
+		t.Fatal("provider request did not arrive")
+	}
+	adapter, err := NewDialogueAdapter(s.rt, s.reader)
+	if err != nil {
+		t.Fatalf("NewDialogueAdapter: %v", err)
+	}
+	rec, err := adapter.ReconcileTurn(context.Background(), started.DialogueSessionID, "bogus-run", false)
+	if err != nil {
+		t.Fatalf("ReconcileTurn: %v", err)
+	}
+	if rec.Terminal {
+		t.Fatal("ReconcileTurn(missing foreign Run, active reservation): Terminal = true, want false")
+	}
+	blockCancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("blocked turn did not complete after cancel")
+	}
+}
+
+// A missing foreign Run with no active reservation clears the
+// fence: the session is verified idle, so nothing can publish.
+func TestDialogueReconcileTurnMissingForeignRunIdleClears(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	s.send(t, started.SessionID, "req-1", 0, "hello")
+	adapter, err := NewDialogueAdapter(s.rt, s.reader)
+	if err != nil {
+		t.Fatalf("NewDialogueAdapter: %v", err)
+	}
+	rec, err := adapter.ReconcileTurn(context.Background(), started.DialogueSessionID, "bogus-run", false)
+	if err != nil {
+		t.Fatalf("ReconcileTurn: %v", err)
+	}
+	if !rec.Terminal {
+		t.Fatal("ReconcileTurn(missing foreign Run, idle): Terminal = false, want true")
+	}
+	if rec.Err != nil {
+		t.Fatalf("ReconcileTurn(missing foreign Run, idle) err = %v, want nil", rec.Err)
+	}
+}
+
+// A delayed reconciliation retains the typed build diagnostic:
+// a Failed Run reconciled later reports the diagnostic's code,
+// not the generic model_failed.
+func TestDialogueReconcileTurnDelayedDiagnostic(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	if err := s.sendErr(t, started.SessionID, "req-1", 0, "fail please"); err == nil {
+		t.Fatal("SendMessage(fail please) = nil, want a failure")
+	}
+	turns := s.rt.Traces().ListTurns(started.DialogueSessionID)
+	if len(turns) != 1 {
+		t.Fatalf("turn traces = %d, want 1", len(turns))
+	}
+	runID := turns[0].RunID
+	// The diagnostic SendTurn would have retained on the turn
+	// trace: the Run failed while building an oversize context.
+	s.rt.Traces().AttachTurnDiagnostic(started.DialogueSessionID, runID, &BuildDiagnostic{Code: "context_too_large", Message: "dialogue context is too large"})
+	adapter, err := NewDialogueAdapter(s.rt, s.reader)
+	if err != nil {
+		t.Fatalf("NewDialogueAdapter: %v", err)
+	}
+	rec, err := adapter.ReconcileTurn(context.Background(), started.DialogueSessionID, runID, true)
+	if err != nil {
+		t.Fatalf("ReconcileTurn: %v", err)
+	}
+	if !rec.Terminal {
+		t.Fatal("ReconcileTurn: Terminal = false, want true")
+	}
+	if rec.Err == nil || player.ErrorCode(rec.Err) != player.CodeContextTooLarge {
+		t.Fatalf("ReconcileTurn err = %v, want context_too_large", rec.Err)
+	}
+}
+
+// A build failure leaves its typed diagnostic on the turn trace,
+// so a later delayed reconciliation can classify the turn.
+func TestDialogueSendTurnRetainsDiagnosticOnTurnTrace(t *testing.T) {
+	mutate := func(def *work.WorkDefinition) {
+		def.Worldbook = make(map[string]work.WorldbookEntry, 60)
+		content := strings.Repeat("x", 4096)
+		for i := 0; i < 60; i++ {
+			id := fmt.Sprintf("entry-%03d", i)
+			kw := fmt.Sprintf("kw%03d", i)
+			def.Worldbook[id] = work.WorldbookEntry{Enabled: true, Keywords: []string{kw}, Content: content}
+		}
+	}
+	s := newDialogueSetup(t, false, mutate)
+	started := s.start(t)
+	keywords := make([]string, 0, 60)
+	for i := 0; i < 60; i++ {
+		keywords = append(keywords, fmt.Sprintf("kw%03d", i))
+	}
+	bigInput := strings.Join(keywords, " ")
+	warmInput := strings.Repeat("a", 16*1024)
+	var failedRunID string
+	for warm := 0; warm <= 4; warm++ {
+		if warm > 0 {
+			s.send(t, started.SessionID, fmt.Sprintf("warm-%d", warm), 0, warmInput)
+		}
+		err := s.sendErr(t, started.SessionID, fmt.Sprintf("big-%d", warm), 0, bigInput)
+		if err == nil {
+			continue
+		}
+		if player.ErrorCode(err) != player.CodeContextTooLarge {
+			t.Fatalf("big turn (warm=%d): code = %q, want %q", warm, player.ErrorCode(err), player.CodeContextTooLarge)
+		}
+		turns := s.rt.Traces().ListTurns(started.DialogueSessionID)
+		for _, tr := range turns {
+			if tr.Diagnostic != nil && tr.Diagnostic.Code == "context_too_large" {
+				failedRunID = tr.RunID
+			}
+		}
+		if failedRunID == "" {
+			t.Fatal("no turn trace carries the context_too_large diagnostic")
+		}
+		return
+	}
+	t.Fatal("no big turn failed with context_too_large after 4 warm-up turns")
+}
+
+// History returns the actual committed user input verbatim, even
+// when it ends in a valid-looking context block: the wrapper
+// never persists enrichment, so nothing is stripped.
+func TestDialogueHistoryPreservesRawInput(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	input := "hello\n\n" + contextBlockLabel + "\n" + `{"character":{"id":"mara"},"state":{"page":"chat"}}`
+	s.send(t, started.SessionID, "req-1", 0, input)
+	adapter, err := NewDialogueAdapter(s.rt, s.reader)
+	if err != nil {
+		t.Fatalf("NewDialogueAdapter: %v", err)
+	}
+	history, err := adapter.History(context.Background(), started.DialogueSessionID)
+	if err != nil {
+		t.Fatalf("History: %v", err)
+	}
+	for _, msg := range history {
+		if msg.Role == "user" {
+			if msg.Text != input {
+				t.Fatalf("History user text = %q, want the raw input %q", msg.Text, input)
+			}
+			return
+		}
+	}
+	t.Fatal("History has no user message")
+}

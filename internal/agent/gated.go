@@ -75,6 +75,10 @@ func (g *GatedDialogue) SendTurn(ctx context.Context, snap *player.TurnSnapshot)
 	if !ok {
 		return nil, &player.RuntimeError{Code: player.CodeCapacityExceeded, Phase: work.PhaseOperation, Message: "concurrent run capacity reached"}
 	}
+	// Refresh the host-retained level (trace capture) before
+	// reserving: trace bytes do not fit inside the per-Run
+	// reservation, so the quota check must see them.
+	g.gate.SetHostRetained(snap.DialogueSessionID, g.runtime.MeasureHostRetained(snap.DialogueSessionID))
 	if err := g.gate.ReserveRun(snap.DialogueSessionID); err != nil {
 		release()
 		return nil, &player.RuntimeError{Code: player.CodeCapacityExceeded, Phase: work.PhaseOperation, Message: "retained byte capacity reached"}
@@ -151,8 +155,15 @@ func (g *GatedDialogue) ReconcileTurn(ctx context.Context, sessionID, runID stri
 	if err != nil || res == nil || !res.Terminal || runID == "" {
 		return res, err
 	}
-	g.releaseSlot(domain.RunRef{SessionID: sessionID, RunID: runID})
-	g.settle(sessionID, runID)
+	// Settle only when this wrapper actually held the Run's
+	// slot: a foreign Run holds no slot here, and settling it
+	// would consume an outstanding reservation belonging to
+	// another Run of the same session. The slot release reports
+	// whether one was held, so a double reconciliation settles
+	// exactly once.
+	if g.releaseSlot(domain.RunRef{SessionID: sessionID, RunID: runID}) {
+		g.settle(sessionID, runID)
+	}
 	return res, nil
 }
 
@@ -165,8 +176,10 @@ func (g *GatedDialogue) holdSlot(ref domain.RunRef, release func()) {
 }
 
 // releaseSlot releases the slot held for ref, if one is held. It
-// is idempotent: a second release is a no-op.
-func (g *GatedDialogue) releaseSlot(ref domain.RunRef) {
+// is idempotent: a second release is a no-op. It reports whether a
+// slot was actually released, so the caller settles only a
+// reservation this wrapper held.
+func (g *GatedDialogue) releaseSlot(ref domain.RunRef) bool {
 	g.mu.Lock()
 	release, ok := g.slots[ref]
 	if ok {
@@ -176,16 +189,22 @@ func (g *GatedDialogue) releaseSlot(ref domain.RunRef) {
 	if ok {
 		release()
 	}
+	return ok
 }
 
 // settle closes one reservation with the measured retained bytes
 // of the terminal Run. A measurement failure keeps the reservation
 // (settle with zero): the Run's bytes are unknown, so the
-// conservative estimate stands.
+// conservative estimate stands — and the session admits nothing
+// further, because its totals no longer reflect reality.
 func (g *GatedDialogue) settle(sessionID, runID string) {
 	measured, err := g.runtime.MeasureRetained(context.Background(), domain.RunRef{SessionID: sessionID, RunID: runID})
 	if err != nil {
 		measured = 0
+		g.gate.FlagMeasurementFailed(sessionID)
 	}
 	g.gate.SettleRun(sessionID, measured)
+	// Refresh the host-retained level: the Run's traces were
+	// captured while it ran.
+	g.gate.SetHostRetained(sessionID, g.runtime.MeasureHostRetained(sessionID))
 }

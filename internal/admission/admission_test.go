@@ -216,3 +216,96 @@ func TestGateDefaults(t *testing.T) {
 		t.Errorf("MaxGlobalRetainedBytes = %d, want %d", g.cfg.MaxGlobalRetainedBytes, DefaultMaxGlobalRetainedBytes)
 	}
 }
+
+// Host-retained bytes count toward the session quota and the
+// global aggregate: a session holding 7 MiB of traces cannot
+// reserve another 4 MiB Run against a 10 MiB session quota.
+// SetHostRetained is a level, not an accumulation: lowering it
+// frees the difference.
+func TestGateHostRetainedCountsTowardQuota(t *testing.T) {
+	g := NewGate(Config{MaxSessionRetainedBytes: 10 << 20, MaxGlobalRetainedBytes: 20 << 20})
+	if err := g.AdmitSession("s1"); err != nil {
+		t.Fatal(err)
+	}
+	g.SetHostRetained("s1", 7<<20)
+	if err := g.ReserveRun("s1"); !errors.Is(err, ErrCapacity) {
+		t.Fatalf("ReserveRun with 7 MiB host = %v, want capacity", err)
+	}
+	g.SetHostRetained("s1", 5<<20)
+	if err := g.ReserveRun("s1"); err != nil {
+		t.Fatalf("ReserveRun with 5 MiB host: %v", err)
+	}
+	// Retained reports the full accounted total: the reservation
+	// plus the host level.
+	if got := g.Retained("s1"); got != 9<<20 {
+		t.Fatalf("Retained = %d, want %d", got, 9<<20)
+	}
+	if got := g.GlobalRetained(); got != 9<<20 {
+		t.Fatalf("GlobalRetained = %d, want %d", got, 9<<20)
+	}
+	// Lowering the level frees the difference: a second Run now
+	// fits the session quota (5 MiB host is 3 MiB; 3 + 4 + 4 =
+	// 11 MiB still exceeds 10 MiB, so drop to 1 MiB first).
+	g.SetHostRetained("s1", 1<<20)
+	if err := g.ReserveRun("s1"); err != nil {
+		t.Fatalf("ReserveRun after lowering host: %v", err)
+	}
+	if got := g.Retained("s1"); got != 9<<20 {
+		t.Fatalf("Retained = %d, want %d", got, 9<<20)
+	}
+	// Releasing the session releases the host bytes too.
+	g.ReleaseSession("s1")
+	if got := g.GlobalRetained(); got != 0 {
+		t.Fatalf("GlobalRetained after release = %d, want 0", got)
+	}
+}
+
+// A measurement failure stops further admissions on that session
+// only: the totals no longer reflect reality, so no new Run is
+// admitted until the session is released. Other sessions are
+// unaffected, and a fresh admission of the same id starts
+// unflagged.
+func TestGateMeasurementFailureStopsAdmissions(t *testing.T) {
+	g := NewGate(Config{})
+	for _, id := range []string{"s1", "s2"} {
+		if err := g.AdmitSession(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.FlagMeasurementFailed("s1")
+	if err := g.ReserveRun("s1"); !errors.Is(err, ErrCapacity) {
+		t.Fatalf("ReserveRun on flagged session = %v, want capacity", err)
+	}
+	if err := g.ReserveRun("s2"); err != nil {
+		t.Fatalf("ReserveRun on unflagged session: %v", err)
+	}
+	g.ReleaseSession("s1")
+	if err := g.AdmitSession("s1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.ReserveRun("s1"); err != nil {
+		t.Fatalf("ReserveRun after re-admission: %v", err)
+	}
+}
+
+// Settling above the reservation charges the excess, and the next
+// admission is checked against the new total: overage stops
+// further admissions without any new mechanism.
+func TestGateOverageStopsAdmissions(t *testing.T) {
+	g := NewGate(Config{MaxSessionRetainedBytes: 2*DefaultReservationBytes + 512})
+	if err := g.AdmitSession("s1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.ReserveRun("s1"); err != nil {
+		t.Fatalf("first ReserveRun: %v", err)
+	}
+	// Settle with a measured representation above the
+	// reservation: the excess is charged.
+	g.SettleRun("s1", DefaultReservationBytes+1024)
+	if got := g.Retained("s1"); got != DefaultReservationBytes+1024 {
+		t.Fatalf("Retained = %d, want %d", got, DefaultReservationBytes+1024)
+	}
+	if err := g.ReserveRun("s1"); !errors.Is(err, ErrCapacity) {
+		t.Fatalf("ReserveRun after overage = %v, want capacity", err)
+	}
+}

@@ -3,12 +3,14 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rynvaro/axiom/domain"
 )
@@ -866,6 +868,32 @@ func TestRedactSecretBearingKeys(t *testing.T) {
 	}
 }
 
+// RetainedBytes is the exact trace bytes retained for a session:
+// the stored request bodies plus the encoded turn traces.
+func TestTraceStoreRetainedBytes(t *testing.T) {
+	store := NewTraceStore()
+	if got := store.RetainedBytes("s-1"); got != 0 {
+		t.Fatalf("RetainedBytes missing = %d, want 0", got)
+	}
+	body := []byte(`{"model":"m"}`)
+	store.Record("s-1", ContextTrace{SessionID: "s-1", RunID: "r-1", Invocation: 1, CapturedAt: time.Now(), RequestBody: body, StatusCode: 200})
+	turn := DialogueTurnTrace{SessionID: "s-1", RunID: "r-1", RevisionID: "rev-1", Sequence: 0, MatchedIDs: []string{"wb-1"}, Reasons: []MatchReason{{ID: "wb-1", Matched: true, Reason: "keyword"}}, ReasonTotal: 1}
+	store.RecordTurn("s-1", turn)
+	raw, err := json.Marshal(turn)
+	if err != nil {
+		t.Fatalf("marshal turn: %v", err)
+	}
+	want := int64(len(body)) + int64(len(raw))
+	if got := store.RetainedBytes("s-1"); got != want {
+		t.Fatalf("RetainedBytes = %d, want %d", got, want)
+	}
+	// Another session is accounted separately.
+	store.Record("s-2", ContextTrace{SessionID: "s-2", RunID: "r-2", Invocation: 1, CapturedAt: time.Now(), RequestBody: body, StatusCode: 200})
+	if got := store.RetainedBytes("s-2"); got != int64(len(body)) {
+		t.Fatalf("RetainedBytes s-2 = %d, want %d", got, len(body))
+	}
+}
+
 // A non-JSON body with no configured secrets passes through; with
 // a configured secret it fails closed, like before.
 func TestRedactNonJSONBody(t *testing.T) {
@@ -875,6 +903,109 @@ func TestRedactNonJSONBody(t *testing.T) {
 	}
 	if _, ok := (&traceTransport{maxBytes: MaxTraceBytes, secrets: []string{"secret"}}).redact(body); ok {
 		t.Fatal("redact with secrets = true, want fail closed for a non-JSON body")
+	}
+}
+
+// A key that CONTAINS a configured secret substring is unsafe: the
+// secret would survive redaction unchanged in the stored trace,
+// because only values are replaced. The body fails closed to
+// unavailable — renaming the key could collide with another key,
+// so the trace is dropped instead. This is the key-name regression
+// the task requires: the key is checked after JSON decoding, so an
+// escaped key is caught too, and nested serialized JSON is checked
+// at its own depth. A key that merely contains a fixed secret WORD
+// (for example "tokenizer") is unaffected: that check is about
+// configured secret VALUES, not words.
+func TestRedactSecretBearingKeyNameIsUnavailable(t *testing.T) {
+	cases := []struct {
+		name    string
+		secrets []string
+		body    string
+	}{
+		{
+			name:    "top-level key contains the configured secret",
+			secrets: []string{"s3cr3t"},
+			body:    `{"x-s3cr3t-y":"v","model":"m"}`,
+		},
+		{
+			name:    "nested escaped key contains the configured secret",
+			secrets: []string{"s3cr3t"},
+			body:    `{"a":{"x-s` + `\u0033` + `cr3t":"v"}}`,
+		},
+		{
+			name:    "nested serialized json key contains the configured secret",
+			secrets: []string{"s3cr3t"},
+			body:    `{"args":"{\"x-s3cr3t\": 1}"}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &traceTransport{maxBytes: MaxTraceBytes, secrets: tc.secrets}
+			if out, ok := tr.redact([]byte(tc.body)); ok {
+				t.Fatalf("redact = (%q, true), want unavailable", out)
+			}
+		})
+	}
+}
+
+// Nested serialized JSON decoding is bounded: a string that nests
+// serialized JSON deeper than the cap fails closed, even with no
+// configured secrets, so an adversarial body cannot force
+// unbounded recursion on the inspection path.
+func TestRedactDeepSerializedNestingIsUnavailable(t *testing.T) {
+	inner := `{"q":1}`
+	s := inner
+	for i := 0; i < 10; i++ {
+		b, err := json.Marshal(map[string]any{"a": s})
+		if err != nil {
+			t.Fatalf("marshal level %d: %v", i, err)
+		}
+		s = string(b)
+	}
+	tr := &traceTransport{maxBytes: MaxTraceBytes}
+	if out, ok := tr.redact([]byte(s)); ok {
+		t.Fatalf("redact deep nesting = (%q, true), want unavailable", out)
+	}
+	// Shallow nesting still redacts normally.
+	shallow := `{"args":"{\"api_key\": \"sk-1\", \"x\": 1}"}`
+	out, ok := tr.redact([]byte(shallow))
+	if !ok || strings.Contains(string(out), "sk-1") {
+		t.Fatalf("redact shallow = (%q, %v), want the secret redacted", out, ok)
+	}
+}
+
+// End to end: a secret-bearing key in the request body never
+// reaches the stored trace — the trace is unavailable with no
+// body — while the provider receives the original bytes.
+func TestTraceTransportSecretBearingKeyIsUnavailable(t *testing.T) {
+	store := NewTraceStore()
+	var received []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	ctx, ref := testTraceContext()
+	payload := `{"model":"test-model","x-s3cr3t-y":"v"}`
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader(payload))
+	if err != nil {
+		t.Fatalf("NewRequest() = %v", err)
+	}
+	resp, err := NewTraceTransport(nil, store, "s3cr3t").RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip() = %v, want nil", err)
+	}
+	_ = resp.Body.Close()
+	if string(received) != payload {
+		t.Errorf("server received = %q, want the original bytes", received)
+	}
+	traces := store.List(ref.SessionID)
+	if len(traces) != 1 {
+		t.Fatalf("traces = %d, want 1", len(traces))
+	}
+	if !traces[0].Unavailable || traces[0].RequestBody != nil {
+		t.Errorf("trace = (unavailable=%v, body=%q), want unavailable with no body", traces[0].Unavailable, traces[0].RequestBody)
 	}
 }
 

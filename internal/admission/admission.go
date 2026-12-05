@@ -84,15 +84,25 @@ func (c Config) applyDefaults() Config {
 
 // sessionAccount is the retained-byte accounting of one conversation:
 // the sum over its admitted Runs of max(reservation, measured
-// retained bytes). The reservation is charged at admission; on
+// retained bytes), plus the host-retained bytes that are not part
+// of any Run snapshot (trace capture and other bounded host
+// components). The reservation is charged at admission; on
 // terminal reconciliation the measured representation may add the
 // excess over the reservation, never less. outstanding counts
 // reservations not yet settled or refunded, so each ReserveRun is
-// closed by exactly one SettleRun or RefundRun. The account is
-// released wholesale when the session is removed.
+// closed by exactly one SettleRun or RefundRun. hostRetained is a
+// level set by the owning service (the current trace bytes of the
+// session), not an accumulation: replacing it adjusts the totals
+// by the delta. measurementFailed is sticky: when the owning
+// service cannot measure a terminal Run, further admissions stop
+// until the session is released, because the totals no longer
+// reflect reality. The account is released wholesale when the
+// session is removed.
 type sessionAccount struct {
-	retained    int64
-	outstanding int
+	retained          int64
+	outstanding       int
+	hostRetained      int64
+	measurementFailed bool
 }
 
 // Gate enforces the shared totals. Sessions are admitted and
@@ -134,12 +144,14 @@ func (g *Gate) AdmitSession(id string) error {
 }
 
 // ReleaseSession releases the slot and all retained bytes of id.
-// It is idempotent: releasing an unknown id is a no-op.
+// It is idempotent: releasing an unknown id is a no-op. The
+// measurement-failed flag goes with the account, so a fresh
+// admission of the same id starts unflagged.
 func (g *Gate) ReleaseSession(id string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if acct, ok := g.sessions[id]; ok {
-		g.globalRetained -= acct.retained
+		g.globalRetained -= acct.retained + acct.hostRetained
 		delete(g.sessions, id)
 	}
 }
@@ -187,10 +199,14 @@ func (g *Gate) RunsInFlight() int {
 // the global aggregate. It fails with ErrCapacity when either
 // bound would be exceeded, charging nothing. The session must have
 // been admitted with AdmitSession; an unknown session is a host
-// wiring error and also fails. The caller must settle the
-// reservation with exactly one of SettleRun (the Run reached a
-// terminal outcome) or RefundRun (no Run started), unless the
-// session is released wholesale first.
+// wiring error and also fails. The host-retained level (trace
+// capture and other bounded host components) counts toward both
+// bounds alongside the Run reservations, and a session flagged for
+// a measurement failure admits nothing further until it is
+// released: its totals no longer reflect reality. The caller must
+// settle the reservation with exactly one of SettleRun (the Run
+// reached a terminal outcome) or RefundRun (no Run started), unless
+// the session is released wholesale first.
 func (g *Gate) ReserveRun(sessionID string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -198,7 +214,10 @@ func (g *Gate) ReserveRun(sessionID string) error {
 	if !ok {
 		return errors.New("admission: session is not admitted")
 	}
-	if acct.retained+g.cfg.ReservationBytes > g.cfg.MaxSessionRetainedBytes {
+	if acct.measurementFailed {
+		return ErrCapacity
+	}
+	if acct.retained+acct.hostRetained+g.cfg.ReservationBytes > g.cfg.MaxSessionRetainedBytes {
 		return ErrCapacity
 	}
 	if g.globalRetained+g.cfg.ReservationBytes > g.cfg.MaxGlobalRetainedBytes {
@@ -208,6 +227,39 @@ func (g *Gate) ReserveRun(sessionID string) error {
 	acct.outstanding++
 	g.globalRetained += g.cfg.ReservationBytes
 	return nil
+}
+
+// SetHostRetained sets the host-retained byte level of one session:
+// the bounded host components that are not part of any Run
+// snapshot (trace capture and other bounded host components, up to
+// 8 MiB per session for traces). It is a level, not an
+// accumulation: the totals move by the delta from the previous
+// level. Unknown sessions are ignored: the owning service refreshes
+// the level only for sessions it admitted.
+func (g *Gate) SetHostRetained(sessionID string, bytes int64) {
+	if bytes < 0 {
+		bytes = 0
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	acct, ok := g.sessions[sessionID]
+	if !ok {
+		return
+	}
+	g.globalRetained += bytes - acct.hostRetained
+	acct.hostRetained = bytes
+}
+
+// FlagMeasurementFailed marks one session as unmeasurable: the
+// owning service could not measure a terminal Run, so the totals
+// no longer reflect reality and further admissions stop until the
+// session is released. Unknown sessions are ignored.
+func (g *Gate) FlagMeasurementFailed(sessionID string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if acct, ok := g.sessions[sessionID]; ok {
+		acct.measurementFailed = true
+	}
 }
 
 // RefundRun removes one reservation charged by ReserveRun when no
@@ -253,13 +305,14 @@ func (g *Gate) SettleRun(sessionID string, measured int64) {
 	}
 }
 
-// Retained returns the retained bytes charged to one session, or 0
-// when the session is unknown.
+// Retained returns the retained bytes charged to one session —
+// Run reservations and settled excess plus the host-retained
+// level — or 0 when the session is unknown.
 func (g *Gate) Retained(sessionID string) int64 {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if acct, ok := g.sessions[sessionID]; ok {
-		return acct.retained
+		return acct.retained + acct.hostRetained
 	}
 	return 0
 }

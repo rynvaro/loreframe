@@ -229,15 +229,11 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		WebDir:     cfg.WebDir,
 	})
 	// The idle sweeper reclaims idle sessions from both services
-	// once a minute. It stops with the shutdown context and is
-	// joined before the database closes, so it never touches the
-	// store after Close.
-	var sweepWG sync.WaitGroup
-	sweepWG.Add(1)
-	go func() {
-		defer sweepWG.Done()
-		sweepIdle(ctx, logger, playerSvc, creators)
-	}()
+	// once a minute. It runs on its own child context and is
+	// stopped (cancelled and joined) before run returns, so it
+	// never touches the store after Close — including when Serve
+	// fails with the parent context still alive.
+	stopSweep := startSweeper(ctx, logger, playerSvc, creators)
 	server := &http.Server{
 		Handler:           apiServer.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -249,8 +245,29 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 	}
 	logger.Printf("loreframe listening on %s (database %s)", listener.Addr(), cfg.DatabasePath)
 	serveErr := serve(ctx, server, listener, 5*time.Second)
-	sweepWG.Wait()
+	stopSweep()
 	return serveErr
+}
+
+// startSweeper starts the idle sweeper on its own child context
+// and returns a stop function that cancels it and joins the
+// goroutine. The sweeper stops only when its context is cancelled:
+// stop must be called on every exit — including a Serve error with
+// the parent context still alive — before returning, or run would
+// block in the join forever. The child context also ends with the
+// parent, so a shutdown cancels the sweeper either way.
+func startSweeper(ctx context.Context, logger *log.Logger, playerSvc *player.Service, creators *agent.CreatorSessions) func() {
+	sweepCtx, cancel := context.WithCancel(ctx)
+	var sweepWG sync.WaitGroup
+	sweepWG.Add(1)
+	go func() {
+		defer sweepWG.Done()
+		sweepIdle(sweepCtx, logger, playerSvc, creators)
+	}()
+	return func() {
+		cancel()
+		sweepWG.Wait()
+	}
 }
 
 // workRevisionReader adapts the work service to the player

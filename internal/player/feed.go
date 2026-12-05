@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"unicode/utf8"
 )
 
 // Feed bounds. A feed page is paginated by offset cursor and by
@@ -18,6 +19,14 @@ const (
 	MaxFeedLimit = 100
 	// MaxFeedPageBytes bounds one encoded feed page.
 	MaxFeedPageBytes = 1 << 20
+	// MaxFeedChunkBytes bounds one message chunk in raw bytes. A
+	// chunk encodes to at most six times its raw size (Go JSON
+	// escaping of "<", ">" and "&"), so 128 KiB raw is at most
+	// ~768 KiB encoded plus the entry envelope: every chunk fits
+	// the page budget, and the single-entry exception can never
+	// carry an entry past the HTTP cap. A 1 MiB reply splits into
+	// 8 chunks.
+	MaxFeedChunkBytes = 128 << 10
 )
 
 // FeedEntry is one committed feed entry: a committed dialogue
@@ -26,14 +35,23 @@ const (
 // sequence for a message, the committed sequence for an action
 // event); entries sort by sequence, with action events before
 // messages at the same sequence. RunID is the Axiom Run that
-// produced a message, or empty for an action event.
+// produced a message, or empty for an action event. MessageID is
+// the stable committed message identity, carried from History;
+// the opening and action events have none. ChunkIndex/ChunkTotal
+// split a long message into bounded chunks that each fit the page
+// budget: a whole message has both zero; a chunked message carries
+// its index (0-based) and the chunk count, and the client
+// reassembles consecutive entries with the same RunID in order.
 type FeedEntry struct {
-	Kind     string       `json:"kind"`
-	Sequence int64        `json:"sequence"`
-	RunID    string       `json:"runId,omitempty"`
-	Role     string       `json:"role,omitempty"`
-	Text     string       `json:"text,omitempty"`
-	Event    *ActionEvent `json:"event,omitempty"`
+	Kind       string       `json:"kind"`
+	Sequence   int64        `json:"sequence"`
+	RunID      string       `json:"runId,omitempty"`
+	MessageID  string       `json:"messageId,omitempty"`
+	Role       string       `json:"role,omitempty"`
+	Text       string       `json:"text,omitempty"`
+	Event      *ActionEvent `json:"event,omitempty"`
+	ChunkIndex int          `json:"chunkIndex,omitempty"`
+	ChunkTotal int          `json:"chunkTotal,omitempty"`
 }
 
 // FeedPage is one bounded page of committed feed entries, in
@@ -45,16 +63,19 @@ type FeedPage struct {
 }
 
 // Feed returns one page of the committed feed of a play session:
-// committed action events and committed dialogue messages, in
-// committed order. It is read-only inspection: it never starts a
-// Run and never changes session state, except that it expires an
-// idle session and reconciles a fenced uncertain outcome first,
-// like Inspect. An uncertain session whose Run is still active or
-// unverifiable reports outcome_unavailable; a closed session
-// reports session_not_found (or session_closed when fenced for
-// cleanup). limit selects the page size (zero selects the default,
-// larger than MaxFeedLimit is clamped); cursor is the offset
-// returned by a previous page, or empty for the first page.
+// the authored opening once, then committed action events and
+// committed dialogue messages, in committed order. It is
+// read-only inspection: it never starts a Run and never changes
+// session state, except that it expires an idle session and
+// reconciles a fenced uncertain outcome first, like Inspect. An
+// uncertain session whose Run is still active or unverifiable
+// reports outcome_unavailable; a closed session reports
+// session_not_found (or session_closed when fenced for cleanup);
+// a session with an operation in flight reports busy, so the
+// feed is never assembled from a snapshot that races with a
+// publishing Run. limit selects the page size (zero selects the
+// default, larger than MaxFeedLimit is clamped); cursor is the
+// offset returned by a previous page, or empty for the first page.
 func (s *Service) Feed(ctx context.Context, sessionID string, limit int, cursor string) (*FeedPage, error) {
 	if sessionID == "" {
 		return nil, errRequest(CodeInvalidInput, "sessionId is required")
@@ -81,13 +102,23 @@ func (s *Service) Feed(ctx context.Context, sessionID string, limit int, cursor 
 		return nil, errRequest(CodeSessionClosed, "session %q is closed for cleanup", sessionID)
 	}
 	if !sess.gate.TryLock() {
-		// Busy: read the committed feed without expiring or
-		// reconciling, like the busy Inspect snapshot. An
-		// uncertain session still reports the fence.
-		if _, _, uncertain := sess.lifecycleState(); uncertain {
-			return nil, uncertainFenceError(sessionID, sess.uncertainRun())
+		// Busy: the feed is not assembled without the gate. A
+		// turn sequence snapshot taken before the history read
+		// would race with the operation in flight, so a message
+		// could publish under the previous sequence and offset
+		// pages could reorder or duplicate. Lifecycle errors
+		// come first, like the busy Inspect path.
+		closed, fenced, uncertain := sess.lifecycleState()
+		if closed {
+			return nil, errRequest(CodeSessionNotFound, "session %q does not exist", sessionID)
 		}
-		return s.assembleFeed(ctx, sess, limit, offset)
+		if fenced || sess.isClosing() {
+			return nil, errRequest(CodeSessionClosed, "session %q is closed for cleanup", sessionID)
+		}
+		if uncertain {
+			return nil, uncertainFenceError(sess, sess.uncertainRun())
+		}
+		return nil, errOperation(CodeBusy, "session %q has an operation in flight", sessionID)
 	}
 	// expireIfIdle returns nil with the gate held, or an error
 	// with the gate released.
@@ -103,23 +134,34 @@ func (s *Service) Feed(ctx context.Context, sessionID string, limit int, cursor 
 
 // assembleFeed builds one feed page from the committed events,
 // committed dialogue records and the dialogue history. The caller
-// must hold the session gate or know no operation is in flight;
-// the read itself takes the session mutex. The dialogue history is
-// read from the DialogueService: an unconfigured service means no
-// committed messages exist, so the feed is actions only.
+// must hold the session gate, so the turn sequence snapshot and
+// the history read are coherent: no operation is in flight while
+// they are taken. The dialogue history is read from the
+// DialogueService: an unconfigured service means no committed
+// messages exist, so the feed is actions only (plus the opening).
 func (s *Service) assembleFeed(ctx context.Context, sess *Session, limit, offset int) (*FeedPage, error) {
 	sess.mu.Lock()
 	events := make([]*ActionEvent, len(sess.events))
 	for i, e := range sess.events {
 		events[i] = e.clone()
 	}
+	// Only verified own admitted records correlate a message
+	// with its admission sequence: a foreign failed record keeps
+	// outcome_unavailable as its final error and must never
+	// supply the sequence for a Run another turn admitted, and
+	// an own uncertain record has no published message yet.
 	turnSeq := make(map[string]int64, len(sess.records))
 	for _, rec := range sess.records {
-		if rec.kind == requestKindDialogue && rec.dialogueRunID != "" {
-			turnSeq[rec.dialogueRunID] = rec.dialogueSequence
+		if rec.kind != requestKindDialogue || rec.dialogueRunID == "" {
+			continue
 		}
+		if rec.err != nil && rec.err.Code == CodeOutcomeUnavailable {
+			continue
+		}
+		turnSeq[rec.dialogueRunID] = rec.dialogueSequence
 	}
 	dialogueID := sess.dialogueSessionID
+	opening := sess.def.Opening.Text
 	dialogue := s.cfg.Dialogue
 	sess.mu.Unlock()
 
@@ -132,49 +174,67 @@ func (s *Service) assembleFeed(ctx context.Context, sess *Session, limit, offset
 		history = h
 	}
 
+	// Messages without a verified own admitted record are
+	// withheld, not published under a guessed sequence: their
+	// correlation is unknown, and a guessed sequence would
+	// reorder or duplicate offset pages. They appear on a later
+	// page once their record lands.
+	messages := make([]DialogueHistoryMessage, 0, len(history))
+	for _, msg := range history {
+		if _, ok := turnSeq[msg.RunID]; ok {
+			messages = append(messages, msg)
+		}
+	}
+
 	// Merge the two committed streams in committed order: action
 	// events sort by their committed sequence, messages by their
 	// admission sequence; at the same sequence the event comes
 	// first (the event committed the state the turn was admitted
-	// on). A message whose Run has no retained record — the
-	// record may have been a replay, or the turn predates the
-	// retained record — keeps the previous message's sequence,
-	// so it never sorts before the conversation it belongs to.
-	entries := make([]FeedEntry, 0, len(events)+len(history))
+	// on). The authored opening leads the feed exactly once, at
+	// sequence 0, before any committed entry.
+	entries := make([]FeedEntry, 0, len(events)+len(messages)+1)
+	if opening != "" {
+		entries = append(entries, FeedEntry{Kind: "opening", Sequence: 0, Role: "assistant", Text: opening})
+	}
 	ei, mi := 0, 0
-	msgSeq := int64(0)
-	for ei < len(events) || mi < len(history) {
+	for ei < len(events) || mi < len(messages) {
 		// The sequence of the next message to emit: its
-		// admission sequence when its Run has a retained record,
-		// else the previous message's sequence, so it never
-		// sorts before the conversation it belongs to.
-		nextMsgSeq := msgSeq
-		if mi < len(history) {
-			if seq, ok := turnSeq[history[mi].RunID]; ok {
-				nextMsgSeq = seq
-			}
+		// verified admission sequence.
+		nextMsgSeq := int64(0)
+		if mi < len(messages) {
+			nextMsgSeq = turnSeq[messages[mi].RunID]
 		}
 		var next FeedEntry
 		switch {
-		case mi >= len(history):
+		case mi >= len(messages):
 			next = FeedEntry{Kind: "action", Sequence: events[ei].Sequence, Event: events[ei]}
 			ei++
 		case ei >= len(events):
-			msgSeq = nextMsgSeq
-			msg := history[mi]
-			next = FeedEntry{Kind: "message", Sequence: msgSeq, RunID: msg.RunID, Role: msg.Role, Text: msg.Text}
+			msg := messages[mi]
+			next = FeedEntry{Kind: "message", Sequence: nextMsgSeq, RunID: msg.RunID, MessageID: msg.MessageID, Role: msg.Role, Text: msg.Text}
 			mi++
 		case events[ei].Sequence <= nextMsgSeq:
 			next = FeedEntry{Kind: "action", Sequence: events[ei].Sequence, Event: events[ei]}
 			ei++
 		default:
-			msgSeq = nextMsgSeq
-			msg := history[mi]
-			next = FeedEntry{Kind: "message", Sequence: msgSeq, RunID: msg.RunID, Role: msg.Role, Text: msg.Text}
+			msg := messages[mi]
+			next = FeedEntry{Kind: "message", Sequence: nextMsgSeq, RunID: msg.RunID, MessageID: msg.MessageID, Role: msg.Role, Text: msg.Text}
 			mi++
 		}
 		entries = append(entries, next)
 	}
+
+	// Split long messages into bounded chunks before paging, so
+	// the single-entry exception can never carry an entry past
+	// the page budget: a chunked message is still one committed
+	// message, reassembled by the client from consecutive chunks
+	// with the same RunID in order. The chunked list is
+	// deterministic, so offset paging stays stable.
+	chunked := make([]FeedEntry, 0, len(entries))
+	for _, e := range entries {
+		chunked = append(chunked, chunkFeedEntry(e)...)
+	}
+	entries = chunked
 
 	// Page by offset and by encoded byte budget. The budget
 	// counts the encoded entry plus a comma; a page always
@@ -198,4 +258,52 @@ func (s *Service) assembleFeed(ctx context.Context, sess *Session, limit, offset
 		page.NextCursor = strconv.Itoa(offset + len(page.Entries))
 	}
 	return page, nil
+}
+
+// chunkFeedEntry splits one entry's text into raw-byte chunks of
+// at most MaxFeedChunkBytes, aligned to UTF-8 boundaries. Entries
+// without text (action events) and short messages pass through
+// unchanged, with ChunkIndex/ChunkTotal zero: a whole message
+// carries no chunk fields. A chunked message keeps its RunID,
+// MessageID, sequence and role on every chunk, so the client
+// reassembles consecutive chunks with the same RunID in order.
+func chunkFeedEntry(e FeedEntry) []FeedEntry {
+	if len(e.Text) <= MaxFeedChunkBytes {
+		return []FeedEntry{e}
+	}
+	parts := splitUTF8(e.Text, MaxFeedChunkBytes)
+	out := make([]FeedEntry, 0, len(parts))
+	for i, part := range parts {
+		c := e
+		c.Text = part
+		c.ChunkIndex = i
+		c.ChunkTotal = len(parts)
+		out = append(out, c)
+	}
+	return out
+}
+
+// splitUTF8 splits s into pieces of at most size raw bytes, each
+// cut at a UTF-8 rune boundary. A piece is never empty.
+func splitUTF8(s string, size int) []string {
+	var parts []string
+	for len(s) > size {
+		cut := size
+		for cut > 0 && s[cut]&0xC0 == 0x80 {
+			cut--
+		}
+		if cut == 0 {
+			// The first rune alone is longer than the chunk:
+			// impossible for valid UTF-8 (at most 4 bytes), but
+			// take one rune rather than loop forever.
+			_, w := utf8.DecodeRuneInString(s)
+			cut = w
+		}
+		parts = append(parts, s[:cut])
+		s = s[cut:]
+	}
+	if len(s) > 0 {
+		parts = append(parts, s)
+	}
+	return parts
 }

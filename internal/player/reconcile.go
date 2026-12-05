@@ -59,7 +59,7 @@ func (s *Service) recordedUncertainError(sess *Session, requestID, runID string,
 		bounded := *rec.err
 		return &bounded
 	}
-	err := uncertainFenceError(sess.id, runID)
+	err := uncertainFenceError(sess, runID)
 	err.UncertainOwn = own
 	return err
 }
@@ -118,6 +118,7 @@ func (s *Service) applyReconciliation(sess *Session, requestID, runID string, re
 		} else {
 			re := errOperation(CodeCapacityExceeded, "request record byte capacity %d reached", s.cfg.MaxSessionRecordBytes)
 			re.RunID = runID
+			re.SessionID = sess.dialogueSessionID
 			rec.err = re
 			rec.reply = nil
 			rec.done = true
@@ -126,7 +127,10 @@ func (s *Service) applyReconciliation(sess *Session, requestID, runID string, re
 			sess.recordBytes = used + rec.recordBytes()
 		}
 	case res.Err != nil:
-		re := &RuntimeError{Code: res.Err.Code, Phase: res.Err.Phase, Message: res.Err.Message, RunID: runID}
+		re := &RuntimeError{Code: res.Err.Code, Phase: res.Err.Phase, Message: res.Err.Message, RunID: runID, SessionID: res.Err.SessionID}
+		if re.SessionID == "" {
+			re.SessionID = sess.dialogueSessionID
+		}
 		rec.err = re
 		rec.reply = nil
 		rec.done = true

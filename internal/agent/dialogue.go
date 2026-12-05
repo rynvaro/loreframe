@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/rynvaro/axiom/domain"
@@ -195,6 +194,13 @@ func (a *DialogueAdapter) SendTurn(ctx context.Context, snap *player.TurnSnapsho
 		_, _ = handle.Wait(drainCtx)
 		cancel()
 	}
+	// Retain the typed build/output diagnostic on the turn trace:
+	// a later delayed reconciliation reads it from here, because
+	// the ContextModel wrapper is gone by then. A nil diagnostic
+	// (the invocation built successfully) attaches nothing.
+	if diag := lastDiagnostic(wrapper); diag != nil {
+		a.rt.Traces().AttachTurnDiagnostic(snap.DialogueSessionID, handle.Ref().RunID, diag)
+	}
 	// Reconcile on a fresh context bounded by the same timeout,
 	// not the caller's and not unbounded: the caller may have
 	// cancelled the wait, and reconciliation is a local store
@@ -285,13 +291,13 @@ func classifyStoredTurn(ref domain.RunRef, runSnap domain.RunSnapshot, sessionSn
 		}
 		switch classifyTerminalFailure(runSnap.Failure) {
 		case terminalFailureTimeout:
-			return nil, &player.RuntimeError{Code: player.CodeModelTimeout, Phase: work.PhaseOperation, Message: "dialogue turn timed out", RunID: ref.RunID}
+			return nil, &player.RuntimeError{Code: player.CodeModelTimeout, Phase: work.PhaseOperation, Message: "dialogue turn timed out", RunID: ref.RunID, SessionID: ref.SessionID}
 		case terminalFailureCancelled:
 			return nil, modelFailedError(nil, ref)
 		case terminalFailureInternal:
-			return nil, &player.RuntimeError{Code: player.CodeExecutionFailed, Phase: work.PhaseOperation, Message: "dialogue turn failed", RunID: ref.RunID}
+			return nil, &player.RuntimeError{Code: player.CodeExecutionFailed, Phase: work.PhaseOperation, Message: "dialogue turn failed", RunID: ref.RunID, SessionID: ref.SessionID}
 		case terminalFailureStorage:
-			return nil, &player.RuntimeError{Code: work.CodeStorageFailed, Phase: work.PhaseOperation, Message: "dialogue turn failed", RunID: ref.RunID}
+			return nil, &player.RuntimeError{Code: work.CodeStorageFailed, Phase: work.PhaseOperation, Message: "dialogue turn failed", RunID: ref.RunID, SessionID: ref.SessionID}
 		default:
 			return nil, modelFailedError(diag, ref)
 		}
@@ -327,14 +333,14 @@ func modelFailedError(diag *BuildDiagnostic, ref domain.RunRef) *player.RuntimeE
 	if diag != nil {
 		switch diag.Code {
 		case "context_too_large":
-			return &player.RuntimeError{Code: player.CodeContextTooLarge, Phase: work.PhaseOperation, Message: "dialogue context is too large", RunID: ref.RunID}
+			return &player.RuntimeError{Code: player.CodeContextTooLarge, Phase: work.PhaseOperation, Message: "dialogue context is too large", RunID: ref.RunID, SessionID: ref.SessionID}
 		case "context_build_failed":
-			return &player.RuntimeError{Code: player.CodeContextBuildFailed, Phase: work.PhaseOperation, Message: "dialogue context cannot be built", RunID: ref.RunID}
+			return &player.RuntimeError{Code: player.CodeContextBuildFailed, Phase: work.PhaseOperation, Message: "dialogue context cannot be built", RunID: ref.RunID, SessionID: ref.SessionID}
 		case "capacity_exceeded":
-			return &player.RuntimeError{Code: player.CodeCapacityExceeded, Phase: work.PhaseOperation, Message: "dialogue turn exceeded the run output bound", RunID: ref.RunID}
+			return &player.RuntimeError{Code: player.CodeCapacityExceeded, Phase: work.PhaseOperation, Message: "dialogue turn exceeded the run output bound", RunID: ref.RunID, SessionID: ref.SessionID}
 		}
 	}
-	return &player.RuntimeError{Code: player.CodeModelFailed, Phase: work.PhaseOperation, Message: "dialogue turn failed", RunID: ref.RunID}
+	return &player.RuntimeError{Code: player.CodeModelFailed, Phase: work.PhaseOperation, Message: "dialogue turn failed", RunID: ref.RunID, SessionID: ref.SessionID}
 }
 
 // outcomeUnavailableError builds the uncertain turn outcome for
@@ -345,7 +351,7 @@ func modelFailedError(diag *BuildDiagnostic, ref domain.RunRef) *player.RuntimeE
 // the turn once its terminal record verifies. ref is the Run T10
 // must reconcile.
 func outcomeUnavailableError(ref domain.RunRef) *player.RuntimeError {
-	return &player.RuntimeError{Code: player.CodeOutcomeUnavailable, Phase: work.PhaseOperation, Message: "dialogue outcome is uncertain; the turn must be reconciled before new operations", RunID: ref.RunID, UncertainOwn: true}
+	return &player.RuntimeError{Code: player.CodeOutcomeUnavailable, Phase: work.PhaseOperation, Message: "dialogue outcome is uncertain; the turn must be reconciled before new operations", RunID: ref.RunID, SessionID: ref.SessionID, UncertainOwn: true}
 }
 
 // outcomeUnavailableForeignError builds the uncertain turn outcome
@@ -356,7 +362,7 @@ func outcomeUnavailableError(ref domain.RunRef) *player.RuntimeError {
 // empty when the reservation released before its identity could
 // be read: an unknown identity is conservatively foreign.
 func outcomeUnavailableForeignError(ref domain.RunRef) *player.RuntimeError {
-	return &player.RuntimeError{Code: player.CodeOutcomeUnavailable, Phase: work.PhaseOperation, Message: "dialogue outcome is uncertain; the turn must be reconciled before new operations", RunID: ref.RunID, UncertainOwn: false}
+	return &player.RuntimeError{Code: player.CodeOutcomeUnavailable, Phase: work.PhaseOperation, Message: "dialogue outcome is uncertain; the turn must be reconciled before new operations", RunID: ref.RunID, SessionID: ref.SessionID, UncertainOwn: false}
 }
 
 // CloseSession deletes the idle Axiom conversation for one
@@ -392,35 +398,12 @@ func (a *DialogueAdapter) History(ctx context.Context, dialogueSessionID string)
 		msg := &session.History[i]
 		switch msg.Role {
 		case domain.MessageRoleUser:
-			out = append(out, player.DialogueHistoryMessage{MessageID: msg.ID, RunID: msg.RunID, Role: "user", Text: stripDialogueContextBlock(msg.Text)})
+			out = append(out, player.DialogueHistoryMessage{MessageID: msg.ID, RunID: msg.RunID, Role: "user", Text: msg.Text})
 		case domain.MessageRoleAssistant:
 			out = append(out, player.DialogueHistoryMessage{MessageID: msg.ID, RunID: msg.RunID, Role: "assistant", Text: msg.Text})
 		}
 	}
 	return out, nil
-}
-
-// stripDialogueContextBlock recovers the raw player input from a
-// stored enriched user message. The enricher appends "\n\n" +
-// contextBlockLabel + "\n" + the context block JSON to the raw
-// input; the block is removed only when the tail after the last
-// marker parses as a dialogue context block with a character and
-// a page, so a user input that merely mentions the label is
-// returned unchanged.
-func stripDialogueContextBlock(text string) string {
-	marker := "\n\n" + contextBlockLabel + "\n"
-	i := strings.LastIndex(text, marker)
-	if i < 0 {
-		return text
-	}
-	var block dialogueContextBlock
-	if err := json.Unmarshal([]byte(text[i+len(marker):]), &block); err != nil {
-		return text
-	}
-	if block.Character.ID == "" || block.State.Page == "" {
-		return text
-	}
-	return text[:i]
 }
 
 // ReconcileTurn resolves a fenced uncertain dialogue turn against
@@ -435,19 +418,31 @@ func stripDialogueContextBlock(text string) string {
 // is conservatively foreign: the fence clears only when the
 // session has no active Run. When the session itself is gone,
 // nothing can commit: the outcome is terminal, and an own Run
-// reports a confirmed model failure because its reply is
-// unrecoverable with the session. A missing Run record with no
-// active reservation for it is terminal the same way: the Run
-// never started or its record is gone, and it cannot commit later.
-// Any stored evidence that disagrees with the terminal record, a
-// still-active Run, or a store error that is not a missing record
-// keeps the outcome unverifiable and the fence raised.
+// reports outcome_unavailable — the outcome is unrecoverable,
+// not a confirmed model failure, because absence is not verified
+// terminal publication. A missing Run record is terminal the
+// same way only when no reservation is active for it: an own Run
+// reports outcome_unavailable, and a foreign Run clears the
+// fence only when the session is verified idle (no active Run at
+// all). A reservation for the missing Run, or a different active
+// reservation for a foreign Run, keeps the outcome unverifiable
+// and the fence raised. Any stored evidence that disagrees with
+// the terminal record, a still-active Run, or a store error that
+// is not a missing record keeps the outcome unverifiable and the
+// fence raised. The typed build/output diagnostic retained on
+// the turn trace is passed to the classifier, so a delayed
+// reconciliation reports the same typed failure the immediate
+// path would have.
 func (a *DialogueAdapter) ReconcileTurn(ctx context.Context, sessionID, runID string, own bool) (*player.ReconciledTurn, error) {
 	session, err := a.rt.LoadSession(ctx, sessionID)
 	if err != nil {
 		if isNotFound(err) {
 			if own {
-				return &player.ReconciledTurn{Terminal: true, Err: &player.RuntimeError{Code: player.CodeModelFailed, Phase: work.PhaseOperation, Message: "dialogue turn failed"}}, nil
+				// The session is gone, so the Run can never
+				// publish — terminal, but the outcome is
+				// unrecoverable, not a model failure: no
+				// terminal record was ever verified.
+				return &player.ReconciledTurn{Terminal: true, Err: &player.RuntimeError{Code: player.CodeOutcomeUnavailable, Phase: work.PhaseOperation, Message: "dialogue turn outcome is unrecoverable", RunID: runID, SessionID: sessionID}}, nil
 			}
 			return &player.ReconciledTurn{Terminal: true}, nil
 		}
@@ -464,14 +459,16 @@ func (a *DialogueAdapter) ReconcileTurn(ctx context.Context, sessionID, runID st
 			// reservation for this Run is active. A
 			// reservation for this Run with no record is
 			// inconsistent stored state, not a terminal
-			// outcome.
+			// outcome. A foreign Run clears the fence only
+			// when the session is verified idle: a different
+			// active reservation may still publish.
 			if session.ActiveRunID == runID {
 				return &player.ReconciledTurn{Terminal: false}, nil
 			}
 			if own {
-				return &player.ReconciledTurn{Terminal: true, Err: &player.RuntimeError{Code: player.CodeModelFailed, Phase: work.PhaseOperation, Message: "dialogue turn failed", RunID: runID}}, nil
+				return &player.ReconciledTurn{Terminal: true, Err: &player.RuntimeError{Code: player.CodeOutcomeUnavailable, Phase: work.PhaseOperation, Message: "dialogue turn outcome is unrecoverable", RunID: runID, SessionID: sessionID}}, nil
 			}
-			return &player.ReconciledTurn{Terminal: true}, nil
+			return &player.ReconciledTurn{Terminal: session.ActiveRunID == ""}, nil
 		}
 		return nil, err
 	}
@@ -483,7 +480,11 @@ func (a *DialogueAdapter) ReconcileTurn(ctx context.Context, sessionID, runID st
 		}
 		return &player.ReconciledTurn{Terminal: runSnap.Status.IsTerminal()}, nil
 	}
-	reply, err := classifyStoredTurn(ref, runSnap, session, nil)
+	// The typed diagnostic retained on the turn trace, if any:
+	// the delayed path classifies with the same diagnostic the
+	// immediate path had from the wrapper. A missing or evicted
+	// trace degrades to the generic failure, as before.
+	reply, err := classifyStoredTurn(ref, runSnap, session, a.rt.Traces().TurnDiagnostic(sessionID, runID))
 	if err != nil {
 		if re, ok := err.(*player.RuntimeError); ok && re.Code == player.CodeOutcomeUnavailable {
 			return &player.ReconciledTurn{Terminal: false}, nil

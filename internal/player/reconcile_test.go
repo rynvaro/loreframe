@@ -306,3 +306,60 @@ func TestExpireIdleSkipsActiveUncertainSession(t *testing.T) {
 		t.Fatalf("lookup status = %v, want ok while the Run is active", status)
 	}
 }
+
+// An unrelated already-recorded dialogue outcome replays while
+// the session is fenced by another request's unresolved Run:
+// the replay/conflict lookup precedes the unresolved fence.
+// (Review #41 finding 3 reproduction: the fence was checked
+// first, so a recorded outcome could not replay while fenced.)
+func TestReconcileFencedSessionReplaysRecordedDialogue(t *testing.T) {
+	rec := newFakeReconciler()
+	svc, _, dlg, _ := testService(t, Config{Reconciler: rec})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	dlg.mu.Lock()
+	dlg.replyRunID = "run-2"
+	dlg.mu.Unlock()
+	mustSend(t, svc, res.SessionID, SendMessageRequest{RequestID: "d-2", ExpectedStateSequence: 0, Input: "hello"})
+	// Fence the session with an uncertain turn on another
+	// request ID. The reconciler never resolves it.
+	dlg.mu.Lock()
+	dlg.sendErr = &RuntimeError{Code: CodeOutcomeUnavailable, Phase: "candidate", Message: "run outcome unknown", RunID: "run-own", UncertainOwn: true}
+	dlg.mu.Unlock()
+	if _, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"}); !hasCode(err, CodeOutcomeUnavailable) {
+		t.Fatalf("fencing SendMessage = %v, want outcome_unavailable", err)
+	}
+	got, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-2", ExpectedStateSequence: 0, Input: "hello"})
+	if err != nil {
+		t.Fatalf("retry SendMessage = %v, want the recorded reply", err)
+	}
+	if !got.Replayed || got.Reply == nil || got.Reply.Text != "Hello, traveller." || got.RunID != "run-2" {
+		t.Fatalf("retry = %+v, want the recorded run-2 reply replayed", got)
+	}
+	if dlg.calls() != 2 {
+		t.Fatalf("dialogue calls = %d, want 2 (the replay made no model call)", dlg.calls())
+	}
+}
+
+// The same early replay holds for actions: a recorded action
+// replays while the session is fenced by an unresolved dialogue
+// turn.
+func TestReconcileFencedSessionReplaysRecordedAction(t *testing.T) {
+	rec := newFakeReconciler()
+	svc, _, dlg, _ := testService(t, Config{Reconciler: rec})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	mustActivate(t, svc, res.SessionID, visitReq(0, "a-1"))
+	mustActivate(t, svc, res.SessionID, returnReq(1, "a-2"))
+	dlg.mu.Lock()
+	dlg.sendErr = &RuntimeError{Code: CodeOutcomeUnavailable, Phase: "candidate", Message: "run outcome unknown", RunID: "run-own", UncertainOwn: true}
+	dlg.mu.Unlock()
+	if _, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 2, Input: "hello"}); !hasCode(err, CodeOutcomeUnavailable) {
+		t.Fatalf("fencing SendMessage = %v, want outcome_unavailable", err)
+	}
+	got, err := svc.Activate(context.Background(), res.SessionID, visitReq(0, "a-1"))
+	if err != nil {
+		t.Fatalf("retry Activate = %v, want the recorded action", err)
+	}
+	if !got.Replayed {
+		t.Fatal("replayed = false, want true for the recorded action")
+	}
+}

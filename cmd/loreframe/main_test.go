@@ -21,6 +21,7 @@ import (
 
 	"github.com/rynvaro/loreframe/internal/assets"
 	"github.com/rynvaro/loreframe/internal/httpapi"
+	"github.com/rynvaro/loreframe/internal/player"
 	"github.com/rynvaro/loreframe/internal/storage"
 	"github.com/rynvaro/loreframe/internal/work"
 	_ "modernc.org/sqlite"
@@ -327,6 +328,46 @@ func TestServeListenerError(t *testing.T) {
 	if err := serve(context.Background(), server, listener, 5*time.Second); err == nil {
 		t.Error("serve with a closed listener returned nil, want an error")
 	}
+}
+
+// TestSweeperStopsWithLiveParentContext is the regression for the
+// run() hang: the sweeper must stop when its stop function is
+// called, even while the parent context is still alive. A Serve
+// error returns with ctx alive; the old code joined a sweeper that
+// only exits on ctx done, so run never returned.
+func TestSweeperStopsWithLiveParentContext(t *testing.T) {
+	cat, err := assets.Load(filepath.Join("..", "..", "assets", "catalog.json"))
+	if err != nil {
+		t.Fatalf("load test catalog: %v", err)
+	}
+	store, err := storage.Open(context.Background(), filepath.Join(t.TempDir(), "test.db"), storage.WithCatalog(cat))
+	if err != nil {
+		t.Fatalf("open test store: %v", err)
+	}
+	defer store.Close()
+	svc, err := work.NewWorkService(store, cat)
+	if err != nil {
+		t.Fatalf("create test work service: %v", err)
+	}
+	playerSvc, err := player.NewService(workRevisionReader{svc: svc}, player.Config{})
+	if err != nil {
+		t.Fatalf("create test player service: %v", err)
+	}
+	logger := log.New(io.Discard, "", 0)
+	ctx := context.Background() // Never cancelled: the Serve-error case.
+	stop := startSweeper(ctx, logger, playerSvc, nil)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		stop()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop did not return within 5s with a live parent context")
+	}
+	// Stopping twice is safe.
+	stop()
 }
 
 // TestRunStartsWithMigrations verifies startup wiring: run loads the

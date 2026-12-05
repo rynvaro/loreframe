@@ -296,7 +296,7 @@ func (s *Service) replayCreation(ctx context.Context, rec *creationRecord) (*Sta
 			return nil, errRequest(CodeSessionClosed, "session %q is closed for cleanup", sess.id)
 		}
 		if uncertain {
-			return nil, uncertainFenceError(sess.id, sess.uncertainRun())
+			return nil, uncertainFenceError(sess, sess.uncertainRun())
 		}
 		return nil, errOperation(CodeBusy, "session %q has an operation in flight", sess.id)
 	}
@@ -314,7 +314,7 @@ func (s *Service) replayCreation(ctx context.Context, rec *creationRecord) (*Sta
 		return nil, err
 	}
 	if _, _, uncertain := sess.lifecycleState(); uncertain {
-		return nil, uncertainFenceError(sess.id, sess.uncertainRun())
+		return nil, uncertainFenceError(sess, sess.uncertainRun())
 	}
 	values, err := sess.def.DefaultValues()
 	if err != nil {
@@ -511,7 +511,7 @@ func (s *Service) Inspect(ctx context.Context, sessionID string) (*SessionSnapsh
 			return nil, errRequest(CodeSessionClosed, "session %q is closed for cleanup", sessionID)
 		}
 		if uncertain {
-			return nil, uncertainFenceError(sessionID, sess.uncertainRun())
+			return nil, uncertainFenceError(sess, sess.uncertainRun())
 		}
 		return s.snapshot(sess, true)
 	}
@@ -528,7 +528,7 @@ func (s *Service) Inspect(ctx context.Context, sessionID string) (*SessionSnapsh
 		return nil, err
 	}
 	if _, _, uncertain := sess.lifecycleState(); uncertain {
-		return nil, uncertainFenceError(sessionID, sess.uncertainRun())
+		return nil, uncertainFenceError(sess, sess.uncertainRun())
 	}
 	return s.snapshot(sess, false)
 }

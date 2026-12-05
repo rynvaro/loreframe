@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"io"
 	"mime"
 	"net/http"
 	"os"
@@ -32,6 +34,22 @@ import (
 // frontend is a few hundred KiB; anything larger is not a build
 // output and fails closed instead of being served.
 const maxStaticFileBytes = 16 << 20
+
+// MaxTracePageBytes bounds one encoded traces page. The retained
+// set holds up to 8 MiB of request bodies (32 traces at 256 KiB
+// each), so an unbounded list would exceed the 2 MiB response cap.
+// One request entry is at most 256 KiB of body plus ~200 B of
+// metadata, so a 1 MiB page always carries at least one entry and
+// stays under the cap together with the bounded turn metadata.
+const MaxTracePageBytes = 1 << 20
+
+// DefaultTraceLimit is the page size when the caller does not
+// specify one; MaxTraceLimit is the largest page size a caller may
+// request.
+const (
+	DefaultTraceLimit = 20
+	MaxTraceLimit     = 100
+)
 
 // staticContentTypes pins the content types of the built frontend's
 // extensions, so serving does not depend on the host's mime database
@@ -418,6 +436,11 @@ type traceResponse struct {
 	DebugTraceEnabled bool           `json:"debugTraceEnabled"`
 	Turns             []turnTrace    `json:"turns"`
 	Requests          []requestTrace `json:"requests"`
+	// NextCursor is the offset to pass for the next page of
+	// requests, or empty when this page is the last. Only the
+	// requests list is paged: turns are bounded metadata (at most
+	// 32) and are returned whole on every page.
+	NextCursor string `json:"nextCursor,omitempty"`
 }
 
 // turnTrace is one dialogue turn correlation record.
@@ -608,6 +631,24 @@ func (s *Server) handleCreatorMessages(w http.ResponseWriter, r *http.Request) {
 	if s.writeErrorOr(w, err) {
 		return
 	}
+	if out.Kind == agent.CreatorOutcomeNoValidCandidate {
+		// D7 section 7: a completed Run whose final proposal
+		// attempt failed is a 422 error with the known
+		// runRef/runStatus, not a 200 outcome. The diagnostic
+		// is the safe reason; the reply stays out of the error
+		// envelope.
+		msg := out.Diagnostic
+		if msg == "" {
+			msg = "no valid proposal candidate"
+		}
+		aerr := newAPIError(http.StatusUnprocessableEntity, "no_valid_candidate", msg)
+		aerr.withContext("runRef", map[string]any{"sessionId": out.Ref.SessionID, "runId": out.Ref.RunID})
+		if out.RunStatus != "" {
+			aerr.withContext("runStatus", string(out.RunStatus))
+		}
+		s.writeError(w, aerr)
+		return
+	}
 	s.writeJSON(w, http.StatusOK, summarizeCreatorOutcome(out))
 }
 
@@ -615,8 +656,10 @@ func (s *Server) handleCreatorMessages(w http.ResponseWriter, r *http.Request) {
 // live session names it; a missing session resolves it from the
 // base revision, so the manager's durable proposal replay can verify
 // its fingerprint (D7 section 4: the replay is checked before a
-// missing session is rejected). An unknown base revision means the
-// replay cannot be verified, so the session stays not found.
+// missing session is rejected). Only a genuinely missing revision
+// reports session_not_found: a storage failure reports
+// storage_failed, and a cancelled context returns the caller's
+// cancellation, so neither is mistaken for a missing session.
 func (s *Server) creatorWorkID(ctx context.Context, sessionID, baseRevisionID string) (string, error) {
 	info, err := s.creators.Get(sessionID)
 	if err == nil {
@@ -627,7 +670,22 @@ func (s *Server) creatorWorkID(ctx context.Context, sessionID, baseRevisionID st
 	}
 	rev, rerr := s.svc.RevisionByID(ctx, baseRevisionID)
 	if rerr != nil {
-		return "", &agent.CreatorError{Code: "session_not_found", Message: "creator session does not exist"}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		var re *work.RepositoryError
+		if errors.As(rerr, &re) {
+			switch re.Code {
+			case work.CodeRevisionNotFound, work.CodeWorkNotFound:
+				return "", &agent.CreatorError{Code: "session_not_found", Message: "creator session does not exist"}
+			case work.CodeStorageFailed:
+				return "", &agent.CreatorError{Code: work.CodeStorageFailed, Message: "creator session cannot be resolved"}
+			}
+		}
+		// Any other durable failure is a storage failure, not a
+		// missing revision: fail closed rather than invent a
+		// missing session.
+		return "", &agent.CreatorError{Code: work.CodeStorageFailed, Message: "creator session cannot be resolved"}
 	}
 	return rev.WorkID, nil
 }
@@ -825,6 +883,26 @@ func (s *Server) handlePlayTraces(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, newAPIError(http.StatusInternalServerError, player.CodeExecutionFailed, "traces are not configured"))
 		return
 	}
+	limit, cursor, aerr := parseListQuery(r)
+	if aerr != nil {
+		s.writeError(w, aerr)
+		return
+	}
+	if limit <= 0 {
+		limit = DefaultTraceLimit
+	}
+	if limit > MaxTraceLimit {
+		limit = MaxTraceLimit
+	}
+	offset := 0
+	if cursor != "" {
+		n, err := strconv.Atoi(cursor)
+		if err != nil || n < 0 {
+			s.writeError(w, invalidInput(fieldErr("cursor", work.CodeInvalidInput, "cursor must be a non-negative offset")))
+			return
+		}
+		offset = n
+	}
 	snap, err := s.playerSvc.Inspect(r.Context(), r.PathValue("id"))
 	if s.writeErrorOr(w, err) {
 		return
@@ -876,13 +954,45 @@ func (s *Server) handlePlayTraces(w http.ResponseWriter, r *http.Request) {
 		}
 		res.Requests = append(res.Requests, rt)
 	}
+	// Page the requests list by offset and by encoded byte
+	// budget: the retained set holds up to 8 MiB, so an unbounded
+	// list would exceed the response cap. Turns are bounded
+	// metadata (at most 32) and are returned whole on every page.
+	// A page always carries at least one request even when that
+	// request alone exceeds the budget (a single retained request
+	// is never dropped); one request is at most 256 KiB of body
+	// plus metadata, so the page stays under the cap.
+	all := res.Requests
+	res.Requests = []requestTrace{}
+	bytes := 0
+	end := offset
+	for end < len(all) && end-offset < limit {
+		raw, err := json.Marshal(all[end])
+		if err != nil {
+			s.writeError(w, newAPIError(http.StatusInternalServerError, work.CodeStorageFailed, "trace cannot be serialized"))
+			return
+		}
+		if end > offset && bytes+len(raw)+1 > MaxTracePageBytes {
+			break
+		}
+		bytes += len(raw) + 1
+		res.Requests = append(res.Requests, all[end])
+		end++
+	}
+	if end < len(all) {
+		res.NextCursor = strconv.Itoa(end)
+	}
 	s.writeJSON(w, http.StatusOK, res)
 }
 
 // serveStatic serves one file from the built frontend directory.
 // Only GET and HEAD are served; the path is confined to webDir; a
 // directory (other than the root, which serves index.html) and a
-// missing file are typed 404s. API paths never reach here.
+// missing file are typed 404s. API paths never reach here. Access
+// is confined with os.Root: a symlink inside webDir pointing
+// outside it is rejected, and the file is stat'ed on the open
+// descriptor and read through a bounded reader, so there is no
+// stat/read size race.
 func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		s.methodNotAllowed(w, r, http.MethodGet, http.MethodHead)
@@ -897,23 +1007,45 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, newAPIError(http.StatusNotFound, CodeNotFound, "route does not exist"))
 		return
 	}
-	info, err := os.Stat(full)
-	if err != nil || info.IsDir() {
-		s.writeError(w, newAPIError(http.StatusNotFound, CodeNotFound, "route does not exist"))
-		return
-	}
-	if info.Size() > maxStaticFileBytes {
-		s.writeError(w, newAPIError(http.StatusInternalServerError, work.CodeStorageFailed, "static file exceeds the size limit"))
-		return
-	}
-	data, err := os.ReadFile(full)
+	root, err := os.OpenRoot(s.webDir)
 	if err != nil {
 		s.writeError(w, newAPIError(http.StatusNotFound, CodeNotFound, "route does not exist"))
 		return
 	}
-	contentType := staticContentTypes[strings.ToLower(filepath.Ext(full))]
+	defer root.Close()
+	// A pre-open regular-file check avoids blocking on a FIFO
+	// open; the post-open stat on the descriptor re-checks, so
+	// the file cannot be swapped between the two.
+	info, err := root.Stat(rel)
+	if err != nil || !info.Mode().IsRegular() {
+		s.writeError(w, newAPIError(http.StatusNotFound, CodeNotFound, "route does not exist"))
+		return
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		s.writeError(w, newAPIError(http.StatusNotFound, CodeNotFound, "route does not exist"))
+		return
+	}
+	defer f.Close()
+	finfo, err := f.Stat()
+	if err != nil || !finfo.Mode().IsRegular() {
+		s.writeError(w, newAPIError(http.StatusNotFound, CodeNotFound, "route does not exist"))
+		return
+	}
+	// A bounded read: a file that grew past the limit after the
+	// stat is caught here instead of being served.
+	data, err := io.ReadAll(io.LimitReader(f, maxStaticFileBytes+1))
+	if err != nil {
+		s.writeError(w, newAPIError(http.StatusNotFound, CodeNotFound, "route does not exist"))
+		return
+	}
+	if len(data) > maxStaticFileBytes {
+		s.writeError(w, newAPIError(http.StatusInternalServerError, work.CodeStorageFailed, "static file exceeds the size limit"))
+		return
+	}
+	contentType := staticContentTypes[strings.ToLower(filepath.Ext(rel))]
 	if contentType == "" {
-		contentType = mime.TypeByExtension(filepath.Ext(full))
+		contentType = mime.TypeByExtension(filepath.Ext(rel))
 	}
 	if contentType == "" {
 		contentType = "application/octet-stream"

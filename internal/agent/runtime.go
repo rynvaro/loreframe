@@ -241,6 +241,28 @@ func (r *Runtime) MeasureRetained(ctx context.Context, ref domain.RunRef) (int64
 	return total, nil
 }
 
+// MeasureHostRetained returns the exact trace bytes retained for
+// one session: the stored request bodies plus the encoded turn
+// traces. It is infallible — an in-memory store read — so callers
+// refresh the admission gate's host-retained level from it without
+// a failure path. A nil trace store (offline mode) retains
+// nothing.
+//
+// Trace bytes are accounted separately from the per-Run
+// reservation because they do not fit inside it: a session may
+// retain up to 8 MiB of traces (32 records at 256 KiB each) while
+// the reservation is 4 MiB per Run. The pending creator outcome
+// staging, by contrast, is transient and bounded by the existing
+// candidate and tool-result caps (at most ~1.5 MiB measured in
+// practice), so it fits within the 4 MiB reservation headroom and
+// needs no separate level.
+func (r *Runtime) MeasureHostRetained(sessionID string) int64 {
+	if r.traces == nil {
+		return 0
+	}
+	return r.traces.RetainedBytes(sessionID)
+}
+
 // GetRun returns the stored snapshot of a Run. It is a straight
 // Store lookup; a missing Run reports not_found.
 func (r *Runtime) GetRun(ctx context.Context, ref domain.RunRef) (domain.RunSnapshot, error) {
