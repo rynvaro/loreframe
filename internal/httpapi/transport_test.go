@@ -10,9 +10,11 @@ import (
 	"github.com/rynvaro/loreframe/internal/work"
 )
 
-// TestHostGuard covers the same-origin/Host protection for writes.
-// Host enforcement is configured on the test server; GETs are reads
-// and are never blocked by an Origin.
+// TestHostGuard covers the same-origin/Host protection for writes
+// and reads. Host enforcement applies at the Handler boundary for
+// every route, so a forbidden Host is rejected on reads too; Origin
+// validation applies to mutations only, so a foreign Origin on a
+// read from an allowed Host is irrelevant.
 func TestHostGuard(t *testing.T) {
 	ts := newTestServerWithCatalog(t, "../../assets/catalog.json", []string{"127.0.0.1:8080", "localhost:8080"})
 
@@ -53,11 +55,22 @@ func TestHostGuard(t *testing.T) {
 	if code, _ := call(http.MethodPost, "/api/works", "127.0.0.1:8080", "://bad"); code != http.StatusForbidden {
 		t.Errorf("bad origin: status = %d, want 403", code)
 	}
-	// GET with a foreign Origin is a read: allowed.
+	// GET with a foreign Host is a read from an untrusted origin:
+	// rejected at the Handler boundary, even with a matching Origin.
 	req := httptest.NewRequest(http.MethodGet, "/api/capabilities", nil)
 	req.Host = "evil.example:8080"
 	req.Header.Set("Origin", "https://evil.example")
 	rec := httptest.NewRecorder()
+	ts.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("GET with foreign host: status = %d, want 403", rec.Code)
+	}
+	// GET with a foreign Origin from an allowed Host is a read:
+	// Origin validation applies to mutations only.
+	req = httptest.NewRequest(http.MethodGet, "/api/capabilities", nil)
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("Origin", "https://evil.example")
+	rec = httptest.NewRecorder()
 	ts.handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Errorf("GET with foreign origin: status = %d, want 200", rec.Code)

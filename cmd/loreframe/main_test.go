@@ -1,16 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -376,5 +379,141 @@ func TestRunStartsWithMigrations(t *testing.T) {
 	}
 	if version != "1" {
 		t.Fatalf("schema version = %q, want 1", version)
+	}
+}
+
+// TestRunRejectsUnsupportedBindWithoutListening is the re-review
+// regression for PR #38 finding 2: startup must validate the listen
+// address before binding it. An unsupported bind must fail without
+// opening a socket: after run returns the error, the same address
+// must be free to bind again. (Before the fix, run bound the socket
+// first and returned without closing it, so the second Listen failed
+// with "address already in use".)
+func TestRunRejectsUnsupportedBindWithoutListening(t *testing.T) {
+	// Pick a free port first so the leak is observable.
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("probe listen: %v", err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
+
+	dir := t.TempDir()
+	cfg := Config{
+		Addr:             fmt.Sprintf("0.0.0.0:%d", port),
+		DatabasePath:     filepath.Join(dir, "loreframe.db"),
+		AssetCatalogPath: filepath.Join("..", "..", "assets", "catalog.json"),
+		LLMBaseURL:       "https://api.openai.com/v1",
+	}
+	err = run(context.Background(), cfg, log.New(io.Discard, "", 0))
+	if err == nil {
+		t.Fatal("run with an unsupported bind returned nil, want an error")
+	}
+	ln, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", port))
+	if err != nil {
+		t.Fatalf("port %d still bound after failed run: %v", port, err)
+	}
+	_ = ln.Close()
+}
+
+// TestRunRealSocketHostEnforcement is the re-review regression for
+// PR #38 finding 2 (and finding 1 over a real socket): run derives
+// the final Host allowlist from the bound listener's actual port, so
+// an ephemeral port (:0) enforces the real port. The test reads the
+// actual port from the startup log, then drives a write and a read
+// with an allowed Host and with a forbidden Host.
+func TestRunRealSocketHostEnforcement(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Config{
+		Addr:             "127.0.0.1:0",
+		DatabasePath:     filepath.Join(dir, "loreframe.db"),
+		AssetCatalogPath: filepath.Join("..", "..", "assets", "catalog.json"),
+		LLMBaseURL:       "https://api.openai.com/v1",
+	}
+	var logBuf bytes.Buffer
+	logger := log.New(&logBuf, "", log.LstdFlags)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, cfg, logger) }()
+
+	// The startup log names the actual bound port (never :0).
+	var port int
+	deadline := time.Now().Add(10 * time.Second)
+	for port == 0 {
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatalf("run did not log a bound address; log = %q", logBuf.String())
+		}
+		if idx := strings.Index(logBuf.String(), "loreframe listening on 127.0.0.1:"); idx >= 0 {
+			rest := logBuf.String()[idx+len("loreframe listening on 127.0.0.1:"):]
+			if _, err := fmt.Sscanf(rest, "%d", &port); err != nil {
+				t.Fatalf("parse bound port from %q: %v", rest, err)
+			}
+		}
+		if port == 0 {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	doReq := func(method, path, host, body string) (int, []byte) {
+		var reader io.Reader
+		if body != "" {
+			reader = strings.NewReader(body)
+		}
+		// Retry until the server accepts connections: the log line
+		// is printed just before Serve starts.
+		var lastErr error
+		for end := time.Now().Add(5 * time.Second); ; {
+			req, err := http.NewRequestWithContext(ctx, method, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), reader)
+			if err != nil {
+				t.Fatalf("new request: %v", err)
+			}
+			req.Host = host
+			resp, err := client.Do(req)
+			if err != nil {
+				lastErr = err
+				if time.Now().After(end) {
+					t.Fatalf("request %s %s: %v", method, path, lastErr)
+				}
+				time.Sleep(50 * time.Millisecond)
+				continue
+			}
+			data, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil {
+				t.Fatalf("read response: %v", err)
+			}
+			return resp.StatusCode, data
+		}
+	}
+	allowed := fmt.Sprintf("127.0.0.1:%d", port)
+	forbidden := fmt.Sprintf("attacker.example:%d", port)
+	body := `{"requestId":"sock-1","title":"T","character":{"name":"Mira","persona":"P"},"opening":"Hi."}`
+
+	// A write on the actual bound port is allowed.
+	if code, data := doReq(http.MethodPost, "/api/works", allowed, body); code != http.StatusCreated {
+		t.Fatalf("allowed write: status = %d, body = %s", code, data)
+	}
+	// The same write and read with a forbidden Host are rejected.
+	if code, _ := doReq(http.MethodPost, "/api/works", forbidden, body); code != http.StatusForbidden {
+		t.Errorf("forbidden write: status = %d, want 403", code)
+	}
+	if code, _ := doReq(http.MethodGet, "/api/works", forbidden, ""); code != http.StatusForbidden {
+		t.Errorf("forbidden read: status = %d, want 403", code)
+	}
+	if code, _ := doReq(http.MethodGet, "/api/works", allowed, ""); code != http.StatusOK {
+		t.Errorf("allowed read: status = %d, want 200", code)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("run returned error: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("run did not return after cancel")
 	}
 }

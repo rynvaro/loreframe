@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -63,10 +62,10 @@ type Server struct {
 
 // NewServer builds a Server. svc and catalog must be non-nil; db may
 // be nil only when the caller never serves /healthz. allowedHosts
-// lists the Host values browser writes are accepted from; production
-// wiring must pass the list from AllowedHostsFor, which fails
-// startup on an unsupported bind instead of yielding no list. An
-// empty list disables the Host check and is test-only (the Origin
+// lists the Host values accepted for every route (reads and writes);
+// production wiring must pass the list from AllowedHostsFor, which
+// fails startup on an unsupported bind instead of yielding no list.
+// An empty list disables the Host check and is test-only (the Origin
 // check still applies). maxResponseBytes defaults to
 // MaxHTTPResponseBytes.
 func NewServer(svc *work.WorkService, catalog *assets.Catalog, db *sql.DB, allowedHosts []string) *Server {
@@ -86,9 +85,26 @@ func NewServer(svc *work.WorkService, catalog *assets.Catalog, db *sql.DB, allow
 	return s
 }
 
-// Handler returns the HTTP handler for the server.
+// Handler returns the HTTP handler for the server. The Host allowlist
+// is enforced once here, for every route (reads, writes and future
+// session/trace/static routes): a request whose Host is not in the
+// configured list is rejected with 403 forbidden before any handler
+// runs, so no route can leak data to a DNS-rebinding origin. Absence
+// of CORS headers does not stop a same-origin rebinding read, so
+// reads are protected exactly like writes. An empty list disables
+// the check and is test-only; production wiring always derives the
+// list from AllowedHostsFor. Origin validation stays on mutations
+// via guardWrite.
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(s.allowedHosts) > 0 {
+			if r.Host == "" || !s.allowedHosts[r.Host] {
+				s.writeError(w, newAPIError(http.StatusForbidden, CodeForbidden, "request host is not allowed"))
+				return
+			}
+		}
+		s.mux.ServeHTTP(w, r)
+	})
 }
 
 // AllowedHostsFor derives the accepted Host values for a listen
@@ -99,7 +115,10 @@ func (s *Server) Handler() http.Handler {
 // other bind — wildcard, named host or malformed address — is an
 // error: the service is loopback only, and a wildcard or public
 // bind must never silently disable Host checks by yielding no
-// restriction. The Origin check applies regardless.
+// restriction. The Origin check applies regardless. For an ephemeral
+// port (:0) the returned list names port 0 and is only useful for
+// validation; the enforced list must be derived from the bound
+// listener's actual address instead.
 func AllowedHostsFor(addr string) ([]string, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -145,61 +164,50 @@ func (s *Server) handleUnknown(w http.ResponseWriter, r *http.Request) {
 	s.writeError(w, newAPIError(http.StatusNotFound, CodeNotFound, "route does not exist"))
 }
 
-// guardWrite enforces same-origin/Host protection on browser writes
+// guardWrite enforces same-origin protection on browser writes
 // (D7 section 10). GET and HEAD are reads and are not guarded: the
 // service sends no CORS headers, so a cross-site read cannot leak a
-// response. For a write, the Host must be in the configured list
-// (production wiring always derives it from AllowedHostsFor; an
-// empty list is test-only and disables the Host check) and a present
-// Origin must be a serialized same-origin http(s) URL: its scheme
-// must match the request scheme, its host must equal the request
-// Host, and it must carry no userinfo, path, query or fragment. The
-// opaque "null" origin and multiple Origin values are rejected. A
-// missing Origin means a non-browser client and is allowed. A
-// violation returns 403 forbidden and the handler must stop.
+// response. Host enforcement happens once at the Handler boundary
+// for every route, so guardWrite only validates the Origin of a
+// mutation: a present Origin must equal the expected serialized
+// origin (scheme + "://" + the validated request Host). A missing
+// Origin means a non-browser client and is allowed; a
+// present-but-empty Origin is rejected, as are the opaque "null"
+// origin and multiple Origin values. A violation returns 403
+// forbidden and the handler must stop.
 func (s *Server) guardWrite(w http.ResponseWriter, r *http.Request) bool {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		return true
 	}
-	if len(s.allowedHosts) > 0 {
-		if r.Host == "" || !s.allowedHosts[r.Host] {
-			s.writeError(w, newAPIError(http.StatusForbidden, CodeForbidden, "request host is not allowed"))
-			return false
-		}
+	origins, present := r.Header["Origin"]
+	if !present {
+		return true
 	}
-	origins := r.Header["Origin"]
-	if len(origins) > 1 {
+	if len(origins) != 1 || !sameOrigin(origins[0], r) {
 		s.writeError(w, newAPIError(http.StatusForbidden, CodeForbidden, "request origin is not allowed"))
 		return false
-	}
-	if len(origins) == 1 && origins[0] != "" {
-		if !sameOrigin(origins[0], r) {
-			s.writeError(w, newAPIError(http.StatusForbidden, CodeForbidden, "request origin is not allowed"))
-			return false
-		}
 	}
 	return true
 }
 
-// sameOrigin reports whether origin is the serialized origin of r:
-// the scheme matches the request scheme, the host matches the
-// request Host exactly (including port), and no userinfo, path,
-// query, fragment or opaque part is present. The "null" opaque
-// origin is rejected.
+// sameOrigin reports whether origin is exactly the serialized
+// origin of r: the request scheme (http, or https with TLS) plus
+// "://" plus the validated request Host. Exact comparison rejects
+// every other shape — userinfo, path, query or fragment (even an
+// empty "?" or "#" delimiter), the opaque "null" origin and
+// malformed values — without parsing. The Host was already
+// validated against the allowlist at the Handler boundary, so the
+// expected origin is built from a trusted Host; an empty Host
+// never matches.
 func sameOrigin(origin string, r *http.Request) bool {
-	if origin == "null" {
+	if r.Host == "" {
 		return false
 	}
-	u, err := url.Parse(origin)
-	if err != nil {
-		return false
-	}
-	wantScheme := "http"
+	scheme := "http"
 	if r.TLS != nil {
-		wantScheme = "https"
+		scheme = "https"
 	}
-	return u.Scheme == wantScheme && u.User == nil && u.Host == r.Host &&
-		u.Path == "" && u.RawQuery == "" && u.Fragment == "" && u.Opaque == ""
+	return origin == scheme+"://"+r.Host
 }
 
 // readBody reads one request body bounded by MaxRequestBodyBytes. A

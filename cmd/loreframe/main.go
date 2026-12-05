@@ -109,6 +109,12 @@ func serve(ctx context.Context, server *http.Server, listener net.Listener, shut
 }
 
 func run(ctx context.Context, cfg Config, logger *log.Logger) error {
+	// Validate the listen address before opening anything: an
+	// unsupported bind must fail without a socket and without
+	// unnecessary initialization (catalog load, database open).
+	if _, err := httpapi.AllowedHostsFor(cfg.Addr); err != nil {
+		return err
+	}
 	catalog, err := assets.Load(cfg.AssetCatalogPath)
 	if err != nil {
 		return fmt.Errorf("load asset catalog: %w", err)
@@ -127,15 +133,23 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	hosts, err := httpapi.AllowedHostsFor(cfg.Addr)
+	// Derive the final Host allowlist from the bound listener's
+	// actual address: an ephemeral port (:0) binds a real port, and
+	// the allowlist must name it, not port 0. The pre-bind
+	// validation above already rejected unsupported binds, so this
+	// cannot fail for a supported address; the listener is closed
+	// on the defensive path so no post-bind failure leaves a socket
+	// open.
+	hosts, err := httpapi.AllowedHostsFor(listener.Addr().String())
 	if err != nil {
+		_ = listener.Close()
 		return err
 	}
 	server := &http.Server{
 		Handler:           httpapi.NewServer(svc, catalog, store.DB(), hosts).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	logger.Printf("loreframe listening on %s (database %s)", cfg.Addr, cfg.DatabasePath)
+	logger.Printf("loreframe listening on %s (database %s)", listener.Addr(), cfg.DatabasePath)
 	return serve(ctx, server, listener, 5*time.Second)
 }
 

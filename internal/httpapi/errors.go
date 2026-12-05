@@ -22,8 +22,9 @@ const (
 	// CodeMethodNotAllowed covers a known route called with a
 	// method it does not support.
 	CodeMethodNotAllowed = "method_not_allowed"
-	// CodeForbidden covers a browser write whose Host or Origin is
-	// not allowed (D7 section 10 same-origin protection).
+	// CodeForbidden covers a request whose Host is not allowed, or
+	// a browser write whose Origin is not allowed (D7 section 10
+	// same-origin protection).
 	CodeForbidden = "forbidden"
 )
 
