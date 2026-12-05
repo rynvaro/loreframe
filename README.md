@@ -7,7 +7,7 @@
   <p>Imagine worlds. Shape stories. Play possibilities.</p>
 </div>
 
-> **Status:** Core implementation merged (T01–T09 and T11, 10 of 14 tasks). Work/revision services, player runtime, character dialogue/worldbook, creator proposals, work/preview HTTP APIs and shared renderer are implemented at their respective layers. The startup composition/session API and real editor/player controllers are still pending. Combined-main local regression was reported successful by the maintainer; real-provider and complete product acceptance remain outstanding. See the [roadmap](docs/roadmap.md).
+> **Status:** T01–T11 merged (11 of 14 tasks). The work/revision services, player runtime, character dialogue/worldbook, creator proposals, shared renderer, work/preview and session APIs, shared admission and application composition are implemented. The loopback Go service serves the built frontend, which is still a renderer fixture harness rather than a complete editor/player. T12–T14 remain: editor, player and end-to-end acceptance. See the [roadmap](docs/roadmap.md) for verification evidence and outstanding checks.
 
 ## What is Loreframe?
 
@@ -49,13 +49,15 @@ Axiom handles generic model and tool execution. Loreframe owns storytelling-spec
 
 - [x] T01–T06: project initialization, authored work/catalog, change engine, SQLite work services, player runtime/PageView, Axiom foundation.
 - [x] T07–T09 and T11: character dialogue/worldbook ([#36](https://github.com/rynvaro/loreframe/pull/36)), creator proposals ([#37](https://github.com/rynvaro/loreframe/pull/37)), work/preview API ([#38](https://github.com/rynvaro/loreframe/pull/38)) and shared renderer ([#39](https://github.com/rynvaro/loreframe/pull/39)).
-- [ ] T10: creator and player session API.
+- [x] T10: creator and player session API, shared admission, reconciliation and same-origin service composition ([#41](https://github.com/rynvaro/loreframe/pull/41)).
 - [ ] T12–T13: editor and player UI, with shared System/Light/Dark appearance.
 - [ ] T14: end-to-end playable example and real-provider acceptance.
 
-Task completion means the scoped implementation PR is merged; it does not establish that later integration checks have passed. The remaining execution order is T10 → T12 → T13 → T14. See the linked issues in the implementation plan for the calibrated integration requirements.
+Task completion means the scoped implementation PR is merged; it does not establish that later integration checks have passed. The remaining execution order is T12 → T13 → T14. See the linked issues in the implementation plan for the calibrated integration requirements.
 
-On 2026-12-05 the maintainer reported that the combined-main local regression at the `ce067e5` baseline completed without errors: Go build/vet, repeated Go tests, full race tests, lint/web build, Vitest and Playwright. This is maintainer-reported evidence, not independently captured logs. Configured live-provider smoke, session HTTP integration and full product/browser acceptance remain outstanding.
+The earlier combined-main regression at `ce067e5` was maintainer-reported successful on 2026-12-05.
+
+The T10 [PR #41](https://github.com/rynvaro/loreframe/pull/41) is merged at [3caffb3](https://github.com/rynvaro/loreframe/commit/3caffb3e7c9b6057bdcfb1ed83298ecaecd70840). Its Git tree was independently verified identical to reviewed head `61fffd7`. The PR reports 513 Go tests, scoped agent/admission/player/httpapi race checks, 95 Vitest tests, 9 Playwright tests, build/vet/lint and 22+9 actual-binary/SQLite/fake-provider startup and restart smoke checks passing. This is PR-reported execution evidence, not a fresh post-merge run. A new full merged-main regression (including `go test -race ./...`) is still pending: the review environment could not resolve GitHub to obtain source/dependencies and has Go 1.23.2 instead of the required 1.26.0. Configured real-provider and integrated product acceptance remain T14.
 
 ## Design documents
 
@@ -135,10 +137,13 @@ revision retention and DB schema versions are now implemented by T04.
 
 - `internal/work`: owned typed operation batches, final candidate validation, deterministic bounded diffs and work/revision/proposal services.
 - `internal/storage`: SQLite migrations, immutable revisions, atomic head compare-and-set, proposal approval/rejection, durable request-only and exact-origin replay, bounded list pages.
-- `internal/player`: pinned revision sessions, atomic actions, shared action/message request records, lifecycle fencing and display-safe PageView. Golden examples: [`chat.json`](internal/player/testdata/pageview/chat.json) and [`shop.json`](internal/player/testdata/pageview/shop.json). Dialogue integration is still pending; fake-dialogue tests do not establish live model behavior.
-- `internal/agent`: pinned Axiom runtime, request enrichment wrapper, provider bounds and opt-in trace foundation. Actual character/creator workflows and integrated terminal reconciliation are downstream tasks.
+- `internal/player`: pinned revision sessions, atomic actions, shared action/message request records, lifecycle fencing and display-safe PageView. Golden examples: [`chat.json`](internal/player/testdata/pageview/chat.json) and [`shop.json`](internal/player/testdata/pageview/shop.json). Dialogue integration, committed feed and terminal reconciliation are implemented; deterministic tests do not establish live model behavior.
+- `internal/agent`: pinned Axiom runtime, request enrichment wrapper, provider bounds and opt-in trace foundation. Character/creator workflows, bounded outcome retention, durable proposal replay and safe trace inspection are implemented; creator detailed traces remain disabled.
 
-The executable loads the approved catalog and migrates SQLite at startup; `/healthz` remains the available health endpoint. The frontend is still a scaffold, not a working editor/player. Keep API keys server-side.
+- `internal/admission`: shared creator/player session and Run admission, retention accounting and cleanup.
+- `internal/httpapi`: strict work/preview/session DTOs, canonical JSON fixtures, typed errors, paginated feed/traces and loopback Host/Origin protection.
+
+The executable loads the approved catalog, migrates SQLite, composes the application services and serves the built `web/dist` from the same loopback origin. `/healthz` remains available. With no configured `LLM_MODEL`, backend work/action operations remain available without model calls; creator/dialogue operations require a configured model. The frontend is still a renderer fixture harness, not a working editor/player. Keep API keys server-side.
 
 ## Dependency pins
 

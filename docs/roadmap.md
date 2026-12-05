@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: D1–D8 accepted and merged in PR #1; review follow-ups #2–#7 resolved in PR #8. T01–T09 and T11 are merged (10/14); T10 is next, followed sequentially by T12, T13 and T14. Appearance design R-12 was accepted in PR #34. Full integration and live-provider verification are still pending. The implementation milestones below are verification gates, not mandatory serial stages. Priorities are dependency order, not delivery commitments. Keep design review separate from implementation and use small Issues/PRs. No Axiom Vision expansion is a prerequisite.
+Status: D1–D8 accepted and merged in PR #1; review follow-ups #2–#7 resolved in PR #8. T01–T11 are merged (11/14); T12 is next, followed sequentially by T13 and T14. Appearance design R-12 was accepted in PR #34. Full integration and live-provider verification are still pending. The implementation milestones below are verification gates, not mandatory serial stages. Priorities are dependency order, not delivery commitments. Keep design review separate from implementation and use small Issues/PRs. No Axiom Vision expansion is a prerequisite.
 
 ## Milestone 0 — design baseline
 
@@ -44,7 +44,8 @@ Gate: independent work data can be created, reopened, inspected and edited witho
 Related implementation issues: [T05 / #14](https://github.com/rynvaro/loreframe/issues/14), [T11 / #20](https://github.com/rynvaro/loreframe/issues/20), [T09 / #18](https://github.com/rynvaro/loreframe/issues/18), [T10 / #19](https://github.com/rynvaro/loreframe/issues/19), [T13 / #22](https://github.com/rynvaro/loreframe/issues/22).
 
 - [x] Chat and scene layouts and component registry (T11).
-- [ ] Start play at any selected revision through the actual session API and player UI.
+- [x] Start play at a selected saved revision through the actual session API (T10).
+- [ ] Connect the actual player UI (T13).
 - [x] Server-side action execution, state/events and PageView projection (T05).
 - [x] Shared renderer, normalized mobile hotspots, appearance and renderer-level unit/browser checks (T11).
 - [ ] Integrated state/event feedback and navigation; complete R-01–12 at the product layer.
@@ -57,10 +58,11 @@ Gate: a fixture is playable, including a full chat-to-scene-to-chat sequence wit
 Related implementation issues: [T06 / #15](https://github.com/rynvaro/loreframe/issues/15), [T07 / #16](https://github.com/rynvaro/loreframe/issues/16), [T10 / #19](https://github.com/rynvaro/loreframe/issues/19).
 
 - [ ] Real adapter smoke test: text, tool invocation, multiple turns, failure and usage if reported.
-- [ ] Compose creator and character services with distinct session IDs, shared Store with SessionDeleter, scoped tools and PublicError; verify AI-01 through AI-16 as applicable, including last-attempt correlation and safe terminal reconciliation.
-- [x] ContextModel with state snapshot, deterministic worldbook matching and per-invocation trace (T06/T07). Trace exposure and final redaction verification remain T10.
+- [x] Compose creator and character services with distinct session IDs, shared Store with SessionDeleter, scoped tools and PublicError, including last-attempt correlation and safe terminal reconciliation (T10).
+- [ ] Complete remaining AI-01 through AI-16 checks at the integrated product/real-provider layer.
+- [x] ContextModel with state snapshot, deterministic worldbook matching and per-invocation trace (T06/T07). T10 exposes bounded player trace metadata and opt-in provider request bodies with fail-closed redaction; creator detailed traces remain disabled.
 - [x] Agent-layer fake-provider verification: outgoing payload, matched vs unmatched lore, canonical history, call/result ordering and terminal error behavior (T06–T08).
-- [ ] Complete session API integration, uncertain-outcome reconciliation and bounded shared admission/cleanup (T10).
+- [x] Session API integration, uncertain-outcome reconciliation and bounded shared admission/cleanup (T10), verified against fake-provider HTTP and SQLite in PR #41.
 - [ ] Verify real model chat, action, return to chat, and response that uses state and dialogue history. Capture actual sanitized outgoing messages.
 
 Gate: provider-driven dialogue and context inspection work; no changes to Axiom Core required unless concrete evidence demonstrates a gap.
@@ -91,13 +93,11 @@ Related implementation issues: [T14 / #23](https://github.com/rynvaro/loreframe/
 
 Local verification through reproducible Makefile targets and PR evidence (no GitHub Actions): deterministic domain/transaction/runtime tests; Axiom integration with fake provider; browser tests for mobile navigation, approval, historical revision and state; one configured real-provider manual or opt-in integration run. No fabricated success from mocks. SSE is optional polish unless required by real usage; final results remain authoritative.
 
-## Current integration gate (after T01–T09 and T11)
+## Current integration gate (after T01–T11)
 
-Merged implementation: [T07/#36](https://github.com/rynvaro/loreframe/pull/36), [T08/#37](https://github.com/rynvaro/loreframe/pull/37), [T09/#38](https://github.com/rynvaro/loreframe/pull/38), [T11/#39](https://github.com/rynvaro/loreframe/pull/39). Baseline: [ce067e5](https://github.com/rynvaro/loreframe/commit/ce067e570b069373e10c0854593a03cdcaae1b4a).
+The T10 [PR #41](https://github.com/rynvaro/loreframe/pull/41) is merged at [3caffb3](https://github.com/rynvaro/loreframe/commit/3caffb3e7c9b6057bdcfb1ed83298ecaecd70840). Its Git tree was independently verified identical to reviewed head `61fffd7`. The PR reports 513 Go tests, scoped agent/admission/player/httpapi race checks, 95 Vitest tests, 9 Playwright tests, build/vet/lint and 22+9 actual-binary/SQLite/fake-provider startup and restart smoke checks passing. This is PR-reported execution evidence, not a fresh post-merge run. A new full merged-main regression (including `go test -race ./...`) is still pending: the review environment could not resolve GitHub to obtain source/dependencies and has Go 1.23.2 instead of the required 1.26.0. Configured real-provider and integrated product acceptance remain T14.
 
-On 2026-12-05 the maintainer reported that the combined-main local regression at the `ce067e5` baseline completed without errors: Go build/vet, repeated Go tests, full race tests, lint/web build, Vitest and Playwright. This is maintainer-reported evidence, not independently captured logs. Configured live-provider smoke, session HTTP integration and full product/browser acceptance remain outstanding.
-
-Proceed in the chosen serial order: [T10/#19](https://github.com/rynvaro/loreframe/issues/19), [T12/#21](https://github.com/rynvaro/loreframe/issues/21), [T13/#22](https://github.com/rynvaro/loreframe/issues/22), [T14/#23](https://github.com/rynvaro/loreframe/issues/23). T10 owns composition, shared session/resource admission, terminal reconciliation, safe trace exposure and same-origin production UI serving; T12/T13 replace the fixture harness with actual controllers; T14 verifies AC-01–07 using real models and the complete product. Dependency graph and accepted architecture remain unchanged. No history compaction or additional infrastructure required.
+Proceed in the chosen serial order: [T12/#21](https://github.com/rynvaro/loreframe/issues/21), [T13/#22](https://github.com/rynvaro/loreframe/issues/22), [T14/#23](https://github.com/rynvaro/loreframe/issues/23). T12/T13 replace the fixture harness with actual controllers, consuming the merged T09/T10 API contracts and canonical fixtures. T14 verifies AC-01–07 using real models and the complete product. Dependency graph and accepted architecture remain unchanged. No history compaction or additional infrastructure required.
 
 ## Deferred
 
