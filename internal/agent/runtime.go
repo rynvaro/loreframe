@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"net/http"
 
 	"github.com/rynvaro/axiom"
 	openai "github.com/rynvaro/axiom/adapters/openai"
@@ -33,7 +32,8 @@ type Runtime struct {
 // clearly when the provider is not configured or the shared Store
 // does not support the required session-deletion lifecycle. The
 // provider model is built once and reused by every Run; the HTTP
-// client carries the bounded trace transport only when DebugTrace is
+// client always carries the size-bound transport, and the bounded
+// trace transport captures outgoing bodies only when DebugTrace is
 // enabled.
 func NewRuntime(cfg ProviderConfig) (*Runtime, error) {
 	if err := cfg.Validate(); err != nil {
@@ -44,22 +44,12 @@ func NewRuntime(cfg ProviderConfig) (*Runtime, error) {
 	if !ok {
 		return nil, errors.New("agent: shared store does not support session deletion")
 	}
-	client := cfg.HTTPClient
-	if client == nil {
-		client = defaultHTTPClient()
-	}
 	traces := NewTraceStore()
+	var capture *TraceStore
 	if cfg.DebugTrace {
-		client = &http.Client{
-			Timeout:   client.Timeout,
-			Transport: NewTraceTransport(client.Transport, traces),
-		}
+		capture = traces
 	}
-	m, err := openai.New(openai.Config{
-		BaseURL:    cfg.BaseURL,
-		APIKey:     cfg.APIKey,
-		HTTPClient: client,
-	})
+	m, err := buildProviderModel(cfg, capture)
 	if err != nil {
 		return nil, err
 	}
@@ -155,16 +145,24 @@ func (r *Runtime) StartRun(ctx context.Context, m model.Model, registry tool.Reg
 // StartCharacterRun admits one text-only character dialogue Run in
 // sessionID with a fresh per-Run ContextModel and the shared empty
 // registry. enrich derives the invocation request; nil means
-// transparent pass-through.
-func (r *Runtime) StartCharacterRun(ctx context.Context, sessionID, input, instructions string, enrich Enricher) (axiom.RunHandle, error) {
-	return r.StartRun(ctx,
-		r.CharacterModel(enrich),
+// transparent pass-through. The returned ContextModel is the Run's
+// wrapper: the caller owns it and reads its diagnostic with
+// LastDiagnostic after terminal reconciliation. The wrapper is never
+// shared across Runs.
+func (r *Runtime) StartCharacterRun(ctx context.Context, sessionID, input, instructions string, enrich Enricher) (axiom.RunHandle, *ContextModel, error) {
+	wrapper := r.CharacterModel(enrich)
+	handle, err := r.StartRun(ctx,
+		wrapper,
 		r.empty,
 		domain.RunRequest{
 			SessionID: sessionID,
 			Agent:     CharacterAgent(r.cfg.ModelRef, instructions),
 			Input:     input,
 		})
+	if err != nil {
+		return nil, nil, err
+	}
+	return handle, wrapper, nil
 }
 
 // GetRun returns the stored snapshot of a Run. It is a straight
@@ -187,9 +185,16 @@ func (r *Runtime) LoadSession(ctx context.Context, sessionID string) (domain.Ses
 // force-abort the Run. Deletion is not secure erasure, and it does
 // not reserve the ID: a fresh conversation must use a fresh Session
 // ID, and host admission fencing must prevent late requests from
-// targeting the deleted conversation.
+// targeting the deleted conversation. The session's debug traces are
+// released only when the store deletion succeeds: on failure (for
+// example session_busy) the traces are retained with the session,
+// under the host fence.
 func (r *Runtime) DeleteIdleSession(ctx context.Context, sessionID string) error {
-	return r.deleter.DeleteSession(ctx, sessionID)
+	if err := r.deleter.DeleteSession(ctx, sessionID); err != nil {
+		return err
+	}
+	r.traces.Clear(sessionID)
+	return nil
 }
 
 // IsSessionBusy reports whether err is a session_busy outcome: the

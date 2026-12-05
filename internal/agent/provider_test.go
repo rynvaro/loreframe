@@ -30,8 +30,8 @@ func TestProviderConfigValidation(t *testing.T) {
 			if err := tc.cfg.Validate(); err == nil {
 				t.Errorf("Validate() = nil, want an error")
 			}
-			if _, err := NewModel(tc.cfg); err == nil {
-				t.Errorf("NewModel() = nil, want an error")
+			if _, err := NewRuntime(tc.cfg); err == nil {
+				t.Errorf("NewRuntime() = nil, want an error")
 			}
 		})
 	}
@@ -42,8 +42,8 @@ func TestProviderConfigValid(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate() = %v, want nil", err)
 	}
-	if _, err := NewModel(cfg); err != nil {
-		t.Fatalf("NewModel() = %v, want nil", err)
+	if _, err := NewRuntime(cfg); err != nil {
+		t.Fatalf("NewRuntime() = %v, want nil", err)
 	}
 	// A local endpoint without authentication is valid: an empty key
 	// sends no Authorization header.

@@ -13,6 +13,7 @@ import (
 	"github.com/rynvaro/axiom"
 	"github.com/rynvaro/axiom/domain"
 	"github.com/rynvaro/axiom/event"
+	"github.com/rynvaro/axiom/model"
 	"github.com/rynvaro/axiom/tool"
 )
 
@@ -567,7 +568,7 @@ func TestFailureNoticesPreserved(t *testing.T) {
 	// the same agent identity.
 	ctx2, cancel2 := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel2()
-	handle2, err := rt.StartCharacterRun(ctx2, "s-notice", "hello", "You are a character.", nil)
+	handle2, _, err := rt.StartCharacterRun(ctx2, "s-notice", "hello", "You are a character.", nil)
 	if err != nil {
 		t.Fatalf("StartCharacterRun() = %v, want nil", err)
 	}
@@ -602,7 +603,7 @@ func TestCharacterRunUsesEmptyRegistry(t *testing.T) {
 	rt := testRuntime(t, fixture, false)
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
-	handle, err := rt.StartCharacterRun(ctx, "s-char", "hello", "You are a librarian.", nil)
+	handle, _, err := rt.StartCharacterRun(ctx, "s-char", "hello", "You are a librarian.", nil)
 	if err != nil {
 		t.Fatalf("StartCharacterRun() = %v, want nil", err)
 	}
@@ -623,11 +624,185 @@ func TestOversizedInputRejected(t *testing.T) {
 	rt := testRuntime(t, fixture, false)
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
-	_, err := rt.StartCharacterRun(ctx, "s-big", strings.Repeat("x", MaxInputBytes+1), "You are a librarian.", nil)
+	_, _, err := rt.StartCharacterRun(ctx, "s-big", strings.Repeat("x", MaxInputBytes+1), "You are a librarian.", nil)
 	if !errors.Is(err, ErrInputTooLarge) {
 		t.Fatalf("StartCharacterRun() = %v, want ErrInputTooLarge", err)
 	}
 	if fixture.count() != 0 {
 		t.Errorf("provider requests = %d, want 0", fixture.count())
+	}
+}
+
+// TestProviderResponseOver16MiBFails is the fake-endpoint regression
+// for the adapter's 16 MiB per-invocation response budget: a provider
+// streaming far more than 16 MiB fails the Run with model_error
+// instead of accepting an unbounded response.
+func TestProviderResponseOver16MiBFails(t *testing.T) {
+	fixture := newFixtureServer(t)
+	rt := testRuntime(t, fixture, false)
+	result := waitResult(t, startRun(t, rt, testRegistry(t), "s-huge", "huge response"))
+	if result.Status != domain.RunStatusFailed {
+		t.Fatalf("status = %s, want failed", result.Status)
+	}
+	if result.Failure == nil || result.Failure.Code != domain.ErrorModel {
+		t.Fatalf("failure = %+v, want model_error", result.Failure)
+	}
+}
+
+// TestSerializedRequestBoundRejectsOversizedRun verifies the actual
+// serialized provider-request bound is enforced independent of
+// DebugTrace: an enriched request over 1 MiB is rejected before it
+// is sent, the provider receives nothing, and the Run fails with
+// model_error. DebugTrace is off here, so no trace capture is
+// involved.
+func TestSerializedRequestBoundRejectsOversizedRun(t *testing.T) {
+	fixture := newFixtureServer(t)
+	rt := testRuntime(t, fixture, false)
+	enrich := func(ctx context.Context, req model.Request) (model.Request, error) {
+		for i := range req.Messages {
+			if req.Messages[i].Role == domain.MessageRoleUser {
+				req.Messages[i].Text += strings.Repeat("x", 2<<20)
+			}
+		}
+		return req, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	handle, err := rt.StartRun(ctx, &ContextModel{Inner: rt.model, Enrich: enrich, MaxRequestBytes: 4 << 20}, testRegistry(t), domain.RunRequest{
+		SessionID: "s-oversized",
+		Agent:     testCreatorAgent(),
+		Input:     "hello",
+	})
+	if err != nil {
+		t.Fatalf("StartRun() = %v, want nil", err)
+	}
+	result := waitResult(t, handle)
+	if result.Status != domain.RunStatusFailed {
+		t.Fatalf("status = %s, want failed", result.Status)
+	}
+	if result.Failure == nil || result.Failure.Code != domain.ErrorModel {
+		t.Fatalf("failure = %+v, want model_error", result.Failure)
+	}
+	if fixture.count() != 0 {
+		t.Errorf("provider requests = %d, want 0", fixture.count())
+	}
+}
+
+// TestCharacterRunDiagnosticRetrievable verifies StartCharacterRun
+// returns the Run's ContextModel wrapper, so the caller can read the
+// build diagnostic after terminal reconciliation: a failing enricher
+// fails the Run, and the wrapper retains context_build_failed for
+// invocation 1.
+func TestCharacterRunDiagnosticRetrievable(t *testing.T) {
+	fixture := newFixtureServer(t)
+	rt := testRuntime(t, fixture, false)
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	enrich := func(ctx context.Context, req model.Request) (model.Request, error) {
+		return model.Request{}, errors.New("enrichment unavailable")
+	}
+	handle, wrapper, err := rt.StartCharacterRun(ctx, "s-diag", "hello", "You are a librarian.", enrich)
+	if err != nil {
+		t.Fatalf("StartCharacterRun() = %v, want nil", err)
+	}
+	if wrapper == nil {
+		t.Fatal("StartCharacterRun() wrapper = nil, want the per-Run ContextModel")
+	}
+	result := waitResult(t, handle)
+	if result.Status != domain.RunStatusFailed {
+		t.Fatalf("status = %s, want failed", result.Status)
+	}
+	diag := wrapper.LastDiagnostic()
+	if diag == nil || diag.Code != "context_build_failed" {
+		t.Fatalf("LastDiagnostic() = %+v, want context_build_failed", diag)
+	}
+	if diag.Invocation != 1 {
+		t.Errorf("diagnostic invocation = %d, want 1", diag.Invocation)
+	}
+}
+
+// TestDeleteIdleSessionClearsTraces verifies trace lifetime is tied
+// to successful deletion under the host fence: traces recorded for a
+// session are released when the session is deleted, and are retained
+// when deletion fails because the session is busy.
+func TestDeleteIdleSessionClearsTraces(t *testing.T) {
+	fixture := newFixtureServer(t)
+	rt := testRuntime(t, fixture, true)
+	registry := testRegistry(t)
+	ctx := context.Background()
+
+	waitResult(t, startRun(t, rt, registry, "s-trace-clear", "hello"))
+	if traces := rt.Traces().List("s-trace-clear"); len(traces) == 0 {
+		t.Fatal("no traces recorded for the session")
+	}
+	if err := rt.DeleteIdleSession(ctx, "s-trace-clear"); err != nil {
+		t.Fatalf("DeleteIdleSession() = %v, want nil", err)
+	}
+	if traces := rt.Traces().List("s-trace-clear"); len(traces) != 0 {
+		t.Errorf("traces after deletion = %d, want 0", len(traces))
+	}
+
+	// A busy session keeps its traces: deletion fails and mutates
+	// nothing.
+	handle := startRun(t, rt, registry, "s-trace-busy", "block please")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if traces := rt.Traces().List("s-trace-busy"); len(traces) != 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no trace recorded for the busy session")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := rt.DeleteIdleSession(ctx, "s-trace-busy"); !IsSessionBusy(err) {
+		t.Fatalf("DeleteIdleSession(busy) = %v, want session_busy", err)
+	}
+	if traces := rt.Traces().List("s-trace-busy"); len(traces) == 0 {
+		t.Errorf("traces after failed deletion = 0, want them retained")
+	}
+	if !handle.Cancel() {
+		t.Fatal("Cancel() = false, want the request accepted")
+	}
+	result := waitResult(t, handle)
+	if result.Status != domain.RunStatusCancelled {
+		t.Fatalf("status = %s, want cancelled", result.Status)
+	}
+	if err := rt.DeleteIdleSession(ctx, "s-trace-busy"); err != nil {
+		t.Fatalf("DeleteIdleSession(after cancel) = %v, want nil", err)
+	}
+	if traces := rt.Traces().List("s-trace-busy"); len(traces) != 0 {
+		t.Errorf("traces after deletion = %d, want 0", len(traces))
+	}
+}
+
+// TestSecretRedactedInRuntimeTraces verifies the configured API key
+// appearing in player message text reaches the provider (it is the
+// player's own text) but is redacted from the retained trace.
+func TestSecretRedactedInRuntimeTraces(t *testing.T) {
+	fixture := newFixtureServer(t)
+	rt := testRuntime(t, fixture, true)
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	handle, _, err := rt.StartCharacterRun(ctx, "s-redact", "my key is test-key", "You are a librarian.", nil)
+	if err != nil {
+		t.Fatalf("StartCharacterRun() = %v, want nil", err)
+	}
+	result := waitResult(t, handle)
+	if result.Status != domain.RunStatusCompleted {
+		t.Fatalf("status = %s, want completed", result.Status)
+	}
+	wire := fixture.lastWireRequest(t)
+	if !strings.Contains(wire.lastUserText(), "test-key") {
+		t.Errorf("provider request = %q, want the player's text unchanged", wire.lastUserText())
+	}
+	traces := rt.Traces().List("s-redact")
+	if len(traces) == 0 {
+		t.Fatal("no traces recorded for the session")
+	}
+	for _, tr := range traces {
+		if strings.Contains(string(tr.RequestBody), "test-key") {
+			t.Errorf("trace body retains the secret: %q", tr.RequestBody)
+		}
 	}
 }

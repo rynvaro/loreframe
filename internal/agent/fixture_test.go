@@ -179,6 +179,22 @@ func (f *fixtureServer) handle(w http.ResponseWriter, req *http.Request) {
 		_, _ = w.Write([]byte(`{"error":{"message":"provider says no","type":"api_error"}}`))
 		return
 	}
+	// "huge response" streams far more than the adapter's 16 MiB
+	// per-invocation response budget: the Run must fail with
+	// model_error instead of accepting an unbounded response.
+	if isHugeResponse(raw) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		chunk := sseChunk(`{"content":"`+strings.Repeat("x", 1024)+`"}`, `null`)
+		for written := 0; written <= (16<<20)+(1<<20); {
+			n, err := w.Write([]byte(chunk))
+			written += n
+			if err != nil {
+				return
+			}
+		}
+		return
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	if answerRequest(raw, n) == "BLOCK" {
 		w.WriteHeader(http.StatusOK)
@@ -220,6 +236,16 @@ func (f *fixtureServer) lastWireRequest(t *testing.T) wireRequest {
 		t.Fatalf("decode last wire request: %v", err)
 	}
 	return req
+}
+
+// isHugeResponse reports whether the recorded provider request asks
+// for the over-budget response used by the 16 MiB regression test.
+func isHugeResponse(raw []byte) bool {
+	var req wireRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return false
+	}
+	return req.lastUserText() == "huge response"
 }
 
 // answerRequest renders the fixture's SSE answer for one Chat

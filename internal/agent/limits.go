@@ -16,11 +16,21 @@ const (
 	// player message) admitted to a Run.
 	MaxInputBytes = 16 * 1024
 	// MaxDerivedRequestBytes bounds the derived model request the
-	// ContextModel hands to the provider: the sum of message text
-	// bytes and tool definition schema bytes. It bounds the host
-	// contribution to one provider request; the adapter enforces its
-	// own per-invocation response budget.
+	// ContextModel hands to the provider, measured over every
+	// request field plus framing overhead (see requestBytes). It
+	// bounds the host contribution to one provider request; the
+	// adapter enforces its own per-invocation response budget, and
+	// the transport enforces the separate serialized-request bound
+	// on the actual wire bytes.
 	MaxDerivedRequestBytes = 256 * 1024
+	// MaxSerializedRequestBytes bounds the actual serialized provider
+	// request body on the wire. It is enforced by the HTTP transport
+	// independent of DebugTrace, as a backstop against pathological
+	// expansion: the derived-request bound (256 KiB) plus the
+	// adapter's failure-notice annotation (64 KiB) plus SDK framing
+	// stays far below it, so a legitimate request never trips it. A
+	// request over this bound is rejected before it is sent.
+	MaxSerializedRequestBytes = 1 * 1024 * 1024
 	// MaxTraceBytes bounds one captured outgoing provider request in
 	// the local debug trace (D7 per-trace bound).
 	MaxTraceBytes = 256 * 1024
@@ -28,6 +38,24 @@ const (
 	// conversation. Older traces are dropped; traces are process
 	// local and removed with the conversation.
 	MaxTracesPerSession = 32
+	// MaxTraceBytesPerSession bounds the retained trace bytes of one
+	// conversation: at most MaxTracesPerSession traces of at most
+	// MaxTraceBytes each. The byte bound applies alongside the count
+	// bound, so one session's traces cannot grow without limit.
+	MaxTraceBytesPerSession = MaxTracesPerSession * MaxTraceBytes
+	// MaxMessagesPerRequest, MaxToolCallsPerRequest,
+	// MaxToolResultsPerRequest and MaxFailureNoticesPerRequest bound
+	// the retained history and tool/result accumulation carried into
+	// one derived request, alongside the derived-request byte bound.
+	// They are generous guardrails against many tiny items adding up
+	// to an unbounded request, not tight product budgets. Session
+	// level admission, history retention and cleanup belong to the
+	// host (T07/T08/T10); this package bounds what one invocation
+	// carries and what the trace store retains.
+	MaxMessagesPerRequest       = 512
+	MaxToolCallsPerRequest      = 128
+	MaxToolResultsPerRequest    = 128
+	MaxFailureNoticesPerRequest = 64
 	// CharacterMaxSteps bounds one character dialogue Run: a text
 	// only agent normally needs one model invocation.
 	CharacterMaxSteps = 1
@@ -58,3 +86,8 @@ func ValidateInput(input string) error {
 // ErrInputTooLarge reports a rejected oversized input. Callers test
 // for it with errors.Is.
 var ErrInputTooLarge = errors.New("agent: input exceeds the allowed size")
+
+// ErrRequestTooLarge reports a rejected oversized serialized provider
+// request: the transport refused to send it. Callers test for it
+// with errors.Is.
+var ErrRequestTooLarge = errors.New("agent: serialized provider request exceeds the allowed size")

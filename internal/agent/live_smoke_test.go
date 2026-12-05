@@ -41,7 +41,7 @@ func TestLiveProviderSmoke(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	handle, err := rt.StartCharacterRun(ctx, "s-live", "Reply with exactly: live ok", "You are a helpful assistant.", nil)
+	handle, _, err := rt.StartCharacterRun(ctx, "s-live", "Reply with exactly: live ok", "You are a helpful assistant.", nil)
 	if err != nil {
 		t.Fatalf("StartCharacterRun() = %v, want nil", err)
 	}

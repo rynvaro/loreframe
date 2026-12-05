@@ -56,23 +56,39 @@ func (c ProviderConfig) Validate() error {
 	return nil
 }
 
-// NewModel builds the OpenAI-compatible provider model from cfg. The
-// model is reusable and safe for concurrent use; each Stream call owns
-// its own protocol state. The shared HTTP client carries the bounded
-// trace transport when DebugTrace is enabled.
-func NewModel(cfg ProviderConfig) (*openai.Model, error) {
+// buildProviderModel builds the OpenAI-compatible provider model
+// from cfg. It is the single provider construction path, used by
+// NewRuntime: the model is reusable and safe for concurrent use, and
+// each Stream call owns its own protocol state. traces receives the
+// captured debug traces when DebugTrace is enabled; a nil store
+// disables capture. The HTTP client always carries the size-bound
+// transport, independent of DebugTrace.
+func buildProviderModel(cfg ProviderConfig, traces *TraceStore) (*openai.Model, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
-	}
-	client := cfg.HTTPClient
-	if client == nil {
-		client = defaultHTTPClient()
 	}
 	return openai.New(openai.Config{
 		BaseURL:    cfg.BaseURL,
 		APIKey:     cfg.APIKey,
-		HTTPClient: client,
+		HTTPClient: providerHTTPClient(cfg, traces),
 	})
+}
+
+// providerHTTPClient returns a clone of the configured HTTP client
+// (or the default client) whose Transport wraps the trace/size
+// transport. Cloning preserves CheckRedirect, Jar and every other
+// client setting; only the Transport is replaced. The transport
+// enforces the serialized-request bound on every request and
+// captures outgoing bodies only when traces is non-nil; the API key
+// is passed for redaction of the inspection-only copy.
+func providerHTTPClient(cfg ProviderConfig, traces *TraceStore) *http.Client {
+	client := cfg.HTTPClient
+	if client == nil {
+		client = defaultHTTPClient()
+	}
+	cloned := *client
+	cloned.Transport = NewTraceTransport(cloned.Transport, traces, cfg.APIKey)
+	return &cloned
 }
 
 // defaultHTTPClient returns a client with a bounded overall timeout.

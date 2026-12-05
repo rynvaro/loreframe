@@ -20,10 +20,18 @@ import (
 // precedence over it.
 type BuildDiagnostic struct {
 	// Code is a stable machine-readable code, for example
-	// context_too_large.
+	// context_too_large. Only the codes the package itself
+	// produces are ever retained: context_too_large and
+	// context_build_failed. Any other code a caller supplies is
+	// normalized to context_build_failed.
 	Code string
-	// Message is a fixed human-readable explanation.
+	// Message is a fixed human-readable explanation. It is one of
+	// the package's fixed messages, never caller-supplied text.
 	Message string
+	// Invocation is the one-based ordinal of the invocation whose
+	// build failed. It is 0 for a diagnostic that was not produced
+	// by an invocation.
+	Invocation int
 }
 
 // Error implements error so a diagnostic can travel as the Stream
@@ -93,14 +101,20 @@ func (m *ContextModel) Stream(ctx context.Context, req model.Request) (model.Str
 		}
 	}
 	if size := requestBytes(derived); size > m.maxRequestBytes() {
-		diag := &BuildDiagnostic{
+		diag := BuildDiagnostic{
 			Code:    "context_too_large",
 			Message: fmt.Sprintf("derived request exceeds %d bytes", m.maxRequestBytes()),
 		}
-		m.recordDiagnostic(diag)
-		return nil, diag
+		return nil, m.setDiagnostic(diag)
+	}
+	if diag := requestCounts(derived); diag != nil {
+		return nil, m.setDiagnostic(*diag)
 	}
 	m.mu.Lock()
+	// The build succeeded: a diagnostic from an earlier invocation
+	// is stale and must not survive this success. The diagnostic
+	// retained after this point belongs to this invocation only.
+	m.lastDiagnostic = nil
 	m.invocations++
 	ordinal := m.invocations
 	m.mu.Unlock()
@@ -112,8 +126,10 @@ func (m *ContextModel) Stream(ctx context.Context, req model.Request) (model.Str
 }
 
 // LastDiagnostic returns the diagnostic of the most recent failed
-// build on this instance, or nil when no build has failed. The
-// returned value is a copy; the caller owns it.
+// build on this instance, or nil when the most recent invocation's
+// build succeeded. The returned value is a copy; the caller owns it.
+// A diagnostic is correlated with its invocation through its
+// Invocation ordinal.
 func (m *ContextModel) LastDiagnostic() *BuildDiagnostic {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -131,41 +147,130 @@ func (m *ContextModel) maxRequestBytes() int {
 	return DefaultMaxDerivedRequestBytes
 }
 
-func (m *ContextModel) recordDiagnostic(err error) *BuildDiagnostic {
-	var diag *BuildDiagnostic
-	if errors.As(err, &diag) {
-		m.mu.Lock()
-		m.lastDiagnostic = diag
-		m.mu.Unlock()
-		return diag
-	}
-	diag = &BuildDiagnostic{Code: "context_build_failed", Message: "context build failed"}
+// setDiagnostic stores an owned copy of a package-constructed
+// diagnostic and returns a separate owned copy. The caller's value
+// is never retained by pointer, and the returned pointer is not the
+// stored one, so neither side can mutate the other's diagnostic.
+// The diagnostic is correlated with the invocation that was
+// attempted when it was recorded: the next invocation ordinal.
+func (m *ContextModel) setDiagnostic(diag BuildDiagnostic) *BuildDiagnostic {
 	m.mu.Lock()
-	m.lastDiagnostic = diag
+	diag.Invocation = m.invocations + 1
+	stored := diag
+	m.lastDiagnostic = &stored
 	m.mu.Unlock()
-	return diag
+	out := diag
+	return &out
 }
 
-// requestBytes measures the host contribution to one derived request:
-// message text bytes plus tool definition schema bytes. Failure
-// notice bytes are adapter-owned annotations on the wire request and
-// are bounded by the adapter itself (64 KiB); they are not counted
-// here.
-func requestBytes(req model.Request) int {
-	n := 0
+// recordDiagnostic normalizes a build error into an owned diagnostic
+// with an allowlisted code and a fixed message, stores it and returns
+// it. A caller-supplied diagnostic keeps only its allowlisted code:
+// context_too_large is restated with this wrapper's bound, and any
+// other code collapses to context_build_failed with the fixed
+// message. Caller message text is never retained, so no internal
+// detail, provider text or user content can leak through it. A
+// non-diagnostic error is the generic build failure.
+func (m *ContextModel) recordDiagnostic(err error) *BuildDiagnostic {
+	var caller *BuildDiagnostic
+	diag := BuildDiagnostic{Code: "context_build_failed", Message: "context build failed"}
+	if errors.As(err, &caller) && caller != nil && caller.Code == "context_too_large" {
+		diag = BuildDiagnostic{
+			Code:    "context_too_large",
+			Message: fmt.Sprintf("derived request exceeds %d bytes", m.maxRequestBytes()),
+		}
+	}
+	return m.setDiagnostic(diag)
+}
+
+// requestCounts reports the retained history and tool/result
+// accumulation carried into one derived request against the
+// per-invocation count bounds. It returns a context_too_large
+// diagnostic naming the bound that was exceeded, or nil when every
+// count is within bounds. The byte bound is enforced separately by
+// requestBytes.
+func requestCounts(req model.Request) *BuildDiagnostic {
+	calls, results := 0, 0
 	for i := range req.Messages {
-		n += len(req.Messages[i].Text)
+		calls += len(req.Messages[i].ToolCalls)
+		if req.Messages[i].ToolResult != nil {
+			results++
+		}
+	}
+	switch {
+	case len(req.Messages) > MaxMessagesPerRequest:
+		return &BuildDiagnostic{Code: "context_too_large", Message: fmt.Sprintf("derived request exceeds %d messages", MaxMessagesPerRequest)}
+	case calls > MaxToolCallsPerRequest:
+		return &BuildDiagnostic{Code: "context_too_large", Message: fmt.Sprintf("derived request exceeds %d tool calls", MaxToolCallsPerRequest)}
+	case results > MaxToolResultsPerRequest:
+		return &BuildDiagnostic{Code: "context_too_large", Message: fmt.Sprintf("derived request exceeds %d tool results", MaxToolResultsPerRequest)}
+	case len(req.FailureNotices) > MaxFailureNoticesPerRequest:
+		return &BuildDiagnostic{Code: "context_too_large", Message: fmt.Sprintf("derived request exceeds %d failure notices", MaxFailureNoticesPerRequest)}
+	}
+	return nil
+}
+
+// Per-item JSON overhead estimates for requestBytes: keys, role and
+// framing of one serialized item. They make the derived-request
+// measure an upper estimate of the serialized size; the transport's
+// actual-bytes bound is the exact backstop.
+const (
+	messageOverheadBytes  = 64
+	toolCallOverheadBytes = 32
+	toolOverheadBytes     = 64
+	noticeOverheadBytes   = 64
+)
+
+// requestBytes measures the host contribution to one derived request
+// as an upper estimate of its serialized size: every string and byte
+// field that reaches the provider request, plus per-item framing
+// overhead. It counts message text, tool-call arguments, tool-result
+// text and failures, tool names, descriptions and schemas, and
+// failure-notice fields — not only message text and schemas.
+// Failure notice bytes are adapter-owned annotations on the wire
+// request and are bounded by the adapter itself (64 KiB); they are
+// counted here as well, so the derived bound covers the host-visible
+// total.
+func requestBytes(req model.Request) int {
+	n := len(req.ModelRef)
+	for i := range req.Messages {
+		m := &req.Messages[i]
+		n += messageOverheadBytes + len(m.ID) + len(m.RunID) + len(m.Text) + len(m.ModelStepID)
+		for j := range m.ToolCalls {
+			c := &m.ToolCalls[j]
+			n += toolCallOverheadBytes + len(c.ID) + len(c.Name) + len(c.Arguments)
+		}
+		if m.ToolResult != nil {
+			r := m.ToolResult
+			n += len(r.ModelStepID) + len(r.CallID) + len(r.Text)
+			if r.Failure != nil {
+				n += len(string(r.Failure.Code)) + len(r.Failure.Message)
+			}
+		}
 	}
 	for i := range req.Tools {
-		n += len(req.Tools[i].InputSchema)
+		t := &req.Tools[i]
+		n += toolOverheadBytes + len(t.Name) + len(t.Description) + len(t.InputSchema)
+	}
+	for i := range req.FailureNotices {
+		notice := &req.FailureNotices[i]
+		n += noticeOverheadBytes + len(notice.AfterMessageID) + len(string(notice.Status))
+		if notice.Failure != nil {
+			n += len(string(notice.Failure.Code)) + len(notice.Failure.Message)
+		}
 	}
 	return n
 }
 
 // copyRequest deep-copies the request values the wrapper owns:
-// messages with their tool-call slices, tool definitions with their
-// schema bytes, and failure notices. The engine's original request is
-// never mutated by enrichment.
+// messages with their tool-call slices and tool results (including
+// nested failures), tool definitions with their schema bytes, and
+// failure notices (including their failures). It follows the same
+// copy rule as Axiom's domain/clone.go: mutable slices, byte slices
+// and pointer fields that cross a boundary are copied, never shared.
+// Nil slices stay nil and empty slices stay empty, so the copy
+// preserves nil versus empty. The engine's original request is never
+// mutated by enrichment, and a mutation of the copy never leaks back.
 func copyRequest(req model.Request) model.Request {
 	out := req
 	if req.Messages != nil {
@@ -174,6 +279,11 @@ func copyRequest(req model.Request) model.Request {
 			out.Messages[i] = req.Messages[i]
 			if req.Messages[i].ToolCalls != nil {
 				out.Messages[i].ToolCalls = append([]domain.ToolCall(nil), req.Messages[i].ToolCalls...)
+			}
+			if req.Messages[i].ToolResult != nil {
+				result := *req.Messages[i].ToolResult
+				result.Failure = req.Messages[i].ToolResult.Failure.Clone()
+				out.Messages[i].ToolResult = &result
 			}
 		}
 	}
@@ -187,7 +297,11 @@ func copyRequest(req model.Request) model.Request {
 		}
 	}
 	if req.FailureNotices != nil {
-		out.FailureNotices = append([]domain.RunFailureNotice(nil), req.FailureNotices...)
+		out.FailureNotices = make([]domain.RunFailureNotice, len(req.FailureNotices))
+		for i := range req.FailureNotices {
+			out.FailureNotices[i] = req.FailureNotices[i]
+			out.FailureNotices[i].Failure = req.FailureNotices[i].Failure.Clone()
+		}
 	}
 	return out
 }
