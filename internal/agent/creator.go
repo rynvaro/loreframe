@@ -165,7 +165,12 @@ func (s *CreatorService) SendMessage(ctx context.Context, req CreatorMessageRequ
 		return nil, creatorError("execution_failed", "creator tools cannot be registered", domain.RunRef{}, "")
 	}
 	model := s.runtime.CreatorModel(creatorEnricher(req.Input, creatorContextBlock(req.WorkID, req.BaseRevisionID, req.Selection)))
-	handle, err := s.runtime.StartRun(ctx, model, registry, domain.RunRequest{
+	// The Run starts on a managed context separate from the
+	// caller's wait context: cancelling the wait must not kill
+	// the Run before terminal reconciliation. The engine's Run
+	// timeout bounds the Run.
+	runCtx := context.Background()
+	handle, err := s.runtime.StartRun(runCtx, model, registry, domain.RunRequest{
 		SessionID: req.SessionID,
 		Agent:     CreatorAgent(s.runtime.Config().ModelRef, creatorInstructions(req.WorkID, req.BaseRevisionID, req.Selection), creatorToolNames),
 		Input:     req.Input,
@@ -175,11 +180,20 @@ func (s *CreatorService) SendMessage(ctx context.Context, req CreatorMessageRequ
 	}
 	ref := handle.Ref()
 
-	// Wait is authoritative. The Start context governs the Run
-	// lifetime, so a cancelled wait also cancels the Run; reconcile
-	// from the stored snapshot either way.
+	// Wait is authoritative. It waits with the caller's context:
+	// it governs only the wait. A nil error returns the terminal
+	// result; any error means the wait was interrupted, not that
+	// the Run ended.
 	if _, err := WaitTerminal(ctx, handle); err != nil {
-		return s.reconcile(ctx, req, ref, staging, model)
+		// Request cancellation, then drain for a bounded time
+		// so the Run has a chance to terminate. The outcome is
+		// decided by the stored snapshots below, never by the
+		// wait error alone.
+		handle.Cancel()
+		drainCtx, cancel := context.WithTimeout(context.Background(), DefaultCreatorReconcileTimeout)
+		_, _ = handle.Wait(drainCtx)
+		cancel()
+		return s.reconcile(context.Background(), req, ref, staging, model)
 	}
 	snap, err := s.runtime.GetRun(ctx, ref)
 	if err != nil {
@@ -189,9 +203,12 @@ func (s *CreatorService) SendMessage(ctx context.Context, req CreatorMessageRequ
 }
 
 // reconcile drains an interrupted wait to the stored terminal
-// snapshot. A Run that is still nonterminal cannot be finalized
-// honestly: the outcome is unavailable and the staged candidate is
-// discarded, so a later identical retry starts fresh.
+// snapshot. It must run on a fresh context, not the caller's: the
+// caller may have cancelled the wait, and reconciliation is a local
+// store read that must still complete so the outcome is decided
+// from stored state. A Run that is still nonterminal cannot be
+// finalized honestly: the outcome is unavailable and the staged
+// candidate is discarded, so a later identical retry starts fresh.
 func (s *CreatorService) reconcile(ctx context.Context, req CreatorMessageRequest, ref domain.RunRef, staging *creatorStaging, model *ContextModel) (*CreatorOutcome, error) {
 	snap, _, err := s.runtime.Reconcile(ctx, ref)
 	if err != nil {

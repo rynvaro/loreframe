@@ -70,6 +70,11 @@ const (
 	// model or tool invocation inside it.
 	RunTimeout        = 120 * time.Second
 	InvocationTimeout = 60 * time.Second
+	// DefaultCreatorReconcileTimeout bounds the drain after an
+	// interrupted creator wait: the cancelled Run has this long to
+	// reach its terminal snapshot before reconciliation decides
+	// from stored state.
+	DefaultCreatorReconcileTimeout = 60 * time.Second
 )
 
 // DefaultMaxDerivedRequestBytes is the ContextModel request bound

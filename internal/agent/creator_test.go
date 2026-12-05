@@ -738,12 +738,13 @@ func TestCreatorSessionBusy(t *testing.T) {
 	cancel()
 	select {
 	case err := <-done:
-		// Cancelling the Start context cancels the Run; the
-		// terminal snapshot may still be publishing when
-		// reconciliation runs, so either terminal outcome is
-		// honest. Nothing must be persisted either way.
-		if err != nil && !isCreatorError(err, "model_failed") && !isCreatorError(err, "outcome_unavailable") {
-			t.Fatalf("blocked SendMessage = %v, want model_failed or outcome_unavailable", err)
+		// Cancelling the wait cancels the Run explicitly and
+		// drains for its terminal snapshot, so the outcome is
+		// the confirmed Cancelled failure (model_failed), not
+		// outcome_unavailable. Nothing must be persisted
+		// either way.
+		if !isCreatorError(err, "model_failed") {
+			t.Fatalf("blocked SendMessage = %v, want creator model_failed", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("blocked SendMessage did not return after cancel")
