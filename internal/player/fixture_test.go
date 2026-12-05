@@ -85,6 +85,7 @@ type fakeDialogue struct {
 	closeCalls int
 	closed     []string
 	replyText  string
+	replyRunID string
 	sendErr    error
 	closeErr   error
 	blockSend  chan struct{}
@@ -102,6 +103,7 @@ func (f *fakeDialogue) SendTurn(ctx context.Context, snap *TurnSnapshot) (*Dialo
 	block := f.blockSend
 	err := f.sendErr
 	reply := f.replyText
+	runID := f.replyRunID
 	f.mu.Unlock()
 	if block != nil {
 		select {
@@ -113,7 +115,7 @@ func (f *fakeDialogue) SendTurn(ctx context.Context, snap *TurnSnapshot) (*Dialo
 	if err != nil {
 		return nil, err
 	}
-	return &DialogueReply{Text: reply}, nil
+	return &DialogueReply{Text: reply, RunID: runID}, nil
 }
 
 func (f *fakeDialogue) CloseSession(ctx context.Context, dialogueSessionID string) error {

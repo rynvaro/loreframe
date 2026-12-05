@@ -47,17 +47,57 @@ type ContextTrace struct {
 	Failed bool
 }
 
+// DialogueTurnTrace is one admitted dialogue turn's bounded
+// correlation record for trace correlation (D6 §5): which
+// worldbook entries matched and why, on which pinned revision and
+// admission sequence, under which Run. It carries stable IDs and
+// fixed reason strings only — never author content, player input
+// or provider text — and it is bounded: matched IDs are the
+// matched set, reasons are capped with their total count. T10 owns
+// HTTP exposure of these records; this package only retains them
+// per session, bounded like the debug traces, and drops them with
+// the conversation.
+type DialogueTurnTrace struct {
+	// SessionID and RunID identify the dialogue conversation and
+	// the Run the turn was admitted as.
+	SessionID string
+	RunID     string
+	// RevisionID is the exact pinned revision the turn ran
+	// against; Sequence is the admission state sequence.
+	RevisionID string
+	Sequence   int64
+	// MatchedIDs are the worldbook entry IDs matched for the turn,
+	// in stable ID order.
+	MatchedIDs []string
+	// Reasons are the per-entry match reasons, in stable ID
+	// order, capped at MaxTurnTraceReasons; ReasonTotal is the
+	// number of entries evaluated, so a capped list is visible as
+	// capped rather than complete.
+	Reasons     []MatchReason
+	ReasonTotal int
+}
+
+// MaxTurnTraceReasons bounds the retained match reasons of one
+// turn trace.
+const MaxTurnTraceReasons = 128
+
+// MaxTurnTracesPerSession bounds the retained dialogue turn traces
+// of one conversation. It matches the turn attempt bound, so one
+// session cannot retain more turn traces than turns.
+const MaxTurnTracesPerSession = 32
+
 // TraceStore retains bounded debug traces per conversation. It is
 // process-local; nothing here is durable and nothing is served to the
 // browser by this package.
 type TraceStore struct {
 	mu     sync.Mutex
 	traces map[string][]ContextTrace
+	turns  map[string][]DialogueTurnTrace
 }
 
 // NewTraceStore returns an empty trace store.
 func NewTraceStore() *TraceStore {
-	return &TraceStore{traces: make(map[string][]ContextTrace)}
+	return &TraceStore{traces: make(map[string][]ContextTrace), turns: make(map[string][]DialogueTurnTrace)}
 }
 
 // Record appends one trace for a session, dropping the oldest traces
@@ -116,12 +156,53 @@ func (s *TraceStore) List(sessionID string) []ContextTrace {
 	return out
 }
 
+// RecordTurn appends one dialogue turn correlation record for a
+// session, dropping the oldest traces when the per-session bound
+// is exceeded. Reasons are capped at MaxTurnTraceReasons with
+// their total retained, so one turn cannot retain an unbounded
+// reason list. The stored record owns copies of its slices; later
+// caller mutation cannot affect it. Turn traces share the
+// session's lifetime with the debug traces but not their bound:
+// provider-request capture is never evicted by turn records.
+func (s *TraceStore) RecordTurn(sessionID string, turn DialogueTurnTrace) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(turn.Reasons) > MaxTurnTraceReasons {
+		turn.Reasons = append([]MatchReason(nil), turn.Reasons[:MaxTurnTraceReasons]...)
+	}
+	turn.MatchedIDs = append([]string(nil), turn.MatchedIDs...)
+	list := append(s.turns[sessionID], turn)
+	if len(list) > MaxTurnTracesPerSession {
+		fresh := make([]DialogueTurnTrace, len(list)-1)
+		copy(fresh, list[1:])
+		list = fresh
+	}
+	s.turns[sessionID] = list
+}
+
+// ListTurns returns the retained dialogue turn correlation records
+// of a session in admission order. The returned slice and its
+// reason lists are copies; the caller owns them.
+func (s *TraceStore) ListTurns(sessionID string) []DialogueTurnTrace {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list := s.turns[sessionID]
+	out := make([]DialogueTurnTrace, len(list))
+	for i := range list {
+		out[i] = list[i]
+		out[i].MatchedIDs = append([]string(nil), list[i].MatchedIDs...)
+		out[i].Reasons = append([]MatchReason(nil), list[i].Reasons...)
+	}
+	return out
+}
+
 // Clear removes all traces of a session, for example after the
 // conversation is closed and cleaned up.
 func (s *TraceStore) Clear(sessionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.traces, sessionID)
+	delete(s.turns, sessionID)
 }
 
 // trace context keys correlate a provider attempt with its Run and
