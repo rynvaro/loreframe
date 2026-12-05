@@ -13,8 +13,8 @@
 // exactly one session is created. Unmounting closes the known
 // session, or chains a close after an in-flight creation; a close
 // chained by a StrictMode cleanup is cancelled when the effect
-// runs again (a remount, not a real unmount). Closing during
-// creation waits for the creation first. A close failure is
+// runs again (a remount, not a real unmount). Leaving during
+// creation requires explicit abandonment. A close failure is
 // surfaced with a retry instead of swallowing the error and
 // dropping the session.
 
@@ -35,6 +35,7 @@ export interface PlayEntryProps {
   workId: string;
   revisionId: string;
   onClose: () => void;
+  onCreationRisk?: (request: FrozenRequest | null) => void;
   /**
    * A session close that failed while the entry was unmounting:
    * the parent surfaces the session id with a bounded retry
@@ -47,7 +48,7 @@ export interface PlayEntryProps {
   }) => void;
 }
 
-export function PlayEntry({ client, workId, revisionId, onClose, onCleanupFailed }: PlayEntryProps) {
+export function PlayEntry({ client, workId, revisionId, onClose, onCleanupFailed, onCreationRisk }: PlayEntryProps) {
   const [result, setResult] = useState<PlayStartResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -60,6 +61,7 @@ export function PlayEntry({ client, workId, revisionId, onClose, onCleanupFailed
   const startPromiseRef = useRef<Promise<PlayStartResult> | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const closingRef = useRef(false);
+  const creationRiskRef = useRef<FrozenRequest | null>(null);
   // A close chained by a cleanup; cancelled when the effect runs
   // again (a StrictMode remount, not a real unmount).
   const closeChainRef = useRef<{ cancelled: boolean } | null>(null);
@@ -72,9 +74,13 @@ export function PlayEntry({ client, workId, revisionId, onClose, onCleanupFailed
     if (!frozen) startedRef.current = request;
     let attempt = startPromiseRef.current;
     if (!attempt || frozen) {
+      creationRiskRef.current = request;
+      onCreationRisk?.(request);
       attempt = (async () => {
         const created = await client.createPlaySession(request);
         sessionIdRef.current = created.sessionId;
+        creationRiskRef.current = null;
+        onCreationRisk?.(null);
         return created;
       })();
       startPromiseRef.current = attempt;
@@ -89,6 +95,9 @@ export function PlayEntry({ client, workId, revisionId, onClose, onCleanupFailed
           "The play-session response was lost. Retry with the same request to replay the created session.",
         );
       } else if (err instanceof ApiError) {
+        creationRiskRef.current = null;
+        onCreationRisk?.(null);
+        setLostFrozen(null);
         setError(describeApiError(err));
       } else {
         setError(err instanceof Error ? err.message : String(err));
@@ -115,7 +124,8 @@ export function PlayEntry({ client, workId, revisionId, onClose, onCleanupFailed
           try {
             id = (await pendingCreation).sessionId;
           } catch {
-            // The creation failed; there is no known session.
+            // A lost response may hide a committed creation. Departure
+            // was explicitly confirmed; there is no returned ID to close.
             id = null;
           }
         }
@@ -144,21 +154,20 @@ export function PlayEntry({ client, workId, revisionId, onClose, onCleanupFailed
     closingRef.current = true;
     setError(null);
     try {
-      // A close during creation waits for the creation first, so
-      // the session is always fenced instead of leaked. When the
-      // creation outcome is unknown (lost response), there is no
-      // known session to close; the entry closes and a created
-      // session fences on idle expiry.
-      let id = sessionIdRef.current;
-      if (!id && startPromiseRef.current) {
-        try {
-          id = (await startPromiseRef.current).sessionId;
-        } catch {
-          id = null;
-        }
+      // Explicit departure while pending or unknown requires consent.
+      // If a pending creation later returns an ID, unmount cleanup
+      // closes it. If the response was lost, idle expiry is the fallback.
+      if (creationRiskRef.current && !window.confirm(
+        "Play session creation may have succeeded. Without its ID, the session may remain allocated until idle expiry. Abandon this play entry?",
+      )) {
+        closingRef.current = false;
+        return;
       }
+      const id = sessionIdRef.current;
       if (id) {
         await client.closePlaySession(id);
+        sessionIdRef.current = null;
+        startPromiseRef.current = null;
       }
       onClose();
     } catch (err) {
