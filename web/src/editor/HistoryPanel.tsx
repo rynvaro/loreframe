@@ -54,7 +54,7 @@ export interface HistoryPanelProps {
   /** Report a lost restore to the workbench before releasing the token. */
   onRestoreLost: (operation: HeadOperation) => void;
   /** Report that a restore's outcome is established. */
-  onRestoreResolved: (operation: HeadOperation) => void;
+  onRestoreResolved: (operation: HeadOperation, syncReason?: string) => void;
   /**
    * A parent-initiated retry of the retained restore: the panel
    * runs it when the nonce changes and the operation matches.
@@ -244,12 +244,14 @@ export function HistoryPanel({
         );
       } else if (err instanceof ApiError && err.code === "stale_revision") {
         // Definitive: the request is spent, not lost.
-        onRestoreResolved(operation);
+        onRestoreResolved(operation, "The restore base is stale; reload the authoritative head.");
         setError(
           `Stale base: ${describeApiError(err)} The head moved; reload the work and reconcile explicitly. The dirty buffer is kept.`,
         );
       } else {
-        onRestoreResolved(operation);
+        onRestoreResolved(operation, frozen
+          ? "The retained restore could not be replayed; reconcile the head."
+          : undefined);
         setError(describeApiError(err));
       }
     } finally {
