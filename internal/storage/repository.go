@@ -472,6 +472,16 @@ func (s *Store) Revision(ctx context.Context, workID, revisionID string) (*work.
 	return rev, nil
 }
 
+// RevisionByID reads one exact immutable snapshot by its global
+// revision ID. Revision IDs are globally unique, so the owning work
+// is unambiguous.
+func (s *Store) RevisionByID(ctx context.Context, revisionID string) (*work.Revision, error) {
+	if revisionID == "" {
+		return nil, work.NewRepositoryError(work.CodeInvalidInput, "revision ID is required")
+	}
+	return s.loadRevisionDB(ctx, revisionID)
+}
+
 // ListRevisions lists a work's revisions in creation order with
 // bounded pagination.
 func (s *Store) ListRevisions(ctx context.Context, workID string, limit int, cursor string) ([]work.Revision, string, error) {

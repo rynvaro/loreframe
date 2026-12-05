@@ -80,6 +80,29 @@ const (
 	// room, and retention never accumulates without bound: the
 	// quota, not compaction, is what stops growth.
 	CreatorRunRetainedReservationBytes = 4 * 1024 * 1024
+	// MaxCreatorFinalTextEncodedBytes bounds the JSON-encoded size
+	// of one creator Run's final text (the answer, or the
+	// acknowledgement of a saved proposal) before publication. It
+	// is the wire-compatible bound, not the Run output bound: the
+	// final text travels inside a 2 MiB JSON envelope, and Go's
+	// JSON encoder expands "<", ">" and "&" to six-byte escapes,
+	// so a raw reply inside the 1 MiB Run output bound can encode
+	// past the cap and be unreturnable on every attempt, with no
+	// creator history route to retrieve it from. A 900 KiB reply
+	// of ordinary text encodes to ~900 KiB and fits; 400 KiB of
+	// "<" encodes to ~2.4 MiB and does not. The bound is the 2 MiB
+	// response cap minus a 4 KiB envelope allowance for the Run
+	// reference, outcome and proposal identity (the actual
+	// overhead is a few hundred bytes); anything over it is a
+	// typed capacity_exceeded at finalize time, never a
+	// storage_failed on retrieval. It is deliberately separate
+	// from the tool budgets: tool arguments and staged candidates
+	// have their own 1 MiB cumulative bounds for what the Run may
+	// produce while working; this bound is about the final text
+	// the host publishes. A saved proposal's acknowledgement over
+	// the bound is dropped, not failed: the durable proposal and
+	// its reference stay returnable.
+	MaxCreatorFinalTextEncodedBytes = 2*1024*1024 - 4*1024
 	// MaxSerializedRequestBytes bounds the actual serialized provider
 	// request body on the wire. It is enforced by the HTTP transport
 	// independent of DebugTrace, as a backstop against pathological
@@ -140,6 +163,27 @@ const (
 	// reach its terminal snapshot before reconciliation decides
 	// from stored state.
 	DefaultCreatorReconcileTimeout = 60 * time.Second
+	// MaxCreatorAttemptsPerSession bounds the model turn attempts
+	// of one creator conversation (D7 §9: 32 attempts per logical
+	// conversation). An attempt is an admitted Run: durable
+	// replays and pre-Run rejections count nothing. Past the cap
+	// the manager rejects with capacity_exceeded before any model
+	// call.
+	MaxCreatorAttemptsPerSession = 32
+	// DefaultCreatorIdleTimeout bounds creator session idleness
+	// (D7 §9: 30 min idle). An idle session is reclaimed by the
+	// sweeper; its retained-byte reservations release with it.
+	DefaultCreatorIdleTimeout = 30 * time.Minute
+	// DefaultCreatorMaxCreationRecords bounds the retained creator
+	// session creation retry records (D7 §4). A live session's
+	// record is never evicted; only records whose session is gone
+	// are evicted to make room, and a new creation is rejected
+	// with capacity_exceeded when every slot belongs to a retained
+	// session. Creation idempotency is only guaranteed while the
+	// record is retained; once the bound evicts a removed
+	// session's record there is no deduplication promise for that
+	// request ID.
+	DefaultCreatorMaxCreationRecords = 64
 )
 
 // DefaultMaxDerivedRequestBytes is the ContextModel request bound

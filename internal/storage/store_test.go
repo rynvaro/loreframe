@@ -296,6 +296,28 @@ func TestRestartSurvives(t *testing.T) {
 	}
 }
 
+// TestRevisionByID covers the global-ID revision read: it returns
+// the exact revision with its owning work, and revision_not_found
+// for an unknown ID or invalid_input for an empty ID.
+func TestRevisionByID(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	w, r1 := mustCreate(t, s, "req-create")
+	got, err := s.RevisionByID(ctx, r1.ID)
+	if err != nil {
+		t.Fatalf("RevisionByID: %v", err)
+	}
+	if got.ID != r1.ID || got.WorkID != w.ID || got.Definition.Title != r1.Definition.Title {
+		t.Fatalf("RevisionByID = %+v, want revision %s of work %s", got, r1.ID, w.ID)
+	}
+	if _, err := s.RevisionByID(ctx, "rev-missing"); repoCode(t, err) != work.CodeRevisionNotFound {
+		t.Fatalf("RevisionByID missing = %v, want revision_not_found", err)
+	}
+	if _, err := s.RevisionByID(ctx, ""); repoCode(t, err) != work.CodeInvalidInput {
+		t.Fatalf("RevisionByID empty = %v, want invalid_input", err)
+	}
+}
+
 // TestRevisionImmutable (S-03) verifies the triggers abort UPDATE and
 // DELETE on historical snapshots and that old snapshots stay
 // independently readable after later saves.

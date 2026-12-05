@@ -218,6 +218,21 @@ func (s *Service) Start(ctx context.Context, req StartRequest) (*StartResult, er
 		s.mu.Unlock()
 		return nil, err
 	}
+	// Reserve a shared retained-session slot (T10): the D7
+	// section 9 total spans creator and player conversations.
+	// The slot is keyed by the dialogue session identity — the
+	// model session the gate's Run reservations charge against —
+	// so one conversation holds exactly one slot however it is
+	// addressed. The gate mutex is a leaf lock — it is never held
+	// across a call into another package — so taking it under the
+	// service mutex cannot deadlock. A failure here publishes
+	// nothing and stores no creation record.
+	if s.cfg.Admission != nil {
+		if err := s.cfg.Admission.AdmitSession(dialogueID); err != nil {
+			s.mu.Unlock()
+			return nil, errRequest(CodeCapacityExceeded, "shared session capacity reached")
+		}
+	}
 	sess := &Session{
 		id:                playID,
 		workID:            req.WorkID,
@@ -281,7 +296,7 @@ func (s *Service) replayCreation(ctx context.Context, rec *creationRecord) (*Sta
 			return nil, errRequest(CodeSessionClosed, "session %q is closed for cleanup", sess.id)
 		}
 		if uncertain {
-			return nil, uncertainFenceError(sess.id, sess.uncertainRun())
+			return nil, uncertainFenceError(sess, sess.uncertainRun())
 		}
 		return nil, errOperation(CodeBusy, "session %q has an operation in flight", sess.id)
 	}
@@ -293,8 +308,13 @@ func (s *Service) replayCreation(ctx context.Context, rec *creationRecord) (*Sta
 		return nil, err
 	}
 	defer sess.gate.Unlock()
+	// An uncertain session fences the replay. Attempt to resolve
+	// the fenced outcome first (T10), like Inspect.
+	if err := s.reconcileIfUncertain(sess); err != nil {
+		return nil, err
+	}
 	if _, _, uncertain := sess.lifecycleState(); uncertain {
-		return nil, uncertainFenceError(sess.id, sess.uncertainRun())
+		return nil, uncertainFenceError(sess, sess.uncertainRun())
 	}
 	values, err := sess.def.DefaultValues()
 	if err != nil {
@@ -491,7 +511,7 @@ func (s *Service) Inspect(ctx context.Context, sessionID string) (*SessionSnapsh
 			return nil, errRequest(CodeSessionClosed, "session %q is closed for cleanup", sessionID)
 		}
 		if uncertain {
-			return nil, uncertainFenceError(sessionID, sess.uncertainRun())
+			return nil, uncertainFenceError(sess, sess.uncertainRun())
 		}
 		return s.snapshot(sess, true)
 	}
@@ -502,8 +522,13 @@ func (s *Service) Inspect(ctx context.Context, sessionID string) (*SessionSnapsh
 		return nil, err
 	}
 	defer sess.gate.Unlock()
+	// An uncertain session fences new operations. Attempt to
+	// resolve the fenced outcome first (T10), like SendMessage.
+	if err := s.reconcileIfUncertain(sess); err != nil {
+		return nil, err
+	}
 	if _, _, uncertain := sess.lifecycleState(); uncertain {
-		return nil, uncertainFenceError(sessionID, sess.uncertainRun())
+		return nil, uncertainFenceError(sess, sess.uncertainRun())
 	}
 	return s.snapshot(sess, false)
 }
@@ -543,9 +568,9 @@ func (s *Service) snapshot(sess *Session, busy bool) (*SessionSnapshot, error) {
 // record is retained and only a close retry is admitted. A
 // successful close removes the session; later operations report
 // session_not_found, never resurrecting it. A session with an
-// unreconciled dialogue outcome returns outcome_unavailable:
-// its Run may still be active, so cleanup must wait for T10
-// reconciliation.
+// unreconciled dialogue outcome is reconciled first (T10); a
+// still-active or unverifiable Run returns outcome_unavailable
+// and cleanup waits.
 func (s *Service) Close(ctx context.Context, sessionID string) error {
 	if sessionID == "" {
 		return errRequest(CodeInvalidInput, "sessionId is required")
@@ -560,15 +585,18 @@ func (s *Service) Close(ctx context.Context, sessionID string) error {
 	// Recheck the lifecycle flags: a concurrent close may have
 	// removed or fenced the session between lookup and gate
 	// acquisition. Never clean a successfully removed session
-	// twice, and never clean an uncertain session.
+	// twice, and never clean an uncertain session whose Run is
+	// still active.
 	closed, _, uncertain := sess.lifecycleState()
 	if closed {
 		sess.gate.Unlock()
 		return errRequest(CodeSessionNotFound, "session %q does not exist", sessionID)
 	}
 	if uncertain {
-		sess.gate.Unlock()
-		return uncertainFenceError(sessionID, sess.uncertainRun())
+		if err := s.reconcileIfUncertain(sess); err != nil {
+			sess.gate.Unlock()
+			return err
+		}
 	}
 	return s.closeLocked(ctx, sess)
 }
@@ -618,6 +646,8 @@ func (s *Service) cleanupSession(ctx context.Context, sess *Session) error {
 // sees the flags and refuses. A failed cleanup moves the session
 // to fenced only if it is still listed; a concurrent successful
 // retry may already have removed it, and must not be re-fenced.
+// A successful cleanup releases the shared retained-session slot
+// (T10); a fenced session keeps its slot until it is removed.
 func (s *Service) finishCleanup(sess *Session, failed bool) {
 	s.mu.Lock()
 	if failed {
@@ -630,14 +660,18 @@ func (s *Service) finishCleanup(sess *Session, failed bool) {
 		delete(s.fenced, sess.id)
 	}
 	s.mu.Unlock()
+	if !failed && s.cfg.Admission != nil {
+		s.cfg.Admission.ReleaseSession(sess.dialogueSessionID)
+	}
 }
 
 // ExpireIdle reclaims idle sessions past the idle deadline and
 // retries fenced cleanups. It never expires an active operation:
 // a session with an operation in flight is skipped. Uncertain
-// sessions are skipped as well: their Run may still be active
-// until T10 reconciliation. It returns the IDs whose cleanup
-// failed; those sessions stay fenced.
+// sessions are reconciled first (T10): a terminal Run clears the
+// fence and the session becomes expirable, while a still-active or
+// unverifiable Run keeps the fence and the session is skipped. It
+// returns the IDs whose cleanup failed; those sessions stay fenced.
 func (s *Service) ExpireIdle(ctx context.Context) []string {
 	now := s.cfg.Clock()
 	s.mu.Lock()
@@ -667,9 +701,19 @@ func (s *Service) ExpireIdle(ctx context.Context) []string {
 // reported in the failed list.
 func (s *Service) expireOne(ctx context.Context, sess *Session, now time.Time, failed []string) []string {
 	closed, fenced, uncertain := sess.lifecycleState()
-	if closed || uncertain {
+	if closed {
 		sess.gate.Unlock()
 		return failed
+	}
+	if uncertain {
+		// Attempt T10 reconciliation first: a terminal Run
+		// clears the fence and the session becomes expirable.
+		// A still-active or unverifiable Run keeps the fence
+		// and the session is skipped.
+		if err := s.reconcileIfUncertain(sess); err != nil {
+			sess.gate.Unlock()
+			return failed
+		}
 	}
 	sess.mu.Lock()
 	idle := now.Sub(sess.lastActivity) > s.cfg.IdleTimeout

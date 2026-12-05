@@ -116,6 +116,14 @@ type RuntimeError struct {
 	Phase   string `json:"phase"`
 	Message string `json:"message"`
 	RunID   string `json:"runId,omitempty"`
+	// SessionID is the dialogue session the Run in RunID belongs
+	// to, when known. It travels with RunID so the HTTP layer can
+	// carry the exact Run reference (runRef) in the D7 error
+	// envelope: a committed over-budget reply, or a reconciled
+	// failure, is retrievable by that reference. It never
+	// serializes to the wire on its own: the envelope builds the
+	// runRef from it, like UncertainOwn below.
+	SessionID string `json:"-"`
 	// UncertainOwn, set only on an outcome_unavailable error,
 	// says whether the Run in RunID was admitted by this turn
 	// (true) or was an active reservation observed before
@@ -174,7 +182,9 @@ func ErrorCode(err error) string {
 // uncertainFenceError builds the outcome_unavailable error for an
 // operation on a session fenced by an unreconciled dialogue
 // outcome. runID is the Axiom Run T10 must reconcile, or "" when
-// no Run was admitted for the outcome.
-func uncertainFenceError(sessionID, runID string) *RuntimeError {
-	return &RuntimeError{Code: CodeOutcomeUnavailable, Phase: work.PhaseRequest, Message: fmt.Sprintf("session %q has an unreconciled dialogue outcome", sessionID), RunID: runID}
+// no Run was admitted for the outcome. The Run belongs to the
+// dialogue session, not the play session, so the error carries
+// the dialogue session identity for the runRef.
+func uncertainFenceError(sess *Session, runID string) *RuntimeError {
+	return &RuntimeError{Code: CodeOutcomeUnavailable, Phase: work.PhaseRequest, Message: fmt.Sprintf("session %q has an unreconciled dialogue outcome", sess.id), RunID: runID, SessionID: sess.dialogueSessionID}
 }

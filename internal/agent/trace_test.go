@@ -3,12 +3,14 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rynvaro/axiom/domain"
 )
@@ -777,5 +779,412 @@ func TestTraceStoreRecordOwnsBody(t *testing.T) {
 	}
 	if traces[1].Invocation != 2 {
 		t.Errorf("oversized record invocation = %d, want 2 (metadata retained)", traces[1].Invocation)
+	}
+}
+
+// Redaction is by secret-bearing key as well as by configured
+// secret value: a credential under a known key is removed even
+// when its value was never configured as a secret, at any depth,
+// including inside a nested serialized JSON string. A key that
+// merely contains a secret word is not a credential.
+func TestRedactSecretBearingKeys(t *testing.T) {
+	transport := &traceTransport{maxBytes: MaxTraceBytes}
+	cases := []struct {
+		name       string
+		secrets    []string
+		body       string
+		wantAbsent []string
+		wantExact  string
+	}{
+		{
+			name:       "top-level api key without configured secrets",
+			body:       `{"model":"m","api_key":"sk-live-123"}`,
+			wantAbsent: []string{"sk-live-123"},
+		},
+		{
+			name:       "camelCase access token",
+			body:       `{"accessToken":"tok-9"}`,
+			wantAbsent: []string{"tok-9"},
+		},
+		{
+			name:       "nested tool argument token",
+			body:       `{"tool":{"arguments":{"token":"abc","query":"x"}}}`,
+			wantAbsent: []string{"abc"},
+		},
+		{
+			name:       "nested serialized json string",
+			body:       `{"args":"{\"api_key\": \"sk-1\", \"x\": 1}"}`,
+			wantAbsent: []string{"sk-1"},
+		},
+		{
+			name:       "configured secret inside nested serialized json",
+			secrets:    []string{"mykey"},
+			body:       `{"args":"{\"q\": \"mykey\"}"}`,
+			wantAbsent: []string{"mykey"},
+		},
+		{
+			name:       "authorization header value as a key",
+			body:       `{"headers":{"Authorization":"Bearer xyz"}}`,
+			wantAbsent: []string{"xyz"},
+		},
+		{
+			name:      "key merely containing a secret word is kept",
+			body:      `{"tokenizer":"bpe","model":"m"}`,
+			wantExact: `{"tokenizer":"bpe","model":"m"}`,
+		},
+		{
+			name:      "unredacted body is byte-identical",
+			body:      `{"model":"m","messages":[{"role":"user","content":"hi"}]}`,
+			wantExact: `{"model":"m","messages":[{"role":"user","content":"hi"}]}`,
+		},
+		{
+			name:      "json string value is not unwrapped",
+			body:      `{"content":"\"hello\""}`,
+			wantExact: `{"content":"\"hello\""}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &traceTransport{maxBytes: MaxTraceBytes, secrets: tc.secrets}
+			if tc.secrets == nil {
+				tr = transport
+			}
+			out, ok := tr.redact([]byte(tc.body))
+			if !ok {
+				t.Fatalf("redact = false, want a safe copy")
+			}
+			if tc.wantExact != "" && string(out) != tc.wantExact {
+				t.Fatalf("redact = %q, want exactly %q", out, tc.wantExact)
+			}
+			for _, absent := range tc.wantAbsent {
+				if strings.Contains(string(out), absent) {
+					t.Fatalf("redact = %q, want %q absent", out, absent)
+				}
+			}
+			if len(tc.wantAbsent) > 0 && !strings.Contains(string(out), "[redacted]") {
+				t.Fatalf("redact = %q, want the [redacted] marker", out)
+			}
+		})
+	}
+}
+
+// RetainedBytes is the exact trace bytes retained for a session:
+// the stored request bodies plus the encoded turn traces.
+func TestTraceStoreRetainedBytes(t *testing.T) {
+	store := NewTraceStore()
+	if got := store.RetainedBytes("s-1"); got != 0 {
+		t.Fatalf("RetainedBytes missing = %d, want 0", got)
+	}
+	body := []byte(`{"model":"m"}`)
+	store.Record("s-1", ContextTrace{SessionID: "s-1", RunID: "r-1", Invocation: 1, CapturedAt: time.Now(), RequestBody: body, StatusCode: 200})
+	turn := DialogueTurnTrace{SessionID: "s-1", RunID: "r-1", RevisionID: "rev-1", Sequence: 0, MatchedIDs: []string{"wb-1"}, Reasons: []MatchReason{{ID: "wb-1", Matched: true, Reason: "keyword"}}, ReasonTotal: 1}
+	store.RecordTurn("s-1", turn)
+	raw, err := json.Marshal(turn)
+	if err != nil {
+		t.Fatalf("marshal turn: %v", err)
+	}
+	want := int64(len(body)) + int64(len(raw))
+	if got := store.RetainedBytes("s-1"); got != want {
+		t.Fatalf("RetainedBytes = %d, want %d", got, want)
+	}
+	// Another session is accounted separately.
+	store.Record("s-2", ContextTrace{SessionID: "s-2", RunID: "r-2", Invocation: 1, CapturedAt: time.Now(), RequestBody: body, StatusCode: 200})
+	if got := store.RetainedBytes("s-2"); got != int64(len(body)) {
+		t.Fatalf("RetainedBytes s-2 = %d, want %d", got, len(body))
+	}
+}
+
+// A non-JSON body with no configured secrets passes through; with
+// a configured secret it fails closed, like before.
+func TestRedactNonJSONBody(t *testing.T) {
+	body := []byte("not json at all")
+	if out, ok := (&traceTransport{maxBytes: MaxTraceBytes}).redact(body); !ok || string(out) != string(body) {
+		t.Fatalf("redact no secrets = (%q, %v), want the body unchanged", out, ok)
+	}
+	if _, ok := (&traceTransport{maxBytes: MaxTraceBytes, secrets: []string{"secret"}}).redact(body); ok {
+		t.Fatal("redact with secrets = true, want fail closed for a non-JSON body")
+	}
+}
+
+// A key that CONTAINS a configured secret substring is unsafe: the
+// secret would survive redaction unchanged in the stored trace,
+// because only values are replaced. The body fails closed to
+// unavailable — renaming the key could collide with another key,
+// so the trace is dropped instead. This is the key-name regression
+// the task requires: the key is checked after JSON decoding, so an
+// escaped key is caught too, and nested serialized JSON is checked
+// at its own depth. A key that merely contains a fixed secret WORD
+// (for example "tokenizer") is unaffected: that check is about
+// configured secret VALUES, not words.
+func TestRedactSecretBearingKeyNameIsUnavailable(t *testing.T) {
+	cases := []struct {
+		name    string
+		secrets []string
+		body    string
+	}{
+		{
+			name:    "top-level key contains the configured secret",
+			secrets: []string{"s3cr3t"},
+			body:    `{"x-s3cr3t-y":"v","model":"m"}`,
+		},
+		{
+			name:    "nested escaped key contains the configured secret",
+			secrets: []string{"s3cr3t"},
+			body:    `{"a":{"x-s` + `\u0033` + `cr3t":"v"}}`,
+		},
+		{
+			name:    "nested serialized json key contains the configured secret",
+			secrets: []string{"s3cr3t"},
+			body:    `{"args":"{\"x-s3cr3t\": 1}"}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &traceTransport{maxBytes: MaxTraceBytes, secrets: tc.secrets}
+			if out, ok := tr.redact([]byte(tc.body)); ok {
+				t.Fatalf("redact = (%q, true), want unavailable", out)
+			}
+		})
+	}
+}
+
+// Nested serialized JSON decoding is bounded: a string that nests
+// serialized JSON deeper than the cap fails closed, even with no
+// configured secrets, so an adversarial body cannot force
+// unbounded recursion on the inspection path.
+func TestRedactDeepSerializedNestingIsUnavailable(t *testing.T) {
+	inner := `{"q":1}`
+	s := inner
+	for i := 0; i < 10; i++ {
+		b, err := json.Marshal(map[string]any{"a": s})
+		if err != nil {
+			t.Fatalf("marshal level %d: %v", i, err)
+		}
+		s = string(b)
+	}
+	tr := &traceTransport{maxBytes: MaxTraceBytes}
+	if out, ok := tr.redact([]byte(s)); ok {
+		t.Fatalf("redact deep nesting = (%q, true), want unavailable", out)
+	}
+	// Shallow nesting still redacts normally.
+	shallow := `{"args":"{\"api_key\": \"sk-1\", \"x\": 1}"}`
+	out, ok := tr.redact([]byte(shallow))
+	if !ok || strings.Contains(string(out), "sk-1") {
+		t.Fatalf("redact shallow = (%q, %v), want the secret redacted", out, ok)
+	}
+}
+
+// End to end: a secret-bearing key in the request body never
+// reaches the stored trace — the trace is unavailable with no
+// body — while the provider receives the original bytes.
+func TestTraceTransportSecretBearingKeyIsUnavailable(t *testing.T) {
+	store := NewTraceStore()
+	var received []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	ctx, ref := testTraceContext()
+	payload := `{"model":"test-model","x-s3cr3t-y":"v"}`
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader(payload))
+	if err != nil {
+		t.Fatalf("NewRequest() = %v", err)
+	}
+	resp, err := NewTraceTransport(nil, store, "s3cr3t").RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip() = %v, want nil", err)
+	}
+	_ = resp.Body.Close()
+	if string(received) != payload {
+		t.Errorf("server received = %q, want the original bytes", received)
+	}
+	traces := store.List(ref.SessionID)
+	if len(traces) != 1 {
+		t.Fatalf("traces = %d, want 1", len(traces))
+	}
+	if !traces[0].Unavailable || traces[0].RequestBody != nil {
+		t.Errorf("trace = (unavailable=%v, body=%q), want unavailable with no body", traces[0].Unavailable, traces[0].RequestBody)
+	}
+}
+
+// End to end: a secret-bearing key inside a nested serialized tool
+// argument never reaches the stored trace, even with no configured
+// secrets, while the provider receives the original bytes.
+func TestTraceTransportRedactsNestedSecretKey(t *testing.T) {
+	store := NewTraceStore()
+	var received []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	ctx, ref := testTraceContext()
+	payload := `{"model":"test-model","messages":[{"role":"user","content":"{\"api_key\": \"sk-nested\", \"q\": 1}"}]}`
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader(payload))
+	if err != nil {
+		t.Fatalf("NewRequest() = %v", err)
+	}
+	resp, err := NewTraceTransport(nil, store).RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip() = %v, want nil", err)
+	}
+	_ = resp.Body.Close()
+	if string(received) != payload {
+		t.Errorf("server received = %q, want the original bytes", received)
+	}
+	traces := store.List(ref.SessionID)
+	if len(traces) != 1 {
+		t.Fatalf("traces = %d, want 1", len(traces))
+	}
+	if strings.Contains(string(traces[0].RequestBody), "sk-nested") {
+		t.Errorf("trace body retains the nested secret: %q", traces[0].RequestBody)
+	}
+	if !strings.Contains(string(traces[0].RequestBody), "[redacted]") {
+		t.Errorf("trace body = %q, want the nested secret redacted", traces[0].RequestBody)
+	}
+}
+
+// A number outside float64 range inside a nested serialized field
+// must not fail the inspection open: a plain Unmarshal into any
+// errors on 1e400, and the literal-replacement fallback misses an
+// escaped secret key, so the original body would survive with the
+// secret-bearing key. Nested objects and arrays are inspected with
+// the same UseNumber single-value decoder as the outer payload; a
+// syntactically valid nested value that cannot be inspected is
+// unavailable. Ordinary valid numeric JSON keeps its bytes.
+func TestRedactNestedOutOfRangeNumberIsUnavailable(t *testing.T) {
+	cases := []struct {
+		name     string
+		secrets  []string
+		body     string
+		wantOK   bool
+		wantBody string // when wantOK, the exact bytes redact must return
+	}{
+		{
+			name:    "nested serialized field with out-of-range number and escaped secret key",
+			secrets: []string{"secret"},
+			body:    `{"args":"{\"n\":1e400,\"\\u0073ecret\":\"value\"}"}`,
+			wantOK:  false,
+		},
+		{
+			name:   "nested serialized duplicates with an out-of-range number",
+			body:   `{"args":"{\"n\":1e400,\"k\":\"a\",\"k\":\"b\"}"}`,
+			wantOK: false,
+		},
+		{
+			name:    "nested serialized array with out-of-range number and escaped secret key",
+			secrets: []string{"secret"},
+			body:    `{"args":"[1e400, {\"\\u0073ecret\":\"value\"}]"}`,
+			wantOK:  false,
+		},
+		{
+			name:     "ordinary valid numeric JSON keeps its bytes",
+			body:     `{"args":"{\"n\":1e400,\"q\":1}"}`,
+			wantOK:   true,
+			wantBody: `{"args":"{\"n\":1e400,\"q\":1}"}`,
+		},
+		{
+			name:    "top-level out-of-range number with escaped secret key",
+			secrets: []string{"secret"},
+			body:    `{"n":1e400,"\u0073ecret":"value"}`,
+			wantOK:  false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &traceTransport{maxBytes: MaxTraceBytes, secrets: tc.secrets}
+			out, ok := tr.redact([]byte(tc.body))
+			if ok != tc.wantOK {
+				t.Fatalf("redact = (%q, %v), want ok = %v", out, ok, tc.wantOK)
+			}
+			if tc.wantOK && string(out) != tc.wantBody {
+				t.Fatalf("redact = %q, want the original bytes %q", out, tc.wantBody)
+			}
+		})
+	}
+}
+
+// End to end: a nested serialized field with an out-of-range
+// number and an escaped secret key is unavailable, while the
+// provider still receives the original bytes.
+func TestTraceTransportNestedOutOfRangeNumberIsUnavailable(t *testing.T) {
+	store := NewTraceStore()
+	var received []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	ctx, ref := testTraceContext()
+	payload := `{"model":"test-model","messages":[{"role":"user","content":"{\"n\": 1e400, \"\\u0073ecret\": \"value\"}"}]}`
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader(payload))
+	if err != nil {
+		t.Fatalf("NewRequest() = %v", err)
+	}
+	resp, err := NewTraceTransport(nil, store, "secret").RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip() = %v, want nil", err)
+	}
+	_ = resp.Body.Close()
+	if string(received) != payload {
+		t.Errorf("server received = %q, want the original bytes", received)
+	}
+	traces := store.List(ref.SessionID)
+	if len(traces) != 1 {
+		t.Fatalf("traces = %d, want 1", len(traces))
+	}
+	if !traces[0].Unavailable || traces[0].RequestBody != nil {
+		t.Errorf("trace = (unavailable=%v, body=%q), want unavailable with no body", traces[0].Unavailable, traces[0].RequestBody)
+	}
+}
+
+// Duplicate JSON keys are ambiguous: decoding keeps only the last
+// value, so a secret in a discarded first value would survive
+// redaction unchanged in the original bytes. Every inspected JSON
+// object — top-level and nested serialized fields — rejects
+// duplicate keys before decode, and the trace is unavailable.
+// The review's case: a nested serialized object with duplicate k,
+// the first value an escaped configured secret, the second safe.
+func TestRedactDuplicateKeysAreUnavailable(t *testing.T) {
+	cases := []struct {
+		name    string
+		secrets []string
+		body    string
+	}{
+		{
+			name:    "nested serialized duplicate, first value an escaped configured secret",
+			secrets: []string{"secret"},
+			body:    `{"args":"{\"k\":\"\\u0073ecret\",\"k\":\"safe\"}"}`,
+		},
+		{
+			name: "nested serialized duplicate without a secret",
+			body: `{"args":"{\"k\":\"a\",\"k\":\"b\"}"}`,
+		},
+		{
+			name:    "top-level duplicate, first value the configured secret",
+			secrets: []string{"secret"},
+			body:    `{"k":"secret","k":"safe"}`,
+		},
+		{
+			name: "top-level duplicate without a secret",
+			body: `{"k":"a","k":"b"}`,
+		},
+		{
+			name:    "duplicate key inside an array element",
+			secrets: []string{"secret"},
+			body:    `{"items":[{"k":"secret","k":"safe"}]}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &traceTransport{maxBytes: MaxTraceBytes, secrets: tc.secrets}
+			if out, ok := tr.redact([]byte(tc.body)); ok {
+				t.Fatalf("redact = (%q, true), want unavailable: the duplicate key hides the first value", out)
+			}
+		})
 	}
 }

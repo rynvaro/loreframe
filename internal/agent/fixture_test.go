@@ -333,6 +333,11 @@ func answerRequest(raw []byte, n int) string {
 			return sseToolCallAnswer(fmt.Sprintf("call_prop_fix_%d", n), "propose_changes", `{"operations":[{"op":"set_title","title":"Schema Fixed"}]}`)
 		}
 		return sseToolCallAnswer(fmt.Sprintf("call_prop_schema_%d", n), "propose_changes", `{}`)
+	case "creator propose bad then chat":
+		if req.hasToolResultSinceLastUser("proposal rejected") {
+			return sseTextAnswer("That did not work.")
+		}
+		return sseToolCallAnswer(fmt.Sprintf("call_prop_bad_%d", n), "propose_changes", `{"operations":[{"op":"upsert_element","pageId":"chat","element":{"id":"bad","kind":"button","label":"Bad","actionId":"missing-action"}}]}`)
 	case "creator propose then break":
 		if req.hasToolResultSinceLastUser("candidateId") {
 			return "data: {not json\n\n" + sseDoneFrame

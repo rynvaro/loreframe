@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"time"
 
+	"github.com/rynvaro/loreframe/internal/admission"
 	"github.com/rynvaro/loreframe/internal/work"
 )
 
@@ -78,6 +79,12 @@ const (
 	DefaultIdleTimeout = 30 * time.Minute
 )
 
+// DefaultReconcileTimeout bounds one uncertain-outcome reconciliation
+// attempt: a local store read that must still complete when the
+// caller cancelled the wait. It is short because reconciliation
+// reads stored snapshots only; it never waits for a Run.
+const DefaultReconcileTimeout = 10 * time.Second
+
 // Config tunes one player Service. Zero values select the defaults
 // from DefaultConfig. Clock and NewSessionID are test hooks; the
 // production defaults are time.Now and crypto-random IDs (which
@@ -89,6 +96,16 @@ const (
 // definitions at session start; a nil Catalog means structural
 // validation only, and asset-bearing views fail clearly instead of
 // silently omitting asset metadata.
+// Admission is the shared D7 section 9 gate (T10): when non-nil,
+// session creation reserves a shared retained-session slot and
+// cleanup releases it, so the 32-session total spans creator and
+// player conversations. The slot is keyed by the dialogue session
+// identity (the model session the gate's Run reservations charge
+// against); one conversation holds exactly one slot. A nil
+// Admission keeps the per-service MaxSessions bound only.
+// Reconciler resolves fenced uncertain dialogue outcomes against
+// stored Axiom state (T10). A nil Reconciler keeps the pre-T10
+// behavior: uncertain sessions stay fenced until the process ends.
 type Config struct {
 	MaxSessions           int
 	MaxActionsPerSession  int
@@ -101,9 +118,12 @@ type Config struct {
 	MaxTurnSnapshotEvents int
 	MaxCreationRecords    int
 	IdleTimeout           time.Duration
+	ReconcileTimeout      time.Duration
 	Clock                 func() time.Time
 	NewSessionID          func() (string, error)
 	Dialogue              DialogueService
+	Reconciler            DialogueReconciler
+	Admission             *admission.Gate
 	Catalog               work.Catalog
 }
 
@@ -121,6 +141,7 @@ func DefaultConfig() Config {
 		MaxTurnSnapshotEvents: DefaultMaxTurnSnapshotEvents,
 		MaxCreationRecords:    DefaultMaxCreationRecords,
 		IdleTimeout:           DefaultIdleTimeout,
+		ReconcileTimeout:      DefaultReconcileTimeout,
 		Clock:                 time.Now,
 		NewSessionID:          newSessionID,
 	}
@@ -161,6 +182,9 @@ func (c Config) applyDefaults() Config {
 	}
 	if c.IdleTimeout <= 0 {
 		c.IdleTimeout = d.IdleTimeout
+	}
+	if c.ReconcileTimeout <= 0 {
+		c.ReconcileTimeout = d.ReconcileTimeout
 	}
 	if c.Clock == nil {
 		c.Clock = d.Clock

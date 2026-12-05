@@ -421,6 +421,12 @@ func (s *WorkService) Revision(ctx context.Context, workID, revisionID string) (
 	return s.repo.Revision(ctx, workID, revisionID)
 }
 
+// RevisionByID reads one exact immutable snapshot by its global
+// revision ID.
+func (s *WorkService) RevisionByID(ctx context.Context, revisionID string) (*Revision, error) {
+	return s.repo.RevisionByID(ctx, revisionID)
+}
+
 // ListRevisions lists a work's revisions in creation order.
 func (s *WorkService) ListRevisions(ctx context.Context, workID string, limit int, cursor string) ([]Revision, string, error) {
 	return s.repo.ListRevisions(ctx, workID, limit, cursor)

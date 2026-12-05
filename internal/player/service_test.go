@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rynvaro/loreframe/internal/admission"
 	"github.com/rynvaro/loreframe/internal/work"
 )
 
@@ -913,5 +914,38 @@ func TestReplayCreationVerifiesDialogueIdentity(t *testing.T) {
 	rec.dialogueID = "dlg-other"
 	if _, err := svc.replayCreation(ctx, rec); !hasCode(err, CodeSessionClosed) {
 		t.Fatalf("replay with a mismatched dialogue identity = %v, want session_closed", err)
+	}
+}
+
+// The shared admission gate (T10) bounds retained sessions across
+// creator and player conversations: a second Start fails with
+// capacity_exceeded while the slot is held, and succeeds again
+// once the first session is closed and releases it. A failed Start
+// consumes no slot.
+func TestStartSharedSessionCapacity(t *testing.T) {
+	gate := admission.NewGate(admission.Config{MaxSessions: 1})
+	svc, _, _, _ := testService(t, Config{Admission: gate})
+	ctx := context.Background()
+	if _, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_missing", RequestID: "cap-0"}); !hasCode(err, CodeRevisionNotFound) {
+		t.Fatalf("Start unknown revision = %v, want revision_not_found", err)
+	}
+	if n := gate.SessionCount(); n != 0 {
+		t.Fatalf("gate sessions = %d, want 0 after a failed Start", n)
+	}
+	first := mustStart(t, svc, "work_1", "rev_1")
+	if n := gate.SessionCount(); n != 1 {
+		t.Fatalf("gate sessions = %d, want 1", n)
+	}
+	if _, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "cap-1"}); !hasCode(err, CodeCapacityExceeded) {
+		t.Fatalf("second Start = %v, want capacity_exceeded", err)
+	}
+	if err := svc.Close(ctx, first.SessionID); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if n := gate.SessionCount(); n != 0 {
+		t.Fatalf("gate sessions = %d, want 0 after Close", n)
+	}
+	if _, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "cap-2"}); err != nil {
+		t.Fatalf("Start after Close = %v, want nil", err)
 	}
 }

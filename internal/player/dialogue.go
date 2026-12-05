@@ -58,13 +58,51 @@ type DialogueReply struct {
 	RunID string `json:"runId,omitempty"`
 }
 
+// DialogueHistoryMessage is one committed dialogue message in
+// publication order: a user input or a published assistant reply.
+// It is the feed's view of committed dialogue; it carries no
+// uncommitted or uncertain state. Role is "user" or "assistant".
+type DialogueHistoryMessage struct {
+	MessageID string `json:"messageId"`
+	RunID     string `json:"runId,omitempty"`
+	Role      string `json:"role"`
+	Text      string `json:"text"`
+}
+
+// ReconciledTurn is the terminal outcome of reconciling one fenced
+// uncertain dialogue turn. Exactly one of Reply and Err is set for
+// an own-admitted Run that reached a terminal outcome; both are
+// nil when the Run is foreign or unknown and the turn stays
+// unanswered. Terminal is true only when the Run is verifiably
+// terminal and the outcome is final; a still-active Run, or any
+// outcome that cannot be verified, reports Terminal=false and the
+// fence stays raised.
+type ReconciledTurn struct {
+	Terminal bool
+	Reply    *DialogueReply
+	Err      *RuntimeError
+}
+
+// DialogueReconciler resolves a fenced uncertain dialogue outcome
+// against stored Axiom state. The implementation reads the stored
+// Run and its session history; it never starts a Run. sessionID is
+// the dialogue session identity (the player's dialogue ID); runID
+// is the uncertain Run's identity; own is true only when the Run
+// was admitted by this host's SendTurn.
+type DialogueReconciler interface {
+	ReconcileTurn(ctx context.Context, sessionID, runID string, own bool) (*ReconciledTurn, error)
+}
+
 // DialogueService is the narrow character dialogue port. T07 wires
 // the real Axiom integration behind it; tests use a fake. SendTurn
 // runs one admitted turn from an immutable snapshot and returns the
 // provider reply. CloseSession releases the dialogue session
 // identity after terminal outcomes are reconciled; it is the
 // cleanup hook the player service invokes on close and idle
-// expiration.
+// expiration. History returns the committed dialogue history of
+// one dialogue session, in publication order; it is read-only
+// inspection for the T10 feed and never exposes uncommitted or
+// uncertain state.
 //
 // Error classification is the service's contract: a confirmed
 // terminal failure is a *RuntimeError with a terminal code (for
@@ -92,6 +130,9 @@ type DialogueService interface {
 	// failure keeps admission fenced and the cleanup record
 	// retained for retry.
 	CloseSession(ctx context.Context, dialogueSessionID string) error
+	// History returns the committed dialogue history of one
+	// dialogue session, in publication order.
+	History(ctx context.Context, dialogueSessionID string) ([]DialogueHistoryMessage, error)
 }
 
 // DialogueResult is the outcome of one admitted dialogue turn: the
@@ -213,39 +254,40 @@ func (s *Service) SendMessage(ctx context.Context, sessionID string, req SendMes
 		return nil, err
 	}
 	defer sess.gate.Unlock()
+	payload := dialoguePayload(req)
+	// A recorded outcome for this request ID replays (or
+	// conflicts) before the unresolved fence: an unrelated
+	// already-recorded outcome is not blocked by another
+	// request's unresolved Run. An uncertain record is left for
+	// the reconciliation below: the fenced request's own retry
+	// must reconcile, not replay the uncertain error.
+	if res, err, handled := s.lookupDialogueRecord(sess, req, payload); handled {
+		return res, err
+	}
+	// An uncertain session fences new operations. Attempt to
+	// resolve the fenced outcome first (T10): a reconciled outcome
+	// lets a same-ID retry replay the final result instead of the
+	// fence, and a cleared fence admits new operations.
+	if err := s.reconcileIfUncertain(sess); err != nil {
+		return nil, err
+	}
 	if s.cfg.Dialogue == nil {
 		return nil, errCandidate(CodeExecutionFailed, "dialogue service is not configured")
 	}
 	now := s.cfg.Clock()
-	payload := dialoguePayload(req)
 
-	sess.mu.Lock()
-	// The request record check precedes all mutable preconditions.
-	if rec, ok := sess.records[req.RequestID]; ok {
-		if !rec.done {
-			sess.mu.Unlock()
-			return nil, errOperation(CodeBusy, "request %q is already in flight", req.RequestID)
-		}
-		if rec.kind != requestKindDialogue || rec.payload != payload {
-			sess.mu.Unlock()
-			return nil, errOperation(CodeIdempotencyConflict, "requestId %q was used with a different operation", req.RequestID)
-		}
-		if rec.err != nil {
-			err := *rec.err
-			sess.mu.Unlock()
-			return nil, &err
-		}
-		reply := *rec.reply
-		corr := dialogueCorrelation{sequence: rec.dialogueSequence, character: rec.dialogueCharacter, page: rec.dialoguePage, runID: rec.dialogueRunID}
-		sess.mu.Unlock()
-		return s.replayDialogue(sess, req.RequestID, req.Input, &reply, corr)
+	// The reconciliation above may have resolved the fenced
+	// record: look it up again before admitting a new turn.
+	if res, err, handled := s.lookupDialogueRecord(sess, req, payload); handled {
+		return res, err
 	}
+	sess.mu.Lock()
 	// An uncertain session is fenced against new operations, but
 	// the record lookup above still replays recorded outcomes.
 	if sess.uncertain {
 		runID := sess.uncertainRunID
 		sess.mu.Unlock()
-		return nil, uncertainFenceError(sessionID, runID)
+		return nil, uncertainFenceError(sess, runID)
 	}
 	if len(sess.records) >= s.cfg.MaxRequestRecords {
 		sess.mu.Unlock()
@@ -314,6 +356,20 @@ func (s *Service) SendMessage(ctx context.Context, sessionID string, req SendMes
 	// alone serializes the session, and the snapshot is immutable.
 	reply, err := s.cfg.Dialogue.SendTurn(ctx, snap.clone())
 	if err != nil {
+		// A shared-gate capacity rejection with no Run identity
+		// means the turn never ran: no Run was admitted, so it
+		// consumes no permanent turn or request record. Drop
+		// the just-created record and the turn count, and return
+		// the rejection unrecorded: the same request ID stays
+		// retryable (D4), and a retry after capacity frees runs
+		// fresh instead of replaying the rejection. A committed
+		// over-budget reply carries its RunID and stays recorded
+		// (recordDialogueOverBudget); a confirmed model failure
+		// is recorded like any other confirmed failure.
+		if re, ok := err.(*RuntimeError); ok && re.Code == CodeCapacityExceeded && re.RunID == "" {
+			s.dropDialogueRecord(sess, req.RequestID)
+			return nil, err
+		}
 		corr := dialogueCorrelation{sequence: state.StateSequence, character: characterID, page: state.CurrentPageID}
 		return nil, s.recordDialogueError(sess, req.RequestID, corr, err)
 	}
@@ -361,6 +417,50 @@ func (s *Service) SendMessage(ctx context.Context, sessionID string, req SendMes
 	sess.touch(s.cfg.Clock())
 	sess.mu.Unlock()
 	return &DialogueResult{Reply: &DialogueReply{Text: reply.Text, RunID: reply.RunID}, Snapshot: snap, RunID: reply.RunID}, nil
+}
+
+// lookupDialogueRecord replays or conflicts a recorded dialogue
+// outcome for one request ID, before any mutable precondition.
+// It returns handled=false when no record exists (the caller
+// admits a new turn) or when the record is uncertain: the fenced
+// request's own retry must reconcile, not replay the uncertain
+// error. A record still in flight reports busy; a kind or payload
+// mismatch reports an idempotency conflict; a recorded error is
+// returned as a copy; otherwise the recorded reply replays with
+// its admission correlation. The caller must hold the session
+// gate; the helper takes the session mutex itself.
+func (s *Service) lookupDialogueRecord(sess *Session, req SendMessageRequest, payload string) (*DialogueResult, error, bool) {
+	sess.mu.Lock()
+	rec, ok := sess.records[req.RequestID]
+	if !ok {
+		sess.mu.Unlock()
+		return nil, nil, false
+	}
+	if rec.uncertain {
+		// The fenced request's own retry reconciles first;
+		// a replay here would return the uncertain error
+		// instead of the terminal outcome.
+		sess.mu.Unlock()
+		return nil, nil, false
+	}
+	if !rec.done {
+		sess.mu.Unlock()
+		return nil, errOperation(CodeBusy, "request %q is already in flight", req.RequestID), true
+	}
+	if rec.kind != requestKindDialogue || rec.payload != payload {
+		sess.mu.Unlock()
+		return nil, errOperation(CodeIdempotencyConflict, "requestId %q was used with a different operation", req.RequestID), true
+	}
+	if rec.err != nil {
+		err := *rec.err
+		sess.mu.Unlock()
+		return nil, &err, true
+	}
+	reply := *rec.reply
+	corr := dialogueCorrelation{sequence: rec.dialogueSequence, character: rec.dialogueCharacter, page: rec.dialoguePage, runID: rec.dialogueRunID}
+	sess.mu.Unlock()
+	res, err := s.replayDialogue(sess, req.RequestID, req.Input, &reply, corr)
+	return res, err, true
 }
 
 // dialogueCorrelation is the replay correlation retained for a
@@ -453,6 +553,25 @@ func (s *Service) recordDialogueError(sess *Session, requestID string, corr dial
 	return s.recordFailure(sess, requestID, modelErr)
 }
 
+// dropDialogueRecord removes a just-created dialogue request
+// record and its turn count, for a turn that never ran (a
+// shared-gate capacity rejection with no Run identity). The record
+// was created empty — its bytes are charged only on the success or
+// failure path — so deletion reverses the admission cleanly: no
+// record bytes to refund, no outcome to replay. The caller must
+// hold the session gate; the helper takes the session mutex
+// itself.
+func (s *Service) dropDialogueRecord(sess *Session, requestID string) {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if _, ok := sess.records[requestID]; ok {
+		delete(sess.records, requestID)
+		if sess.turnCount > 0 {
+			sess.turnCount--
+		}
+	}
+}
+
 // setDialogueCorrelation retains the admission correlation on a
 // dialogue request record: the state sequence, character and page
 // the turn was admitted on. The caller must not hold the session
@@ -487,6 +606,13 @@ func (s *Service) recordUncertain(sess *Session, requestID string, corr dialogue
 	re := uncertainOutcomeError()
 	if rerr, ok := err.(*RuntimeError); ok {
 		re.RunID = rerr.RunID
+		// The Run belongs to this dialogue session: prefer the
+		// session the service reported, and fall back to this
+		// session's dialogue identity when it reported none.
+		re.SessionID = rerr.SessionID
+		if re.SessionID == "" {
+			re.SessionID = sess.dialogueSessionID
+		}
 		// Own only when the service both says so and names
 		// the Run: an unnamed identity is unknown, never own.
 		re.UncertainOwn = rerr.UncertainOwn && rerr.RunID != ""
@@ -514,6 +640,7 @@ func (s *Service) recordUncertain(sess *Session, requestID string, corr dialogue
 func (s *Service) recordDialogueOverBudget(sess *Session, requestID string, runID string, corr dialogueCorrelation) *RuntimeError {
 	re := errOperation(CodeCapacityExceeded, "request record byte capacity %d reached", s.cfg.MaxSessionRecordBytes)
 	re.RunID = runID
+	re.SessionID = sess.dialogueSessionID
 	s.setDialogueCorrelation(sess, requestID, corr)
 	return s.finalizeFailure(sess, requestID, re, false)
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -77,19 +78,31 @@ func (f *fakeRevisionReader) ReadRevision(ctx context.Context, workID, revisionI
 // made to fail sends or closes. When blockSend is non-nil,
 // SendTurn blocks until the channel is closed, which holds the
 // session gate and models an in-flight turn; blockClose does the
-// same for CloseSession, modelling an in-flight cleanup.
+// same for CloseSession, modelling an in-flight cleanup. A
+// successful SendTurn commits the user input and the reply to the
+// fake history, so History returns the committed dialogue in
+// publication order.
 type fakeDialogue struct {
 	mu         sync.Mutex
 	snapshots  []*TurnSnapshot
 	sendCalls  int
 	closeCalls int
 	closed     []string
+	history    []fakeHistoryEntry
 	replyText  string
 	replyRunID string
 	sendErr    error
 	closeErr   error
+	historyErr error
 	blockSend  chan struct{}
 	blockClose chan struct{}
+}
+
+// fakeHistoryEntry is one committed dialogue message in the fake,
+// tagged with the dialogue session it belongs to.
+type fakeHistoryEntry struct {
+	sessionID string
+	msg       DialogueHistoryMessage
 }
 
 func newFakeDialogue() *fakeDialogue {
@@ -115,7 +128,32 @@ func (f *fakeDialogue) SendTurn(ctx context.Context, snap *TurnSnapshot) (*Dialo
 	if err != nil {
 		return nil, err
 	}
+	// A successful turn commits a user message and an assistant
+	// reply to the dialogue history, in publication order. Both
+	// carry the Run that submitted them, like Axiom history.
+	f.mu.Lock()
+	n := f.sendCalls
+	f.history = append(f.history,
+		fakeHistoryEntry{sessionID: snap.DialogueSessionID, msg: DialogueHistoryMessage{MessageID: "msg-" + strconv.Itoa(n) + "-user", RunID: runID, Role: "user", Text: snap.Input}},
+		fakeHistoryEntry{sessionID: snap.DialogueSessionID, msg: DialogueHistoryMessage{MessageID: "msg-" + strconv.Itoa(n) + "-assistant", RunID: runID, Role: "assistant", Text: reply}},
+	)
+	f.mu.Unlock()
 	return &DialogueReply{Text: reply, RunID: runID}, nil
+}
+
+func (f *fakeDialogue) History(ctx context.Context, dialogueSessionID string) ([]DialogueHistoryMessage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.historyErr != nil {
+		return nil, f.historyErr
+	}
+	out := []DialogueHistoryMessage{}
+	for _, e := range f.history {
+		if e.sessionID == dialogueSessionID {
+			out = append(out, e.msg)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeDialogue) CloseSession(ctx context.Context, dialogueSessionID string) error {

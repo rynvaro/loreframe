@@ -102,6 +102,37 @@ func TestDialogueReplayAndConflict(t *testing.T) {
 	}
 }
 
+// A shared-gate capacity rejection with no Run identity means
+// the turn never ran: it consumes no permanent turn or request
+// record. The same request ID stays retryable, and a retry after
+// capacity frees runs fresh instead of replaying the rejection.
+func TestDialogueCapacityRejectionConsumesNoRecord(t *testing.T) {
+	svc, _, dlg, _ := testService(t, Config{})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	dlg.mu.Lock()
+	dlg.sendErr = &RuntimeError{Code: CodeCapacityExceeded, Phase: "operation", Message: "concurrent run capacity reached"}
+	dlg.mu.Unlock()
+	_, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
+	if !hasCode(err, CodeCapacityExceeded) {
+		t.Fatalf("err = %v, want capacity_exceeded", err)
+	}
+	// The turn never ran: no record, no turn count.
+	if got := mustInspect(t, svc, res.SessionID); got.TurnCount != 0 {
+		t.Fatalf("TurnCount = %d, want 0 (the rejected turn never ran)", got.TurnCount)
+	}
+	// The same request ID retries fresh once capacity frees.
+	dlg.mu.Lock()
+	dlg.sendErr = nil
+	dlg.mu.Unlock()
+	mustSend(t, svc, res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
+	if dlg.calls() != 2 {
+		t.Fatalf("dialogue calls = %d, want 2 (the retry ran fresh)", dlg.calls())
+	}
+	if got := mustInspect(t, svc, res.SessionID); got.TurnCount != 1 {
+		t.Fatalf("TurnCount = %d, want 1 (one admitted turn)", got.TurnCount)
+	}
+}
+
 // A model failure preserves committed gameplay and is recorded:
 // an identical retry replays the failure, and a new ID works.
 func TestDialogueFailureRecorded(t *testing.T) {
