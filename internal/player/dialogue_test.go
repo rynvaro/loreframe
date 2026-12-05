@@ -369,6 +369,118 @@ func TestDialogueUncertainOutcomeFencesSession(t *testing.T) {
 	}
 }
 
+// An uncertain record distinguishes the turn's own admitted Run
+// from a foreign reservation observed before admission, and the
+// distinction survives retention and replay: T10 may publish an
+// own Run's reply to the turn, but must never attach a foreign
+// Run's reply to it. An unknown identity is conservatively
+// foreign: the fence clears only after verifying no Run is
+// active, and nothing is published to the turn.
+func TestDialogueUncertainOwnVsForeign(t *testing.T) {
+	cases := []struct {
+		name      string
+		sendErr   error
+		wantOwn   bool
+		wantRunID string
+	}{
+		{
+			name:      "own admitted run",
+			sendErr:   &RuntimeError{Code: CodeOutcomeUnavailable, Phase: "candidate", Message: "run outcome unknown", RunID: "run-own", UncertainOwn: true},
+			wantOwn:   true,
+			wantRunID: "run-own",
+		},
+		{
+			name:      "foreign active run",
+			sendErr:   &RuntimeError{Code: CodeOutcomeUnavailable, Phase: "candidate", Message: "run outcome unknown", RunID: "run-foreign", UncertainOwn: false},
+			wantOwn:   false,
+			wantRunID: "run-foreign",
+		},
+		{
+			name:      "unknown identity is foreign",
+			sendErr:   &RuntimeError{Code: CodeOutcomeUnavailable, Phase: "candidate", Message: "run outcome unknown"},
+			wantOwn:   false,
+			wantRunID: "",
+		},
+		{
+			name:      "cancelled wait without identity is foreign",
+			sendErr:   context.Canceled,
+			wantOwn:   false,
+			wantRunID: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _, dlg, _ := testService(t, Config{})
+			res := mustStart(t, svc, "work_1", "rev_1")
+			dlg.mu.Lock()
+			dlg.sendErr = tc.sendErr
+			dlg.mu.Unlock()
+			_, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
+			if !hasCode(err, CodeOutcomeUnavailable) {
+				t.Fatalf("err = %v, want outcome_unavailable", err)
+			}
+			re, ok := err.(*RuntimeError)
+			if !ok {
+				t.Fatalf("err = %T, want *RuntimeError", err)
+			}
+			if re.UncertainOwn != tc.wantOwn {
+				t.Fatalf("first UncertainOwn = %v, want %v", re.UncertainOwn, tc.wantOwn)
+			}
+			if re.RunID != tc.wantRunID {
+				t.Fatalf("first RunID = %q, want %q", re.RunID, tc.wantRunID)
+			}
+			sess, status := svc.lookup(res.SessionID)
+			if status != lookupOK {
+				t.Fatalf("lookup status = %v, want ok", status)
+			}
+			sess.mu.Lock()
+			rec := sess.records["d-1"]
+			own := sess.uncertainOwn
+			runID := sess.uncertainRunID
+			sess.mu.Unlock()
+			if rec == nil {
+				t.Fatal("no record retained for the uncertain turn")
+			}
+			if rec.uncertainOwn != tc.wantOwn {
+				t.Fatalf("stored record uncertainOwn = %v, want %v", rec.uncertainOwn, tc.wantOwn)
+			}
+			if own != tc.wantOwn {
+				t.Fatalf("session uncertainOwn = %v, want %v", own, tc.wantOwn)
+			}
+			if runID != tc.wantRunID {
+				t.Fatalf("session uncertain RunID = %q, want %q", runID, tc.wantRunID)
+			}
+			// The retained JSON carries the distinction exactly
+			// when the Run is the turn's own.
+			data, jerr := rec.retainedJSON()
+			if jerr != nil {
+				t.Fatalf("retainedJSON: %v", jerr)
+			}
+			if tc.wantOwn && !strings.Contains(string(data), `"uncertainOwn":true`) {
+				t.Fatalf("retained JSON = %s, want uncertainOwn true", data)
+			}
+			if !tc.wantOwn && strings.Contains(string(data), "uncertainOwn") {
+				t.Fatalf("retained JSON = %s, want no uncertainOwn field", data)
+			}
+			// Same-ID retry replays the same outcome with the
+			// same distinction and never re-executes the turn.
+			_, err = svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
+			if !hasCode(err, CodeOutcomeUnavailable) {
+				t.Fatalf("retry err = %v, want the recorded outcome_unavailable", err)
+			}
+			if err.(*RuntimeError).UncertainOwn != tc.wantOwn {
+				t.Fatalf("retry UncertainOwn = %v, want %v", err.(*RuntimeError).UncertainOwn, tc.wantOwn)
+			}
+			if err.(*RuntimeError).RunID != tc.wantRunID {
+				t.Fatalf("retry RunID = %q, want %q", err.(*RuntimeError).RunID, tc.wantRunID)
+			}
+			if dlg.calls() != 1 {
+				t.Fatalf("dialogue calls = %d, want 1 (never re-executed)", dlg.calls())
+			}
+		})
+	}
+}
+
 // A cancelled wait is uncertain too: the Run may still commit.
 func TestDialogueCancelledWaitIsUncertain(t *testing.T) {
 	svc, _, dlg, _ := testService(t, Config{})

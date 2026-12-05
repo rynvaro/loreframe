@@ -16,6 +16,7 @@ import (
 
 	"github.com/rynvaro/axiom/domain"
 	"github.com/rynvaro/axiom/model"
+	"github.com/rynvaro/axiom/tool"
 	"github.com/rynvaro/loreframe/internal/assets"
 	"github.com/rynvaro/loreframe/internal/player"
 	"github.com/rynvaro/loreframe/internal/work"
@@ -34,6 +35,11 @@ import (
 //     request.
 //   - "fail please" returns a malformed chunk, which is a protocol
 //     error.
+//   - "huge response" streams a ~2 MiB text answer: the shared
+//     ContextModel Run output bound (1 MiB) must fail the Run
+//     with the typed capacity outcome instead of retaining it.
+//   - "big please" streams a 300 KiB reply, which commits in
+//     Axiom history but does not fit the retained record budget.
 //
 // With failStatus set, every request is answered with that HTTP
 // status and a provider error body instead.
@@ -81,6 +87,17 @@ func (f *dialogueFixture) handle(w http.ResponseWriter, req *http.Request) {
 	if strings.Contains(last, "fail please") {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("data: {not json\n\n" + sseDoneFrame))
+		return
+	}
+	if strings.Contains(last, "huge response") {
+		w.WriteHeader(http.StatusOK)
+		chunk := sseChunk(`{"content":"`+strings.Repeat("x", 1024)+`"}`, `null`)
+		var b strings.Builder
+		for written := 0; written < 2<<20; {
+			b.WriteString(chunk)
+			written += len(chunk)
+		}
+		_, _ = w.Write([]byte(b.String() + sseDoneFrame))
 		return
 	}
 	if strings.Contains(last, "big please") {
@@ -1017,14 +1034,108 @@ func TestClassifyStoredTurn(t *testing.T) {
 			wantCode: player.CodeOutcomeUnavailable,
 		},
 		{
-			name: "failed run with limit_exceeded failure is model_timeout",
+			name: "failed run with deadline exceeded is model_timeout",
 			run: domain.RunSnapshot{
 				Ref:     domain.RunRef{SessionID: "dlg-1", RunID: "run-1"},
 				Status:  domain.RunStatusFailed,
-				Failure: &domain.RunError{Code: domain.ErrorLimitExceeded, Message: "deadline exceeded"},
+				Failure: &domain.RunError{Code: domain.ErrorLimitExceeded, Message: "run deadline exceeded"},
 			},
 			session:  testSessionSnapshot("", priorHistory),
 			wantCode: player.CodeModelTimeout,
+		},
+		{
+			// The pinned engine distinguishes step exhaustion
+			// from a deadline: only the timeout forms are
+			// model_timeout, never step exhaustion.
+			name: "failed run with step budget exhausted is model_failed",
+			run: domain.RunSnapshot{
+				Ref:     domain.RunRef{SessionID: "dlg-1", RunID: "run-1"},
+				Status:  domain.RunStatusFailed,
+				Failure: &domain.RunError{Code: domain.ErrorLimitExceeded, Message: "run step budget exhausted"},
+			},
+			session:  testSessionSnapshot("", priorHistory),
+			wantCode: player.CodeModelFailed,
+		},
+		{
+			name: "failed run with invocation timeout is model_timeout",
+			run: domain.RunSnapshot{
+				Ref:     domain.RunRef{SessionID: "dlg-1", RunID: "run-1"},
+				Status:  domain.RunStatusFailed,
+				Failure: &domain.RunError{Code: domain.ErrorModel, Message: "model invocation timed out"},
+			},
+			session:  testSessionSnapshot("", priorHistory),
+			wantCode: player.CodeModelTimeout,
+		},
+		{
+			name: "invocation timeout beats a stale diagnostic",
+			run: domain.RunSnapshot{
+				Ref:     domain.RunRef{SessionID: "dlg-1", RunID: "run-1"},
+				Status:  domain.RunStatusFailed,
+				Failure: &domain.RunError{Code: domain.ErrorModel, Message: "model invocation timed out"},
+			},
+			session:  testSessionSnapshot("", priorHistory),
+			diag:     &BuildDiagnostic{Code: "context_too_large", Message: "derived request exceeds 262144 bytes"},
+			wantCode: player.CodeModelTimeout,
+		},
+		{
+			name: "invocation model failure is not a timeout",
+			run: domain.RunSnapshot{
+				Ref:     domain.RunRef{SessionID: "dlg-1", RunID: "run-1"},
+				Status:  domain.RunStatusFailed,
+				Failure: &domain.RunError{Code: domain.ErrorModel, Message: "model invocation failed"},
+			},
+			session:  testSessionSnapshot("", priorHistory),
+			wantCode: player.CodeModelFailed,
+		},
+		{
+			name:     "failed run carries capacity_exceeded as a typed code",
+			run:      testRunSnapshot(domain.RunStatusFailed, ""),
+			session:  testSessionSnapshot("", priorHistory),
+			diag:     &BuildDiagnostic{Code: "capacity_exceeded", Message: "run output exceeds 1048576 bytes"},
+			wantCode: player.CodeCapacityExceeded,
+		},
+		{
+			name: "failed run with internal failure is execution_failed",
+			run: domain.RunSnapshot{
+				Ref:     domain.RunRef{SessionID: "dlg-1", RunID: "run-1"},
+				Status:  domain.RunStatusFailed,
+				Failure: &domain.RunError{Code: domain.ErrorInternal, Message: "engine failed"},
+			},
+			session:  testSessionSnapshot("", priorHistory),
+			wantCode: player.CodeExecutionFailed,
+		},
+		{
+			name: "failed run with storage failure is storage_failed",
+			run: domain.RunSnapshot{
+				Ref:     domain.RunRef{SessionID: "dlg-1", RunID: "run-1"},
+				Status:  domain.RunStatusFailed,
+				Failure: &domain.RunError{Code: domain.ErrorStorage, Message: "store failed"},
+			},
+			session:  testSessionSnapshot("", priorHistory),
+			wantCode: work.CodeStorageFailed,
+		},
+		{
+			// Any active reservation is inconsistent stored
+			// evidence for a terminal Run, not just one
+			// matching this Run.
+			name:     "completed with another run active is uncertain",
+			run:      testRunSnapshot(domain.RunStatusCompleted, "msg-final"),
+			session:  testSessionSnapshot("run-2", history),
+			wantCode: player.CodeOutcomeUnavailable,
+		},
+		{
+			// Under Isolate a Failed Run publishes no failure
+			// notice of itself either.
+			name: "failed run with a failure notice for this run is uncertain",
+			run:  testRunSnapshot(domain.RunStatusFailed, ""),
+			session: domain.SessionSnapshot{
+				ID:      "dlg-1",
+				History: priorHistory,
+				FailureNotices: []domain.RunFailureNotice{
+					{Ref: domain.RunRef{SessionID: "dlg-1", RunID: "run-1"}},
+				},
+			},
+			wantCode: player.CodeOutcomeUnavailable,
 		},
 		{
 			name:     "failed run carries context_too_large as a typed code",
@@ -1107,6 +1218,22 @@ func TestClassifyStoredTurn(t *testing.T) {
 			}
 			if player.ErrorCode(err) != tc.wantCode {
 				t.Fatalf("classifyStoredTurn() code = %q, want %q", player.ErrorCode(err), tc.wantCode)
+			}
+			if tc.wantCode == player.CodeOutcomeUnavailable {
+				// Every uncertain outcome from the stored
+				// record is the admitted Run's: the Run in the
+				// error is this turn's own, never a foreign
+				// reservation observed before admission.
+				re, ok := err.(*player.RuntimeError)
+				if !ok {
+					t.Fatalf("classifyStoredTurn() = %T, want *player.RuntimeError", err)
+				}
+				if !re.UncertainOwn {
+					t.Fatalf("classifyStoredTurn() uncertain outcome UncertainOwn = false, want true (the admitted Run)")
+				}
+				if re.RunID != ref.RunID {
+					t.Fatalf("classifyStoredTurn() uncertain RunID = %q, want %q", re.RunID, ref.RunID)
+				}
 			}
 			if tc.wantMsg != "" {
 				re, ok := err.(*player.RuntimeError)
@@ -1316,6 +1443,10 @@ func TestDialogueAdapterMismatchedRevisionRejected(t *testing.T) {
 // A context cancelled during the revision read must not admit a
 // fresh Run on the managed background context: the turn is
 // uncertain, and no provider call is made.
+// A cancellation known before Start is a confirmed no-Run
+// failure, not uncertainty requiring reconciliation: no Run was
+// admitted, nothing may commit, and the session stays usable.
+// The same-ID retry replays the confirmed failure.
 func TestDialogueAdapterCancelledAfterReadAdmitsNoRun(t *testing.T) {
 	s := newDialogueSetup(t, false, nil)
 	started := s.start(t)
@@ -1325,13 +1456,26 @@ func TestDialogueAdapterCancelledAfterReadAdmitsNoRun(t *testing.T) {
 	s.reader.mu.Unlock()
 	err := s.sendErrCtx(t, ctx, started.SessionID, "msg-cancel", 0, "hello")
 	if err == nil {
-		t.Fatal("SendMessage(cancelled after read) = nil, want outcome_unavailable")
+		t.Fatal("SendMessage(cancelled after read) = nil, want model_failed")
 	}
-	if player.ErrorCode(err) != player.CodeOutcomeUnavailable {
-		t.Fatalf("SendMessage(cancelled after read) code = %q, want %q", player.ErrorCode(err), player.CodeOutcomeUnavailable)
+	if player.ErrorCode(err) != player.CodeModelFailed {
+		t.Fatalf("SendMessage(cancelled after read) code = %q, want %q", player.ErrorCode(err), player.CodeModelFailed)
+	}
+	if err.(*player.RuntimeError).RunID != "" {
+		t.Fatalf("cancelled outcome RunID = %q, want empty (no Run was admitted)", err.(*player.RuntimeError).RunID)
 	}
 	if s.fx.count() != 0 {
 		t.Fatalf("provider requests = %d, want 0 (no Run admitted)", s.fx.count())
+	}
+	// Same-ID retry replays the confirmed failure, and the
+	// session stays usable: no fence was raised.
+	err = s.sendErr(t, started.SessionID, "msg-cancel", 0, "hello")
+	if player.ErrorCode(err) != player.CodeModelFailed {
+		t.Fatalf("retry code = %q, want %q", player.ErrorCode(err), player.CodeModelFailed)
+	}
+	res := s.send(t, started.SessionID, "msg-after", 0, "hello")
+	if res.Reply.Text != "Hello, traveller." {
+		t.Fatalf("reply after cancellation = %q", res.Reply.Text)
 	}
 }
 
@@ -1520,6 +1664,158 @@ func TestDialogueAdapterBusySessionKeepsActiveRunID(t *testing.T) {
 	}
 	if err.(*player.RuntimeError).RunID != handle.Ref().RunID {
 		t.Fatalf("busy outcome RunID = %q, want the active Run %q", err.(*player.RuntimeError).RunID, handle.Ref().RunID)
+	}
+	// The active Run belongs to another turn: the busy outcome
+	// is foreign, so T10 must never attach its reply to this
+	// turn. Only the fence clears once it is terminal.
+	if err.(*player.RuntimeError).UncertainOwn {
+		t.Fatal("busy outcome UncertainOwn = true, want false (a foreign reservation, not this turn's Run)")
+	}
+}
+
+// An admitted turn whose terminal record cannot be read is
+// uncertain for its OWN Run: the error carries the admitted Run
+// identity with UncertainOwn set, so T10 may publish its reply
+// once terminal. A nanosecond reconcile timeout makes the stored
+// read fail deterministically (the deadline passes before the
+// local store read runs); even if the read had succeeded, the
+// still-blocked Run is nonterminal, which is uncertain for the
+// same own Run either way.
+func TestDialogueAdapterOwnUncertainKeepsRunIdentity(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	dialogueID := started.DialogueSessionID
+
+	adapter, err := NewDialogueAdapter(s.rt, s.reader)
+	if err != nil {
+		t.Fatalf("NewDialogueAdapter: %v", err)
+	}
+	adapter.ReconcileTimeout = time.Nanosecond
+	snap := &player.TurnSnapshot{
+		PlaySessionID:     started.SessionID,
+		DialogueSessionID: dialogueID,
+		WorkID:            "work_1",
+		RevisionID:        "rev_1",
+		CharacterID:       "keeper",
+		CurrentPageID:     "chat",
+		StateSequence:     0,
+		Values:            map[string]any{"parcelDelivered": false},
+		Input:             "block please",
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := adapter.SendTurn(ctx, snap)
+		errCh <- err
+	}()
+	s.fx.waitForRequests(t, 1)
+	cancel()
+	var turnErr error
+	select {
+	case turnErr = <-errCh:
+	case <-time.After(30 * time.Second):
+		t.Fatal("SendTurn did not return after the wait was cancelled")
+	}
+	if turnErr == nil {
+		t.Fatal("SendTurn = nil, want outcome_unavailable for the unreconciled turn")
+	}
+	if player.ErrorCode(turnErr) != player.CodeOutcomeUnavailable {
+		t.Fatalf("SendTurn code = %q, want %q", player.ErrorCode(turnErr), player.CodeOutcomeUnavailable)
+	}
+	re, ok := turnErr.(*player.RuntimeError)
+	if !ok {
+		t.Fatalf("SendTurn = %T, want *player.RuntimeError", turnErr)
+	}
+	// The admitted Run is named by the recorded turn trace,
+	// written before the wait: the trace survives whatever the
+	// Run does.
+	turns := s.rt.Traces().ListTurns(dialogueID)
+	if len(turns) != 1 {
+		t.Fatalf("turn traces = %d, want 1 (the admitted turn)", len(turns))
+	}
+	if re.RunID != turns[0].RunID {
+		t.Fatalf("uncertain RunID = %q, want the admitted Run %q", re.RunID, turns[0].RunID)
+	}
+	if !re.UncertainOwn {
+		t.Fatal("uncertain outcome UncertainOwn = false, want true (the admitted Run)")
+	}
+	if s.fx.count() != 1 {
+		t.Fatalf("provider requests = %d, want 1 (the turn ran exactly once)", s.fx.count())
+	}
+}
+
+// A Run whose single model invocation exceeds its
+// InvocationTimeout fails with the pinned engine snapshot
+// (ErrorModel + "model invocation timed out") and the dialogue
+// classification reports model_timeout, not a generic model
+// failure. The short configured timeout keeps the regression
+// fast; the fixture holds the response open so the invocation,
+// not the Run deadline, is what times out. The Run is started
+// directly with per-Run limits (the adapter's admission path
+// takes the package limits); the reconciled snapshots then go
+// through the same classifyStoredTurn the adapter uses.
+func TestDialogueAdapterInvocationTimeoutIsModelTimeout(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	dialogueID := started.DialogueSessionID
+
+	handle, err := s.rt.StartRun(context.Background(), s.rt.CharacterModel(nil), tool.NewStaticRegistry(), domain.RunRequest{
+		SessionID: dialogueID,
+		Agent:     CharacterAgent("test-model", characterInstructions),
+		Input:     "block please",
+		Limits:    &domain.RunLimits{MaxSteps: CharacterMaxSteps, Timeout: 30 * time.Second, InvocationTimeout: 200 * time.Millisecond},
+	})
+	if err != nil {
+		t.Fatalf("StartRun() = %v, want nil", err)
+	}
+	result := waitResult(t, handle)
+	if result.Status != domain.RunStatusFailed {
+		t.Fatalf("status = %s, want failed", result.Status)
+	}
+	if result.Failure == nil || result.Failure.Code != domain.ErrorModel || result.Failure.Message != "model invocation timed out" {
+		t.Fatalf("failure = %+v, want model_error \"model invocation timed out\"", result.Failure)
+	}
+	ref := result.Ref
+	reconcileCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	runSnap, sessionSnap, err := s.rt.Reconcile(reconcileCtx, ref)
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	_, err = classifyStoredTurn(ref, runSnap, sessionSnap, nil)
+	if err == nil {
+		t.Fatal("classifyStoredTurn = nil, want model_timeout")
+	}
+	if player.ErrorCode(err) != player.CodeModelTimeout {
+		t.Fatalf("classifyStoredTurn code = %q, want %q", player.ErrorCode(err), player.CodeModelTimeout)
+	}
+	if err.(*player.RuntimeError).RunID != ref.RunID {
+		t.Fatalf("timeout RunID = %q, want %q", err.(*player.RuntimeError).RunID, ref.RunID)
+	}
+	if s.fx.count() != 1 {
+		t.Fatalf("provider requests = %d, want 1 (the turn ran exactly once)", s.fx.count())
+	}
+}
+
+// A character reply over the shared 1 MiB Run output bound fails
+// with the typed capacity outcome: the dialogue path uses the
+// same ContextModel bound as the creator path, not the adapter's
+// 16 MiB backstop. The over-budget content is never retained.
+func TestDialogueAdapterHugeReplyIsCapacityExceeded(t *testing.T) {
+	s := newDialogueSetup(t, false, nil)
+	started := s.start(t)
+	err := s.sendErr(t, started.SessionID, "msg-huge", 0, "huge response")
+	if err == nil {
+		t.Fatal("SendMessage = nil, want capacity_exceeded")
+	}
+	if player.ErrorCode(err) != player.CodeCapacityExceeded {
+		t.Fatalf("SendMessage code = %q, want %q", player.ErrorCode(err), player.CodeCapacityExceeded)
+	}
+	if err.(*player.RuntimeError).RunID == "" {
+		t.Fatal("capacity outcome has no RunID, want the over-budget Run identity")
+	}
+	if s.fx.count() != 1 {
+		t.Fatalf("provider requests = %d, want 1 (the turn ran exactly once)", s.fx.count())
 	}
 }
 

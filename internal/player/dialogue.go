@@ -73,11 +73,15 @@ type DialogueReply struct {
 // with CodeOutcomeUnavailable, or a cancelled/deadline context
 // (the Run may still commit). An uncertain outcome carries the
 // exact Run identity in the error's RunID when a Run was admitted,
-// so T10 can reconcile it; an uncertain outcome with no RunID
-// means no Run was admitted. The player records an uncertain
-// outcome without re-executing it and fences the session until
-// T10 reconciliation. A plain non-RuntimeError failure is a
-// confirmed model failure.
+// plus whether that Run belongs to this turn (UncertainOwn): an
+// own Run's reply may be published to the turn once terminal, a
+// foreign Run's reply never may. An uncertain outcome with no
+// RunID means its identity is unknown and is conservatively
+// foreign. A cancellation known before Start is a confirmed
+// failure, not an uncertain outcome: no Run was admitted and no
+// fence is raised. The player records an uncertain outcome without
+// re-executing it and fences the session until T10 reconciliation.
+// A plain non-RuntimeError failure is a confirmed model failure.
 type DialogueService interface {
 	// SendTurn runs one admitted turn. ctx governs the turn
 	// lifetime; the service holds the session gate until SendTurn
@@ -420,18 +424,23 @@ func uncertainOutcomeError() *RuntimeError {
 // fence. Nothing here invents a terminal Run status.
 //
 // Reconciliation contract (T10): the recorded outcome carries the
-// Run identity in the error's RunID and on the record. Reconcile
-// the Run with a bounded context (Runtime.Reconcile), classify the
+// Run identity in the error's RunID and on the record, plus whether
+// the Run was admitted by this turn (UncertainOwn). Reconcile the
+// Run with a bounded context (Runtime.Reconcile), classify the
 // stored Run and Session snapshots with the same rules as the
 // adapter, and apply the confirmed outcome to the fenced record.
-// An uncertain record with no RunID means no Run was admitted for
-// the turn (for example a pre-admission cancellation): there is no
-// Run to reconcile, so T10 clears the fence after verifying the
-// dialogue session has no active Run. A busy-at-Start record
-// carries the active Run's ID: reconcile that Run, and once it is
-// terminal clear the fence; the busy turn itself stays unanswered
-// (a new request ID starts a new turn). No second session registry
-// and no forced cleanup: the fence is the only gate.
+// An own Run's reply may be published to this turn once its
+// terminal record verifies; a foreign Run's reply must never be
+// attached to it — the busy turn stays unanswered (a new request
+// ID starts a new turn) and only the fence clears once the foreign
+// Run is terminal. An uncertain record with no RunID means its
+// identity is unknown (the reservation released before it could be
+// read, or the service reported none): treat it conservatively as
+// foreign and clear the fence only after verifying the dialogue
+// session has no active Run. A pre-admission cancellation is a
+// confirmed failure, not an uncertain record: no Run was admitted
+// and no fence is raised. No second session registry and no forced
+// cleanup: the fence is the only gate.
 func (s *Service) recordDialogueError(sess *Session, requestID string, corr dialogueCorrelation, err error) error {
 	if isUncertainDialogueError(err) {
 		return s.recordUncertain(sess, requestID, corr, err)
@@ -463,15 +472,24 @@ func (s *Service) setDialogueCorrelation(sess *Session, requestID string, corr d
 // the same bounded failure path as confirmed failures and fences
 // the session until T10 reconciliation. The recorded outcome is
 // the fixed bounded diagnostic plus the Run identity when the
-// service reported one; the turn is never re-executed. An error
-// without a Run identity (a raw cancelled wait from a service
-// that reports none) records an uncertain outcome with no Run to
-// reconcile; see the reconciliation contract on
-// recordDialogueError.
+// service reported one; the turn is never re-executed. The record
+// also retains whether the Run was admitted by this turn
+// (UncertainOwn): an own Run's reply may be published to the
+// turn once terminal, while a foreign Run's reply must never be
+// attached to it. An error without a Run identity (a raw cancelled
+// wait from a service that reports none, or a reservation that
+// released before its identity could be read) records an
+// uncertain outcome with no Run to reconcile and is
+// conservatively foreign: T10 clears the fence only after
+// verifying the dialogue session has no active Run. See the
+// reconciliation contract on recordDialogueError.
 func (s *Service) recordUncertain(sess *Session, requestID string, corr dialogueCorrelation, err error) *RuntimeError {
 	re := uncertainOutcomeError()
-	if rerr, ok := err.(*RuntimeError); ok && rerr.RunID != "" {
+	if rerr, ok := err.(*RuntimeError); ok {
 		re.RunID = rerr.RunID
+		// Own only when the service both says so and names
+		// the Run: an unnamed identity is unknown, never own.
+		re.UncertainOwn = rerr.UncertainOwn && rerr.RunID != ""
 	}
 	s.setDialogueCorrelation(sess, requestID, corr)
 	return s.finalizeFailure(sess, requestID, re, true)

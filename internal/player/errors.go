@@ -103,17 +103,32 @@ const (
 // display text: an uncertain outcome (outcome_unavailable) or an
 // over-budget committed turn (capacity_exceeded) carries the exact
 // Run T10 must reconcile, so the identity is never lost when the
-// reply itself is not retained. It is empty when no Run was
-// admitted for the outcome (for example a pre-admission
-// cancellation): an uncertain record without a RunID means no Run
-// exists to reconcile, and T10 clears the fence without a Run
-// lookup. RunID never carries untrusted content: Axiom Run IDs are
+// reply itself is not retained. It is empty when the Run identity
+// is unknown: either no Run was admitted for the outcome or the
+// reservation released before its identity could be read. An
+// uncertain record without a RunID is conservatively foreign (see
+// UncertainOwn): T10 must never publish a reply to it, and clears
+// the fence after verifying the dialogue session has no active
+// Run. RunID never carries untrusted content: Axiom Run IDs are
 // 32 hex characters minted by the engine.
 type RuntimeError struct {
 	Code    string `json:"code"`
 	Phase   string `json:"phase"`
 	Message string `json:"message"`
 	RunID   string `json:"runId,omitempty"`
+	// UncertainOwn, set only on an outcome_unavailable error,
+	// says whether the Run in RunID was admitted by this turn
+	// (true) or was an active reservation observed before
+	// admission, or unknown (false). T10 resolves the two
+	// differently: an own Run's reply may be published to this
+	// turn once terminal; a foreign Run's reply must never be
+	// attached to it, and the busy turn stays unanswered while
+	// only the fence clears. False also covers the unknown case
+	// (the reservation released before its identity could be
+	// read): treat it conservatively as foreign. It never
+	// serializes to the wire: it is host-side reconciliation
+	// metadata, not a display field.
+	UncertainOwn bool `json:"-"`
 }
 
 // Error implements the error interface.

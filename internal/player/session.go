@@ -134,9 +134,15 @@ type requestRecord struct {
 	// uncertain is true when the outcome is outcome_unavailable:
 	// the admitted operation may or may not have committed, so it
 	// must never be re-executed and the session is fenced until
-	// T10 reconciliation.
-	err       *RuntimeError
-	uncertain bool
+	// T10 reconciliation. uncertainOwn, meaningful only with
+	// uncertain, says whether the Run in dialogueRunID was
+	// admitted by this turn (true) or was an active reservation
+	// observed before admission, or unknown (false): T10 may
+	// publish an own Run's reply to the turn, but must never
+	// attach a foreign Run's reply to it.
+	err          *RuntimeError
+	uncertain    bool
+	uncertainOwn bool
 }
 
 // retainedError is the canonical JSON form of a retained failure.
@@ -176,17 +182,22 @@ type retainedRecord struct {
 	Page      string            `json:"page,omitempty"`
 	Sequence  int64             `json:"sequence,omitempty"`
 	Uncertain bool              `json:"uncertain,omitempty"`
-	RunID     string            `json:"runId,omitempty"`
-	Character string            `json:"character,omitempty"`
+	// UncertainOwn is set only on an uncertain dialogue record:
+	// the Run in RunID was admitted by this turn. A foreign or
+	// unknown identity omits it.
+	UncertainOwn bool   `json:"uncertainOwn,omitempty"`
+	RunID        string `json:"runId,omitempty"`
+	Character    string `json:"character,omitempty"`
 }
 
 // retainedJSON returns the canonical JSON of the retained record.
 func (r *requestRecord) retainedJSON() ([]byte, error) {
 	rec := retainedRecord{
-		Kind:      r.kind,
-		Request:   r.requestID,
-		Payload:   r.payload,
-		Uncertain: r.uncertain,
+		Kind:         r.kind,
+		Request:      r.requestID,
+		Payload:      r.payload,
+		Uncertain:    r.uncertain,
+		UncertainOwn: r.uncertainOwn,
 	}
 	if r.err != nil {
 		rec.Error = &retainedError{Code: r.err.Code, Phase: r.err.Phase, Message: r.err.Message}
@@ -254,9 +265,9 @@ func (r *requestRecord) recordBytes() int {
 // creating the record, so a confirmed failure always fits
 // afterwards. For dialogue the uncertain fallback is larger than
 // the capacity fallback (longer fixed message plus the uncertain
-// flag), so the reservation covers the maximum of both; an
-// uncertain turn then fits without truncation. Both dialogue
-// fallbacks carry the maximum Run correlation (a 32-character Run
+// flag and, for an own admitted Run, the uncertainOwn flag), so
+// the reservation covers the maximum of both; an uncertain turn
+// then fits without truncation. Both dialogue fallbacks carry the maximum Run correlation (a 32-character Run
 // ID plus the admission sequence, character and page at their
 // length bounds), so a retained uncertain or over-budget outcome
 // never exceeds the reservation either.
@@ -289,6 +300,9 @@ func minimalOutcomeBytes(kind requestKind, requestID, payload string) int {
 		uncertain.dialogueSequence = math.MaxInt64
 		uncertain.dialogueCharacter = strings.Repeat("c", work.MaxIDLength)
 		uncertain.dialoguePage = strings.Repeat("p", work.MaxIDLength)
+		// The worst case is an own admitted Run: the retained
+		// JSON then also carries the uncertainOwn flag.
+		uncertain.uncertainOwn = true
 		if u := uncertain.recordBytes(); u > n {
 			n = u
 		}
@@ -350,12 +364,20 @@ type Session struct {
 	closed        bool // cleanup succeeded; the session is removed or being removed, never resurrected
 	uncertain     bool // an admitted dialogue outcome is unreconciled; fenced until T10 reconciliation
 	// uncertainRunID is the Axiom Run the unreconciled outcome
-	// belongs to, or "" when no Run was admitted for it (for
-	// example a pre-admission cancellation). T10 reconciles
-	// against exactly this Run; an empty value means there is no
-	// Run to reconcile and the fence clears without a Run lookup.
+	// belongs to, or "" when its identity is unknown (no Run was
+	// admitted for it, or the reservation released before its
+	// identity could be read). T10 reconciles against exactly
+	// this Run when set; an empty value means there is no known
+	// Run to reconcile and the fence clears only after verifying
+	// the dialogue session has no active Run.
 	uncertainRunID string
-	lastActivity   time.Time
+	// uncertainOwn says whether the Run in uncertainRunID was
+	// admitted by the fenced turn itself. T10 may publish an own
+	// Run's reply to the turn; a foreign Run's reply must never
+	// be attached to it. False covers both the foreign and the
+	// unknown cases.
+	uncertainOwn bool
+	lastActivity time.Time
 }
 
 // lifecycleState reports the session lifecycle flags. It may be
@@ -367,13 +389,26 @@ func (s *Session) lifecycleState() (closed, fenced, uncertain bool) {
 }
 
 // uncertainRun returns the Axiom Run the session's unreconciled
-// outcome belongs to, or "" when no Run was admitted for it. It
+// outcome belongs to, or "" when its identity is unknown. It
 // may be called with or without the gate; the value is read under
 // mu.
 func (s *Session) uncertainRun() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.uncertainRunID
+}
+
+// uncertainOwnRun reports whether the session's unreconciled
+// outcome belongs to a Run admitted by the fenced turn itself.
+// T10 may publish such a Run's reply to the turn once terminal;
+// a false value means the Run was a foreign reservation (or its
+// identity is unknown) and its reply must never be attached to
+// the turn. It may be called with or without the gate; the value
+// is read under mu.
+func (s *Session) uncertainOwnRun() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.uncertainOwn
 }
 
 // isClosing reports whether a cleanup is executing. It may be
