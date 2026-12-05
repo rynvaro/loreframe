@@ -13,18 +13,20 @@ import (
 )
 
 // BuildDiagnostic is a safe typed diagnostic for a failed context
-// build (docs/design/ai-integration.md §4). It carries only a stable
-// code and a fixed message: never a raw internal error, provider text
-// or user content. The application uses the diagnostic of the
-// invocation that actually failed, after terminal reconciliation;
-// cancellation, timeout and uncertain terminal outcomes take
-// precedence over it.
+// build or an over-budget Run output (docs/design/ai-integration.md
+// §4). It carries only a stable code and a fixed message: never a
+// raw internal error, provider text or user content. The application
+// uses the diagnostic of the invocation that actually failed, after
+// terminal reconciliation; cancellation, timeout and uncertain
+// terminal outcomes take precedence over it.
 type BuildDiagnostic struct {
 	// Code is a stable machine-readable code, for example
 	// context_too_large. Only the codes the package itself
-	// produces are ever retained: context_too_large and
-	// context_build_failed. Any other code a caller supplies is
-	// normalized to context_build_failed.
+	// produces are ever retained: context_too_large,
+	// context_build_failed and capacity_exceeded. The output bound
+	// produces capacity_exceeded; enrichers never produce it. Any
+	// other code a caller supplies is normalized to
+	// context_build_failed.
 	Code string
 	// Message is a fixed human-readable explanation. It is one of
 	// the package's fixed messages, never caller-supplied text.
@@ -58,7 +60,7 @@ type Enricher func(ctx context.Context, req model.Request) (model.Request, error
 // hook: it derives the request for one invocation, enforces the
 // derived-request byte bound, and delegates to the inner model with
 // the same cancellation context, forwarding the inner stream
-// unchanged, including completion and usage.
+// through the output bound, including completion and usage.
 //
 // A ContextModel instance is built per Run and is not shared across
 // Runs: the invocation ordinal it counts and the diagnostic it
@@ -71,9 +73,17 @@ type ContextModel struct {
 	// MaxRequestBytes bounds the derived request. Zero selects
 	// DefaultMaxDerivedRequestBytes.
 	MaxRequestBytes int
+	// MaxOutputBytes bounds the cumulative model-generated output
+	// (assistant text plus tool-call arguments) of the Run. Zero
+	// selects DefaultMaxRunOutputBytes. The bound is enforced by
+	// the stream wrapper while the response is produced, so an
+	// over-budget response fails the invocation instead of being
+	// retained unboundedly in the Run transcript.
+	MaxOutputBytes int
 
 	mu             sync.Mutex
 	invocations    int
+	outputBytes    int
 	lastDiagnostic *BuildDiagnostic
 }
 
@@ -151,8 +161,50 @@ func (m *ContextModel) Stream(ctx context.Context, req model.Request) (model.Str
 		}
 		return nil, err
 	}
-	return stream, nil
+	// The returned stream is output-bounded: the wrapper counts
+	// model-generated text and tool-call arguments across every
+	// invocation of this Run and fails the invocation with the
+	// typed capacity diagnostic when the Run output bound is
+	// exceeded, before the over-budget event reaches the engine.
+	return &boundedOutputStream{inner: stream, model: m}, nil
 }
+
+// boundedOutputStream enforces the ContextModel's cumulative output
+// bound on one model invocation stream. It counts assistant text
+// deltas and tool-call argument deltas (the model-generated content
+// the engine retains) plus small call identities, across every
+// invocation of the Run. The event that would exceed the bound is
+// not delivered: Next returns the typed capacity diagnostic
+// instead, which fails the invocation, so the over-budget content
+// is never retained in the Run transcript. A diagnostic recorded
+// here belongs to the invocation that failed, exactly like a build
+// diagnostic: the engine treats a stream error as fatal to the Run.
+type boundedOutputStream struct {
+	inner model.Stream
+	model *ContextModel
+}
+
+func (s *boundedOutputStream) Next(ctx context.Context) (model.Event, error) {
+	ev, err := s.inner.Next(ctx)
+	if err != nil {
+		return ev, err
+	}
+	n := len(ev.TextDelta) + len(ev.ArgumentsDelta) + len(ev.ToolName) + len(ev.CallID)
+	s.model.mu.Lock()
+	s.model.outputBytes += n
+	over := s.model.outputBytes > s.model.maxOutputBytes()
+	s.model.mu.Unlock()
+	if over {
+		diag := s.model.setDiagnostic(BuildDiagnostic{
+			Code:    "capacity_exceeded",
+			Message: fmt.Sprintf("run output exceeds %d bytes", s.model.maxOutputBytes()),
+		})
+		return model.Event{}, diag
+	}
+	return ev, nil
+}
+
+func (s *boundedOutputStream) Close() error { return s.inner.Close() }
 
 // LastDiagnostic returns the diagnostic of the most recent failed
 // build on this instance, or nil when the most recent invocation's
@@ -174,6 +226,13 @@ func (m *ContextModel) maxRequestBytes() int {
 		return m.MaxRequestBytes
 	}
 	return DefaultMaxDerivedRequestBytes
+}
+
+func (m *ContextModel) maxOutputBytes() int {
+	if m.MaxOutputBytes > 0 {
+		return m.MaxOutputBytes
+	}
+	return DefaultMaxRunOutputBytes
 }
 
 // setDiagnostic stores an owned copy of a package-constructed

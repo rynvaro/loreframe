@@ -18,8 +18,8 @@
 //     Store at construction; bindings are never swapped on a live
 //     Kernel.
 //   - Character Runs use a non-nil empty registry and AllowedTools=[].
-//     Creator Runs receive scoped executors (T08); this task only
-//     proves the composition with representative tools.
+//     Creator Runs receive the three scoped executors (T08):
+//     list_resources, read_resource and propose_changes.
 //   - Both agents explicitly choose FailureHistoryIsolate. Retain is
 //     not a product feature; the notice-preservation path is verified
 //     only by a compatibility test.
