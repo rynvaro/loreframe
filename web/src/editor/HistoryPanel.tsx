@@ -23,7 +23,7 @@ import {
   type RevisionDetail,
   type RevisionSummary,
 } from "../api";
-import type { HeadOperation, RetrySignal } from "./Workbench";
+import type { HeadOperation, RetrySignal } from "./domain/head-operation";
 
 export interface HistoryPanelProps {
   client: LoreFrameClient;

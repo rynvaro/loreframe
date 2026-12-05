@@ -8,14 +8,8 @@
 import type { WorkDefinition } from "../api";
 import type { ResourceSelection } from "./PropertyForms";
 
-export type AddKind =
-  | "character"
-  | "page"
-  | "element"
-  | "action"
-  | "variable"
-  | "worldbook"
-  | "asset";
+import type { AddKind } from "./domain/editor-contracts";
+export type { AddKind } from "./domain/editor-contracts";
 
 export interface ResourceNavProps {
   definition: WorkDefinition;
