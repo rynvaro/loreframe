@@ -49,9 +49,13 @@ const (
 	// only, in committed order.
 	DefaultMaxTurnSnapshotEvents = 32
 	// DefaultMaxCreationRecords bounds the retained session
-	// creation retry records (D7 section 4). Creation idempotency
-	// is only guaranteed while the record is retained; once the
-	// bound evicts the oldest record there is no deduplication
+	// creation retry records (D7 section 4). A live, fenced or
+	// uncertain session's record is never evicted; only records
+	// whose session is gone are evicted to make room, and a new
+	// creation is rejected with capacity_exceeded when every slot
+	// belongs to a retained session. Creation idempotency is only
+	// guaranteed while the record is retained; once the bound
+	// evicts a removed session's record there is no deduplication
 	// promise for that request ID.
 	DefaultMaxCreationRecords = 64
 	// MaxRequestIDLength bounds opaque request IDs (D7 section 4:
@@ -65,8 +69,8 @@ const (
 	MaxTargetIDLength = 128
 	// MaxRecordedFailureMessageBytes bounds a retained failure
 	// message. A longer message is truncated on retention (the
-	// code is what clients match on); the live return keeps the
-	// full message.
+	// code is what clients match on); the first response and a
+	// same-ID retry return the same bounded diagnostic.
 	MaxRecordedFailureMessageBytes = 512
 	// DefaultIdleTimeout bounds play session idleness (D7 section
 	// 9). An idle session past this deadline is reclaimed; an

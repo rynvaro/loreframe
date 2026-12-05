@@ -603,3 +603,315 @@ func TestActivateOnStalePointerFlags(t *testing.T) {
 		})
 	}
 }
+
+// A live session's creation record is never evicted: with a
+// one-slot creation bound, a second creation is rejected with
+// capacity_exceeded instead of evicting the live record, and the
+// first request still replays. Once the first session closes, its
+// dead record may be evicted for the next creation, which ends
+// the deduplication promise for the first request ID.
+func TestStartCreationLiveRecordNeverEvicted(t *testing.T) {
+	svc, _, _, _ := testService(t, Config{MaxCreationRecords: 1, MaxSessions: 3})
+	ctx := context.Background()
+	first, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "live-a"})
+	if err != nil {
+		t.Fatalf("Start A: %v", err)
+	}
+	if _, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "live-b"}); !hasCode(err, CodeCapacityExceeded) {
+		t.Fatalf("Start B with a live record in the only slot = %v, want capacity_exceeded", err)
+	}
+	replayed, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "live-a"})
+	if err != nil {
+		t.Fatalf("retry A: %v", err)
+	}
+	if replayed.SessionID != first.SessionID || replayed.DialogueSessionID != first.DialogueSessionID {
+		t.Fatalf("retry A = %+v, want a replay of %s", replayed, first.SessionID)
+	}
+	if err := svc.Close(ctx, first.SessionID); err != nil {
+		t.Fatalf("Close A: %v", err)
+	}
+	if _, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "live-b"}); err != nil {
+		t.Fatalf("Start B after A closed: %v", err)
+	}
+	// The evicted record ends the promise: retrying A is now a
+	// new creation, and it is rejected while B's live record
+	// holds the only slot.
+	if _, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "live-a"}); !hasCode(err, CodeCapacityExceeded) {
+		t.Fatalf("retry A while B is live = %v, want capacity_exceeded for the new creation", err)
+	}
+	// Once B closes, its dead record is evicted and retrying A
+	// creates a fresh session instead of replaying the closed one.
+	second, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "live-b"})
+	if err != nil {
+		t.Fatalf("replay B: %v", err)
+	}
+	if err := svc.Close(ctx, second.SessionID); err != nil {
+		t.Fatalf("Close B: %v", err)
+	}
+	fresh, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "live-a"})
+	if err != nil {
+		t.Fatalf("retry A after eviction: %v", err)
+	}
+	if fresh.SessionID == first.SessionID {
+		t.Fatalf("retry A after eviction returned the closed session %q", fresh.SessionID)
+	}
+}
+
+// At the default creation bound, a long-lived first session
+// survives enough other start/close cycles to fill the bound and
+// its retry still replays it: only removed sessions' records are
+// evicted.
+func TestStartCreationLiveRecordSurvivesCycles(t *testing.T) {
+	svc, _, _, _ := testService(t, Config{})
+	ctx := context.Background()
+	first, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "live-first"})
+	if err != nil {
+		t.Fatalf("Start first: %v", err)
+	}
+	for i := 0; i < DefaultMaxCreationRecords; i++ {
+		res, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "cycle-" + itoa(i)})
+		if err != nil {
+			t.Fatalf("cycle %d Start: %v", i, err)
+		}
+		if err := svc.Close(ctx, res.SessionID); err != nil {
+			t.Fatalf("cycle %d Close: %v", i, err)
+		}
+	}
+	replayed, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "live-first"})
+	if err != nil {
+		t.Fatalf("retry first: %v", err)
+	}
+	if replayed.SessionID != first.SessionID {
+		t.Fatalf("retry first created %q, want a replay of %q", replayed.SessionID, first.SessionID)
+	}
+}
+
+// A creation replay during a blocked cleanup reports
+// session_closed, never a successful creation for a fenced
+// session.
+func TestStartReplayDuringBlockedCleanup(t *testing.T) {
+	svc, _, dlg, _ := testService(t, Config{})
+	ctx := context.Background()
+	res, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "replay-blocked"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	dlg.mu.Lock()
+	dlg.blockClose = make(chan struct{})
+	dlg.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- svc.Close(ctx, res.SessionID) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		dlg.mu.Lock()
+		blocked := dlg.closeCalls == 1
+		dlg.mu.Unlock()
+		if blocked {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("cleanup was not entered")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "replay-blocked"}); !hasCode(err, CodeSessionClosed) {
+		t.Fatalf("replay during blocked cleanup = %v, want session_closed", err)
+	}
+	dlg.mu.Lock()
+	close(dlg.blockClose)
+	dlg.mu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if dlg.closeCount() != 1 {
+		t.Fatalf("close calls = %d, want 1", dlg.closeCount())
+	}
+	if _, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "replay-blocked"}); !hasCode(err, CodeSessionClosed) {
+		t.Fatalf("replay after close = %v, want session_closed", err)
+	}
+}
+
+// A generator returning the same dialogue identity for two
+// sessions is rejected: no two sessions share one dialogue
+// identity.
+func TestSessionIDDialogueCollision(t *testing.T) {
+	fix := loadFixture(t)
+	reader := newFakeRevisionReader()
+	reader.put(&Revision{WorkID: "work_1", RevisionID: "rev_1", Definition: fix.def})
+	var calls int
+	var idMu sync.Mutex
+	svc, err := NewService(reader, Config{
+		Clock:    newFakeClock().Now,
+		Catalog:  fix.catalog,
+		Dialogue: newFakeDialogue(),
+		NewSessionID: func() (string, error) {
+			idMu.Lock()
+			defer idMu.Unlock()
+			calls++
+			switch calls {
+			case 1:
+				return "play-A", nil
+			case 2:
+				return "dlg-X", nil
+			default:
+				// Every later pair reuses the dialogue identity.
+				if calls%2 == 1 {
+					return "play-B", nil
+				}
+				return "dlg-X", nil
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if _, err := svc.Start(context.Background(), StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "col-1"}); err != nil {
+		t.Fatalf("first Start: %v", err)
+	}
+	if _, err := svc.Start(context.Background(), StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "col-2"}); !hasCode(err, CodeExecutionFailed) {
+		t.Fatalf("second Start sharing a dialogue identity = %v, want execution_failed", err)
+	}
+	if got := len(svc.sessions); got != 1 {
+		t.Fatalf("sessions = %d, want 1", got)
+	}
+}
+
+// Cross-kind collisions are rejected both ways: a new play ID
+// equal to an existing dialogue ID, and a new dialogue ID equal
+// to an existing play ID.
+func TestSessionIDCrossKindCollision(t *testing.T) {
+	scripted := func(t *testing.T, playVal, dlgVal string) *Service {
+		t.Helper()
+		fix := loadFixture(t)
+		reader := newFakeRevisionReader()
+		reader.put(&Revision{WorkID: "work_1", RevisionID: "rev_1", Definition: fix.def})
+		var calls int
+		var idMu sync.Mutex
+		svc, err := NewService(reader, Config{
+			Clock:    newFakeClock().Now,
+			Catalog:  fix.catalog,
+			Dialogue: newFakeDialogue(),
+			NewSessionID: func() (string, error) {
+				idMu.Lock()
+				defer idMu.Unlock()
+				calls++
+				switch calls {
+				case 1:
+					return "play-A", nil
+				case 2:
+					return "dlg-X", nil
+				default:
+					if calls%2 == 1 {
+						return playVal, nil
+					}
+					return dlgVal, nil
+				}
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		return svc
+	}
+	for _, tc := range []struct {
+		name    string
+		playVal string
+		dlgVal  string
+	}{
+		{"play equals dialogue", "dlg-X", "play-9"},
+		{"dialogue equals play", "play-9", "play-A"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := scripted(t, tc.playVal, tc.dlgVal)
+			ctx := context.Background()
+			if _, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "cross-1"}); err != nil {
+				t.Fatalf("first Start: %v", err)
+			}
+			if _, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "cross-2"}); !hasCode(err, CodeExecutionFailed) {
+				t.Fatalf("second Start with a cross-kind collision = %v, want execution_failed", err)
+			}
+		})
+	}
+}
+
+// A retained closed creation record blocks reuse of its session
+// IDs: a later creation that would reuse the closed session's
+// play ID fails, and the retained record still reports the closed
+// outcome for the original request.
+func TestSessionIDClosedCreationRecordBlocksReuse(t *testing.T) {
+	fix := loadFixture(t)
+	reader := newFakeRevisionReader()
+	reader.put(&Revision{WorkID: "work_1", RevisionID: "rev_1", Definition: fix.def})
+	var calls int
+	var idMu sync.Mutex
+	svc, err := NewService(reader, Config{
+		Clock:    newFakeClock().Now,
+		Catalog:  fix.catalog,
+		Dialogue: newFakeDialogue(),
+		NewSessionID: func() (string, error) {
+			idMu.Lock()
+			defer idMu.Unlock()
+			calls++
+			switch calls {
+			case 1:
+				return "play-A", nil
+			case 2:
+				return "dlg-A", nil
+			default:
+				// The first 8 attempts reuse the closed play ID;
+				// later calls mint fresh IDs.
+				if calls <= 18 {
+					if calls%2 == 1 {
+						return "play-A", nil
+					}
+					return "dlg-B", nil
+				}
+				if calls%2 == 1 {
+					return "play-" + itoa(calls), nil
+				}
+				return "dlg-" + itoa(calls), nil
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	ctx := context.Background()
+	first, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "reuse-1"})
+	if err != nil {
+		t.Fatalf("first Start: %v", err)
+	}
+	if err := svc.Close(ctx, first.SessionID); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "reuse-2"}); !hasCode(err, CodeExecutionFailed) {
+		t.Fatalf("Start reusing a retained closed play ID = %v, want execution_failed", err)
+	}
+	if _, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "reuse-1"}); !hasCode(err, CodeSessionClosed) {
+		t.Fatalf("replay of the closed creation = %v, want session_closed", err)
+	}
+	if _, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "reuse-3"}); err != nil {
+		t.Fatalf("Start with fresh IDs: %v", err)
+	}
+}
+
+// White-box: replayCreation verifies the looked-up session's
+// dialogue identity against the record. A record pointing at a
+// session whose dialogue identity differs reports session_closed
+// instead of resolving to the wrong session.
+func TestReplayCreationVerifiesDialogueIdentity(t *testing.T) {
+	svc, _, _, _ := testService(t, Config{})
+	ctx := context.Background()
+	res, err := svc.Start(ctx, StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "verify-1"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	rec := svc.creations["verify-1"]
+	if rec == nil || rec.sessionID != res.SessionID {
+		t.Fatalf("creation record = %+v, want the record for %s", rec, res.SessionID)
+	}
+	rec.dialogueID = "dlg-other"
+	if _, err := svc.replayCreation(ctx, rec); !hasCode(err, CodeSessionClosed) {
+		t.Fatalf("replay with a mismatched dialogue identity = %v, want session_closed", err)
+	}
+}

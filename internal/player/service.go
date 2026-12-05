@@ -24,9 +24,11 @@ import (
 //     with the same request ID cannot both pass the creation
 //     replay check. It is the outermost lock: it may be held
 //     while taking the service mutex, never the reverse.
+//     Creation records are guarded by createMu; the reservation
+//     and ID allocation below also read the registry maps, so
+//     they take the service mutex while holding createMu.
 //   - The service mutex protects the registry maps (sessions,
-//     fenced) only. Creation records are guarded by createMu.
-//     The service mutex is never taken while holding a session
+//     fenced) only. It is never taken while holding a session
 //     gate, and the gate is never taken while holding it:
 //     lookup releases it before any gate operation.
 //   - A session gate serializes that session's operations. The
@@ -95,9 +97,13 @@ type StartResult struct {
 // retained and after close, so a retry after response loss
 // reports the closed outcome instead of resurrecting the session.
 // Eviction ends the deduplication promise for that request ID.
+// The dialogue ID is retained alongside the play ID so a replay
+// can verify the looked-up session is the one this record
+// created: a reused play ID must never resolve to a new session.
 type creationRecord struct {
 	fingerprint string
 	sessionID   string
+	dialogueID  string
 }
 
 // creationFingerprint is the deterministic fingerprint of a
@@ -150,7 +156,7 @@ func (s *Service) Start(ctx context.Context, req StartRequest) (*StartResult, er
 		if rec.fingerprint != fingerprint {
 			return nil, errOperation(CodeIdempotencyConflict, "requestId %q was used with a different work or revision", req.RequestID)
 		}
-		return s.replayCreation(rec)
+		return s.replayCreation(ctx, rec)
 	}
 	rev, err := s.reader.ReadRevision(ctx, req.WorkID, req.RevisionID)
 	if err != nil {
@@ -190,6 +196,17 @@ func (s *Service) Start(ctx context.Context, req StartRequest) (*StartResult, er
 	if err != nil {
 		return nil, err
 	}
+	// Reserve a creation retry record slot before publishing: a
+	// live session's record is never evicted, so when every slot
+	// belongs to a retained session the creation is rejected and
+	// nothing is published. The reservation is held under
+	// createMu until storeCreation below, so no other Start can
+	// consume the slot in between. Reserving evicts nothing, so
+	// a creation that fails after this point leaves other
+	// requests' records untouched.
+	if !s.reserveCreationSlot() {
+		return nil, errRequest(CodeCapacityExceeded, "creation record capacity %d reached", s.cfg.MaxCreationRecords)
+	}
 	now := s.cfg.Clock()
 	s.mu.Lock()
 	if len(s.sessions)+len(s.fenced) >= s.cfg.MaxSessions {
@@ -217,7 +234,7 @@ func (s *Service) Start(ctx context.Context, req StartRequest) (*StartResult, er
 	}
 	s.sessions[playID] = sess
 	s.mu.Unlock()
-	s.storeCreation(req.RequestID, fingerprint, playID)
+	s.storeCreation(req.RequestID, fingerprint, playID, dialogueID)
 
 	return &StartResult{
 		SessionID:         playID,
@@ -232,12 +249,52 @@ func (s *Service) Start(ctx context.Context, req StartRequest) (*StartResult, er
 // replayCreation returns the original outcome of a creation
 // request: the original session identities and the initial view
 // rebuilt from the pinned definition. A session that is gone or
-// fenced reports session_closed rather than resurrecting.
-func (s *Service) replayCreation(rec *creationRecord) (*StartResult, error) {
+// fenced reports session_closed rather than resurrecting. The
+// lifecycle is rechecked coherently with cleanup and idle expiry:
+// a closing session reports session_closed, an uncertain one
+// outcome_unavailable, and an idle session is expired first, so a
+// creation replay never returns a usable view of a session no
+// operation may use. The looked-up session's dialogue identity
+// must match the record: a reused play ID never resolves to a new
+// session. A competing operation in flight returns busy; the
+// caller may retry the same request ID.
+func (s *Service) replayCreation(ctx context.Context, rec *creationRecord) (*StartResult, error) {
 	sess, status := s.lookup(rec.sessionID)
 	switch status {
 	case lookupNotFound, lookupFenced:
 		return nil, errRequest(CodeSessionClosed, "session %q is closed", rec.sessionID)
+	}
+	if sess.dialogueSessionID != rec.dialogueID {
+		return nil, errRequest(CodeSessionClosed, "session %q is closed", rec.sessionID)
+	}
+	if !sess.gate.TryLock() {
+		// Busy: distinguish a cleanup in flight (or a fenced,
+		// closed or uncertain session) from a plain in-flight
+		// operation, using the lifecycle flags under the session
+		// mutex. Only a live session with an operation in flight
+		// reports busy.
+		closed, fenced, uncertain := sess.lifecycleState()
+		if closed {
+			return nil, errRequest(CodeSessionNotFound, "session %q does not exist", sess.id)
+		}
+		if fenced || sess.isClosing() {
+			return nil, errRequest(CodeSessionClosed, "session %q is closed for cleanup", sess.id)
+		}
+		if uncertain {
+			return nil, errRequest(CodeOutcomeUnavailable, "session %q has an unreconciled dialogue outcome", sess.id)
+		}
+		return nil, errOperation(CodeBusy, "session %q has an operation in flight", sess.id)
+	}
+	// expireIfIdle returns nil with the gate held, or an error
+	// with the gate released (cleanup ran or the session was
+	// already closed/fenced). An uncertain session is never
+	// expired: it returns nil and is fenced by the check below.
+	if err := s.expireIfIdle(ctx, sess); err != nil {
+		return nil, err
+	}
+	defer sess.gate.Unlock()
+	if _, _, uncertain := sess.lifecycleState(); uncertain {
+		return nil, errRequest(CodeOutcomeUnavailable, "session %q has an unreconciled dialogue outcome", sess.id)
 	}
 	values, err := sess.def.DefaultValues()
 	if err != nil {
@@ -262,20 +319,63 @@ func (s *Service) replayCreation(rec *creationRecord) (*StartResult, error) {
 	}, nil
 }
 
-// storeCreation retains a creation retry record, evicting the
-// oldest when the bound is reached. The caller must hold
-// createMu. Eviction ends the deduplication promise for that
-// request ID (D7 section 4).
-func (s *Service) storeCreation(requestID, fingerprint, sessionID string) {
+// reserveCreationSlot reports whether a slot is available for a
+// new creation record: room below the bound, or a dead record
+// that storeCreation may evict. It evicts nothing itself, so a
+// creation that fails after reserving leaves other requests'
+// records untouched. The caller must hold createMu. The slot
+// stays reserved until the caller stores the record: creation
+// runs under createMu, so no other Start can consume it, and a
+// dead record stays dead — sessions leave the maps only through
+// close or expiry, never re-enter them.
+func (s *Service) reserveCreationSlot() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.creationOrder) < s.cfg.MaxCreationRecords {
+		return true
+	}
+	for _, id := range s.creationOrder {
+		rec := s.creations[id]
+		if _, ok := s.sessions[rec.sessionID]; ok {
+			continue
+		}
+		if _, ok := s.fenced[rec.sessionID]; ok {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// storeCreation retains a creation retry record in the slot
+// reserved by reserveCreationSlot, evicting one removed
+// session's record when the bound is reached. The caller must
+// hold createMu, must have reserved a slot, and must call it
+// only after the session is published, so a failed creation
+// never leaves a record behind. A live, fenced or uncertain
+// session's record is never evicted. Eviction ends the
+// deduplication promise for that request ID (D7 section 4).
+func (s *Service) storeCreation(requestID, fingerprint, sessionID, dialogueID string) {
 	if _, ok := s.creations[requestID]; ok {
 		return
 	}
-	for len(s.creationOrder) >= s.cfg.MaxCreationRecords {
-		oldest := s.creationOrder[0]
-		s.creationOrder = s.creationOrder[1:]
-		delete(s.creations, oldest)
+	if len(s.creationOrder) >= s.cfg.MaxCreationRecords {
+		s.mu.Lock()
+		for i, id := range s.creationOrder {
+			rec := s.creations[id]
+			if _, ok := s.sessions[rec.sessionID]; ok {
+				continue
+			}
+			if _, ok := s.fenced[rec.sessionID]; ok {
+				continue
+			}
+			s.creationOrder = append(s.creationOrder[:i], s.creationOrder[i+1:]...)
+			delete(s.creations, id)
+			break
+		}
+		s.mu.Unlock()
 	}
-	s.creations[requestID] = &creationRecord{fingerprint: fingerprint, sessionID: sessionID}
+	s.creations[requestID] = &creationRecord{fingerprint: fingerprint, sessionID: sessionID, dialogueID: dialogueID}
 	s.creationOrder = append(s.creationOrder, requestID)
 }
 
@@ -285,8 +385,14 @@ func (s *Service) storeCreation(requestID, fingerprint, sessionID string) {
 const maxSessionIDAttempts = 8
 
 // allocateSessionIDsLocked allocates a fresh play ID and dialogue
-// ID that are non-empty, distinct and unused in either registry
-// map. The caller must hold the service mutex.
+// ID that are non-empty, distinct and unused. The caller must hold
+// the service mutex and createMu (creation records are read too).
+// Each candidate is checked against every retained session's play
+// ID and dialogue identity in both registry maps, and against the
+// play and dialogue IDs held in retained creation records, so no
+// identity is ever reused while any record retains it — including
+// cross-kind collisions, where a new play ID equals an existing
+// dialogue ID or vice versa.
 func (s *Service) allocateSessionIDsLocked() (playID, dialogueID string, err error) {
 	for i := 0; i < maxSessionIDAttempts; i++ {
 		play, err := s.cfg.NewSessionID()
@@ -300,21 +406,42 @@ func (s *Service) allocateSessionIDsLocked() (playID, dialogueID string, err err
 		if play == "" || dlg == "" || play == dlg {
 			continue
 		}
-		if _, ok := s.sessions[play]; ok {
-			continue
-		}
-		if _, ok := s.fenced[play]; ok {
-			continue
-		}
-		if _, ok := s.sessions[dlg]; ok {
-			continue
-		}
-		if _, ok := s.fenced[dlg]; ok {
+		if s.sessionIDInUseLocked(play) || s.sessionIDInUseLocked(dlg) {
 			continue
 		}
 		return play, dlg, nil
 	}
 	return "", "", errCandidate(CodeExecutionFailed, "session ID cannot be allocated without collision")
+}
+
+// sessionIDInUseLocked reports whether id is already in use as a
+// play or dialogue identity: a key or dialogue identity of any
+// retained session in either registry map, or a play or dialogue
+// ID held in any retained creation record. The caller must hold
+// the service mutex and createMu.
+func (s *Service) sessionIDInUseLocked(id string) bool {
+	if _, ok := s.sessions[id]; ok {
+		return true
+	}
+	if _, ok := s.fenced[id]; ok {
+		return true
+	}
+	for _, sess := range s.sessions {
+		if sess.dialogueSessionID == id {
+			return true
+		}
+	}
+	for _, sess := range s.fenced {
+		if sess.dialogueSessionID == id {
+			return true
+		}
+	}
+	for _, rec := range s.creations {
+		if rec.sessionID == id || rec.dialogueID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // SessionSnapshot is a coherent committed snapshot of one session

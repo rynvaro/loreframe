@@ -260,24 +260,20 @@ func (s *Service) SendMessage(ctx context.Context, sessionID string, req SendMes
 	page, ok := sess.def.Pages[state.CurrentPageID]
 	if !ok {
 		err := errCandidate(CodeExecutionFailed, "current page %q does not exist", state.CurrentPageID)
-		s.recordFailure(sess, req.RequestID, err)
-		return nil, err
+		return nil, s.recordFailure(sess, req.RequestID, err)
 	}
 	if page.Layout.Kind != work.LayoutChat {
 		err := errOperation(CodeActionNotAllowed, "only chat layouts admit player messages")
-		s.recordFailure(sess, req.RequestID, err)
-		return nil, err
+		return nil, s.recordFailure(sess, req.RequestID, err)
 	}
 	characterID := page.Layout.CharacterID
 	if _, ok := sess.def.Characters[characterID]; !ok {
 		err := errCandidate(CodeExecutionFailed, "character %q does not exist", characterID)
-		s.recordFailure(sess, req.RequestID, err)
-		return nil, err
+		return nil, s.recordFailure(sess, req.RequestID, err)
 	}
 	if req.ExpectedStateSequence != state.StateSequence {
 		err := errOperation(CodeStaleState, "expected state sequence %d, current is %d", req.ExpectedStateSequence, state.StateSequence)
-		s.recordFailure(sess, req.RequestID, err)
-		return nil, err
+		return nil, s.recordFailure(sess, req.RequestID, err)
 	}
 	snap := &TurnSnapshot{
 		PlaySessionID:     sess.id,
@@ -306,8 +302,7 @@ func (s *Service) SendMessage(ctx context.Context, sessionID string, req SendMes
 	}
 	if reply == nil {
 		err := errCandidate(CodeModelFailed, "dialogue turn failed")
-		s.recordFailure(sess, req.RequestID, err)
-		return nil, err
+		return nil, s.recordFailure(sess, req.RequestID, err)
 	}
 	// The full outcome must fit the retained record budget. If it
 	// does not, record a bounded capacity outcome instead of the
@@ -319,16 +314,14 @@ func (s *Service) SendMessage(ctx context.Context, sessionID string, req SendMes
 	}
 	if _, err := prospective.retainedJSON(); err != nil {
 		err := errCandidate(CodeExecutionFailed, "dialogue outcome cannot be serialized: %v", err)
-		s.recordFailure(sess, req.RequestID, err)
-		return nil, err
+		return nil, s.recordFailure(sess, req.RequestID, err)
 	}
 	sess.mu.Lock()
 	fits := sess.recordBytes+prospective.recordBytes() <= s.cfg.MaxSessionRecordBytes
 	sess.mu.Unlock()
 	if !fits {
 		err := errOperation(CodeCapacityExceeded, "request record byte capacity %d reached", s.cfg.MaxSessionRecordBytes)
-		s.recordFailure(sess, req.RequestID, err)
-		return nil, err
+		return nil, s.recordFailure(sess, req.RequestID, err)
 	}
 	sess.mu.Lock()
 	if rec, ok := sess.records[req.RequestID]; ok {
@@ -375,11 +368,23 @@ func (s *Service) replayDialogue(sess *Session, requestID, input string, reply *
 	}, nil
 }
 
+// uncertainOutcomeError is the fixed bounded diagnostic for an
+// unreconciled dialogue outcome. It is the same on the first
+// response and on replay; it never carries provider detail. The
+// admission reservation covers this outcome in full (see
+// minimalOutcomeBytes), so it is stored untruncated.
+func uncertainOutcomeError() *RuntimeError {
+	return errCandidate(CodeOutcomeUnavailable, "dialogue outcome is uncertain; the turn must be reconciled before new operations")
+}
+
 // recordDialogueError records a dialogue turn failure and returns
-// the error to report. A typed uncertain error is recorded as an
-// uncertain outcome and fences the session until T10
-// reconciliation; it is never re-executed. Any other error is a
-// confirmed failure, recorded like any admitted operation.
+// the bounded diagnostic that is also replayed. A typed uncertain
+// error is recorded as an uncertain outcome and fences the session
+// until T10 reconciliation; it is never re-executed. Any other
+// error is a confirmed failure, recorded like any admitted
+// operation. Both paths finalize through the single bounded
+// record path (finalizeFailure), so a stored record never
+// exceeds the session record byte budget.
 //
 // Extension point (T10): reconciliation verifies the actual Axiom
 // Run terminal state for the recorded turn and either replaces the
@@ -387,25 +392,21 @@ func (s *Service) replayDialogue(sess *Session, requestID, input string, reply *
 // fence. Nothing here invents a terminal Run status.
 func (s *Service) recordDialogueError(sess *Session, requestID string, err error) error {
 	if isUncertainDialogueError(err) {
-		uncertainErr := errCandidate(CodeOutcomeUnavailable, "dialogue outcome is uncertain; the turn must be reconciled before new operations")
-		sess.mu.Lock()
-		if rec, ok := sess.records[requestID]; ok {
-			rec.done = true
-			rec.err = uncertainErr
-			rec.uncertain = true
-			sess.recordBytes += rec.recordBytes()
-		}
-		sess.uncertain = true
-		sess.touch(s.cfg.Clock())
-		sess.mu.Unlock()
-		return uncertainErr
+		return s.recordUncertain(sess, requestID)
 	}
 	modelErr := errCandidate(CodeModelFailed, "dialogue turn failed")
 	if re, ok := err.(*RuntimeError); ok {
 		modelErr = re
 	}
-	s.recordFailure(sess, requestID, modelErr)
-	return modelErr
+	return s.recordFailure(sess, requestID, modelErr)
+}
+
+// recordUncertain finalizes an uncertain dialogue outcome through
+// the same bounded failure path as confirmed failures and fences
+// the session until T10 reconciliation. The recorded outcome is
+// the fixed bounded diagnostic; the turn is never re-executed.
+func (s *Service) recordUncertain(sess *Session, requestID string) *RuntimeError {
+	return s.finalizeFailure(sess, requestID, uncertainOutcomeError(), true)
 }
 
 // isUncertainDialogueError reports whether a SendTurn error means

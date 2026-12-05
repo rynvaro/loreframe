@@ -353,7 +353,10 @@ func TestDialogueCancelledWaitIsUncertain(t *testing.T) {
 // A reply that does not fit the retained record budget is recorded
 // as a bounded capacity outcome, never re-run.
 func TestDialogueLargeReplyBoundedCapacity(t *testing.T) {
-	svc, _, dlg, _ := testService(t, Config{MaxSessionRecordBytes: 256})
+	// 512 admits the turn: the reservation covers the larger
+	// uncertain fallback (about 260 bytes for this request), and
+	// the 1000-byte reply still does not fit.
+	svc, _, dlg, _ := testService(t, Config{MaxSessionRecordBytes: 512})
 	res := mustStart(t, svc, "work_1", "rev_1")
 	dlg.mu.Lock()
 	dlg.replyText = strings.Repeat("x", 1000)
@@ -378,7 +381,9 @@ func TestDialogueLargeReplyBoundedCapacity(t *testing.T) {
 // Repeated validation rejections consume no record budget: a valid
 // turn still fits afterwards.
 func TestDialogueInvalidRequestsConsumeNoBudget(t *testing.T) {
-	svc, _, dlg, _ := testService(t, Config{MaxSessionRecordBytes: 256})
+	// 512 admits the valid turn: the reservation covers the larger
+	// uncertain fallback (about 260 bytes for this request).
+	svc, _, dlg, _ := testService(t, Config{MaxSessionRecordBytes: 512})
 	res := mustStart(t, svc, "work_1", "rev_1")
 	for i := 0; i < 10; i++ {
 		if _, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "bad", ExpectedStateSequence: 0, Input: ""}); !hasCode(err, CodeInvalidInput) {
@@ -392,8 +397,10 @@ func TestDialogueInvalidRequestsConsumeNoBudget(t *testing.T) {
 }
 
 // A recorded failure message is truncated to the remaining budget
-// on retention, while the live error keeps the full message.
-// White-box: recordFailure is fed a long error directly.
+// on retention, and the first response returns the same bounded
+// diagnostic as a same-ID retry: the live error no longer keeps
+// the full message. White-box: recordFailure is fed a long error
+// directly.
 func TestDialogueRecordedFailureMessageTruncated(t *testing.T) {
 	svc, _, _, _ := testService(t, Config{MaxSessionRecordBytes: 300})
 	res := mustStart(t, svc, "work_1", "rev_1")
@@ -405,11 +412,7 @@ func TestDialogueRecordedFailureMessageTruncated(t *testing.T) {
 	sess.records["r-1"] = &requestRecord{kind: requestKindDialogue, requestID: "r-1", payload: dialoguePayload(SendMessageRequest{RequestID: "r-1", ExpectedStateSequence: 0, Input: "hello"})}
 	sess.mu.Unlock()
 	long := errors.New(strings.Repeat("y", 2000))
-	svc.recordFailure(sess, "r-1", long)
-	// The live error keeps the full message.
-	if len(long.Error()) < 2000 {
-		t.Fatalf("live error = %d bytes, want the full message retained", len(long.Error()))
-	}
+	bounded := svc.recordFailure(sess, "r-1", long)
 	sess.mu.Lock()
 	rec := sess.records["r-1"]
 	used := sess.recordBytes
@@ -425,5 +428,88 @@ func TestDialogueRecordedFailureMessageTruncated(t *testing.T) {
 	}
 	if !strings.HasSuffix(rec.err.Message, "…(truncated)") {
 		t.Fatalf("retained message = %q, want the truncation marker", rec.err.Message)
+	}
+	// The first response carries the same bounded diagnostic as
+	// the stored record, not the full input message.
+	if bounded == nil || bounded.Message != rec.err.Message || bounded.Code != rec.err.Code || bounded.Phase != rec.err.Phase {
+		t.Fatalf("returned error = %+v, want the stored bounded diagnostic %+v", bounded, rec.err)
+	}
+}
+
+// An uncertain turn fits the admission reservation exactly: the
+// reservation covers the larger uncertain fallback, so the stored
+// record never exceeds the budget, and the first response carries
+// the same fixed bounded diagnostic as the replay.
+func TestDialogueUncertainFitsReservedBudget(t *testing.T) {
+	req := SendMessageRequest{RequestID: "u-1", ExpectedStateSequence: 0, Input: "hi"}
+	budget := minimalOutcomeBytes(requestKindDialogue, req.RequestID, dialoguePayload(req))
+	svc, _, dlg, _ := testService(t, Config{MaxSessionRecordBytes: budget})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	dlg.mu.Lock()
+	dlg.sendErr = errCandidate(CodeOutcomeUnavailable, "run outcome unknown")
+	dlg.mu.Unlock()
+	_, firstErr := svc.SendMessage(context.Background(), res.SessionID, req)
+	if !hasCode(firstErr, CodeOutcomeUnavailable) {
+		t.Fatalf("first err = %v, want outcome_unavailable", firstErr)
+	}
+	if got := firstErr.(*RuntimeError).Message; got != uncertainOutcomeError().Message {
+		t.Fatalf("first message = %q, want the fixed bounded diagnostic %q", got, uncertainOutcomeError().Message)
+	}
+	if strings.HasSuffix(firstErr.(*RuntimeError).Message, "…(truncated)") {
+		t.Fatalf("first message = %q, want it untruncated at the exact reservation", firstErr.(*RuntimeError).Message)
+	}
+	sess, status := svc.lookup(res.SessionID)
+	if status != lookupOK {
+		t.Fatalf("lookup status = %v, want ok", status)
+	}
+	sess.mu.Lock()
+	used := sess.recordBytes
+	rec := sess.records["u-1"]
+	sess.mu.Unlock()
+	if used > budget {
+		t.Fatalf("stored record bytes = %d, budget = %d", used, budget)
+	}
+	if rec == nil || rec.err == nil || rec.err.Message != firstErr.(*RuntimeError).Message {
+		t.Fatalf("stored record = %+v, want the same bounded diagnostic as the first response", rec)
+	}
+	_, retryErr := svc.SendMessage(context.Background(), res.SessionID, req)
+	if !hasCode(retryErr, CodeOutcomeUnavailable) {
+		t.Fatalf("retry err = %v, want the recorded outcome_unavailable", retryErr)
+	}
+	if retryErr.(*RuntimeError).Message != firstErr.(*RuntimeError).Message {
+		t.Fatalf("retry message = %q, want %q", retryErr.(*RuntimeError).Message, firstErr.(*RuntimeError).Message)
+	}
+	if dlg.calls() != 1 {
+		t.Fatalf("dialogue calls = %d, want 1 (never re-executed)", dlg.calls())
+	}
+}
+
+// A confirmed failure with a long provider message returns the
+// same bounded diagnostic on the first response and on replay.
+func TestDialogueFailureSameBoundedDiagnostic(t *testing.T) {
+	svc, _, dlg, _ := testService(t, Config{MaxSessionRecordBytes: 300})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	dlg.mu.Lock()
+	dlg.sendErr = errCandidate(CodeModelFailed, "%s", strings.Repeat("z", 2000))
+	dlg.mu.Unlock()
+	req := SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"}
+	_, firstErr := svc.SendMessage(context.Background(), res.SessionID, req)
+	if !hasCode(firstErr, CodeModelFailed) {
+		t.Fatalf("first err = %v, want model_failed", firstErr)
+	}
+	_, retryErr := svc.SendMessage(context.Background(), res.SessionID, req)
+	if !hasCode(retryErr, CodeModelFailed) {
+		t.Fatalf("retry err = %v, want the recorded model_failed", retryErr)
+	}
+	first := firstErr.(*RuntimeError)
+	retry := retryErr.(*RuntimeError)
+	if first.Message != retry.Message || first.Code != retry.Code || first.Phase != retry.Phase {
+		t.Fatalf("first = %+v, retry = %+v, want the same bounded diagnostic", first, retry)
+	}
+	if !strings.HasSuffix(first.Message, "…(truncated)") {
+		t.Fatalf("first message = %q, want the truncation marker", first.Message)
+	}
+	if dlg.calls() != 1 {
+		t.Fatalf("dialogue calls = %d, want 1 (never re-executed)", dlg.calls())
 	}
 }

@@ -230,19 +230,37 @@ func (r *requestRecord) recordBytes() int {
 	return r.recordBytesFloor()
 }
 
-// minimalOutcomeBytes measures the smallest terminal outcome this
-// request can retain: its identity and payload plus a short fixed
-// failure. Admission reserves this much before creating the
-// record, so a confirmed failure always fits afterwards.
+// minimalOutcomeBytes measures the largest bounded fallback
+// outcome this request can retain: its identity and payload plus
+// a short fixed failure. Admission reserves this much before
+// creating the record, so a confirmed failure always fits
+// afterwards. For dialogue the uncertain fallback is larger than
+// the capacity fallback (longer fixed message plus the uncertain
+// flag), so the reservation covers the maximum of both; an
+// uncertain turn then fits without truncation.
 func minimalOutcomeBytes(kind requestKind, requestID, payload string) int {
-	rec := &requestRecord{
+	capacity := &requestRecord{
 		kind:      kind,
 		requestID: requestID,
 		payload:   payload,
 		done:      true,
 		err:       &RuntimeError{Code: CodeCapacityExceeded, Phase: work.PhaseOperation, Message: "capacity exceeded"},
 	}
-	return rec.recordBytes()
+	n := capacity.recordBytes()
+	if kind == requestKindDialogue {
+		uncertain := &requestRecord{
+			kind:      kind,
+			requestID: requestID,
+			payload:   payload,
+			done:      true,
+			err:       uncertainOutcomeError(),
+			uncertain: true,
+		}
+		if u := uncertain.recordBytes(); u > n {
+			n = u
+		}
+	}
+	return n
 }
 
 // sessionState is the mutable gameplay state of one session. It is
@@ -260,11 +278,14 @@ type sessionState struct {
 // between sessions.
 //
 // Concurrency: gate is the exclusive logical operation gate (one
-// admitted operation per session; competing operations return busy)
-// and is never held across model I/O. mu protects the mutable
-// fields and is only held for short critical sections. Lock order
-// is always gate, then mu; the service mutex is never taken while
-// holding the gate, and the gate is never taken while holding mu.
+// admitted operation per session; competing operations return busy).
+// The gate is held across model I/O by design: it serializes the
+// session while a turn is in flight, so no second operation can
+// start until the turn outcome is recorded. mu protects the mutable
+// fields and is only held for short critical sections, never across
+// model I/O. Lock order is always gate, then mu; the service mutex
+// is never taken while holding the gate, and the gate is never
+// taken while holding mu.
 //
 // Lifecycle flags (closing, cleanupFailed, closed, uncertain) are
 // written only while holding the gate (and under mu, so a reader

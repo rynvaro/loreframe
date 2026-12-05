@@ -135,8 +135,7 @@ func (s *Service) Activate(ctx context.Context, sessionID string, req ActivateRe
 	// is not held during this work.
 	result, err := s.executeAction(sess, before, req)
 	if err != nil {
-		s.recordFailure(sess, req.RequestID, err)
-		return nil, err
+		return nil, s.recordFailure(sess, req.RequestID, err)
 	}
 	return result, nil
 }
@@ -172,27 +171,47 @@ func actionPayload(req ActivateRequest) string {
 	return string(data)
 }
 
-// recordFailure retains the terminal outcome of a confirmed
-// failure. The caller must not hold the session mutex. The
-// retained message is bounded: it is truncated to fit the
-// remaining record byte budget (the admission reservation
+// finalizeFailure stores the terminal failure outcome of an
+// admitted request and returns the bounded diagnostic that is also
+// replayed: the first response and a same-ID retry return the same
+// code, phase and message. The caller must not hold the session
+// mutex. The retained message is bounded: it is truncated to fit
+// the remaining record byte budget (the admission reservation
 // guarantees a minimal failure fits), so a recorded failure can
-// never push the session over its budget. The live return keeps
-// the full message; only the retained copy is truncated.
-func (s *Service) recordFailure(sess *Session, requestID string, err error) {
+// never push the session over its budget. The uncertain flag is
+// set before the message is fitted, so the measured size includes
+// it. When uncertain is true the record is marked uncertain and
+// the session is fenced until T10 reconciliation.
+func (s *Service) finalizeFailure(sess *Session, requestID string, re *RuntimeError, uncertain bool) *RuntimeError {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if rec, ok := sess.records[requestID]; ok {
+		rec.done = true
+		rec.err = &RuntimeError{Code: re.Code, Phase: re.Phase, Message: re.Message}
+		rec.uncertain = uncertain
+		rec.err.Message = fitRetainedMessage(rec, sess.recordBytes, s.cfg.MaxSessionRecordBytes)
+		sess.recordBytes += rec.recordBytes()
+		if uncertain {
+			sess.uncertain = true
+		}
+		sess.touch(s.cfg.Clock())
+		bounded := *rec.err
+		return &bounded
+	}
+	sess.touch(s.cfg.Clock())
+	bounded := *re
+	return &bounded
+}
+
+// recordFailure retains the terminal outcome of a confirmed
+// failure and returns the bounded diagnostic that is also replayed
+// on a same-ID retry. The caller must not hold the session mutex.
+func (s *Service) recordFailure(sess *Session, requestID string, err error) *RuntimeError {
 	re, ok := err.(*RuntimeError)
 	if !ok {
 		re = errCandidate(CodeExecutionFailed, "%v", err)
 	}
-	sess.mu.Lock()
-	if rec, ok := sess.records[requestID]; ok {
-		rec.done = true
-		rec.err = &RuntimeError{Code: re.Code, Phase: re.Phase, Message: re.Message}
-		rec.err.Message = fitRetainedMessage(rec, sess.recordBytes, s.cfg.MaxSessionRecordBytes)
-		sess.recordBytes += rec.recordBytes()
-	}
-	sess.touch(s.cfg.Clock())
-	sess.mu.Unlock()
+	return s.finalizeFailure(sess, requestID, re, false)
 }
 
 // fitRetainedMessage returns the longest rune-boundary prefix of

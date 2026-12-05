@@ -571,3 +571,37 @@ func TestActivateInvalidRequestsConsumeNoBudget(t *testing.T) {
 	}
 	mustActivate(t, svc, res.SessionID, visitReq(0, "a-1"))
 }
+
+// A confirmed action failure at the exact admission reservation
+// never pushes the session over its record byte budget, and the
+// first response returns the same bounded diagnostic as the
+// replay.
+func TestActionFailureFitsReservedBudget(t *testing.T) {
+	req := visitReq(5, "a-1")
+	budget := minimalOutcomeBytes(requestKindAction, req.RequestID, actionPayload(req))
+	svc, _, _, _ := testService(t, Config{MaxSessionRecordBytes: budget})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	_, firstErr := svc.Activate(context.Background(), res.SessionID, req)
+	if !hasCode(firstErr, CodeStaleState) {
+		t.Fatalf("first err = %v, want stale_state", firstErr)
+	}
+	_, retryErr := svc.Activate(context.Background(), res.SessionID, req)
+	if !hasCode(retryErr, CodeStaleState) {
+		t.Fatalf("retry err = %v, want the recorded stale_state", retryErr)
+	}
+	first := firstErr.(*RuntimeError)
+	retry := retryErr.(*RuntimeError)
+	if first.Message != retry.Message || first.Code != retry.Code || first.Phase != retry.Phase {
+		t.Fatalf("first = %+v, retry = %+v, want the same bounded diagnostic", first, retry)
+	}
+	sess, status := svc.lookup(res.SessionID)
+	if status != lookupOK {
+		t.Fatalf("lookup status = %v, want ok", status)
+	}
+	sess.mu.Lock()
+	used := sess.recordBytes
+	sess.mu.Unlock()
+	if used > budget {
+		t.Fatalf("stored record bytes = %d, budget = %d", used, budget)
+	}
+}
