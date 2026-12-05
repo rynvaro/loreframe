@@ -1,0 +1,48 @@
+.lf-app-links {
+  display: flex;
+  gap: var(--lf-space-3);
+  align-items: center;
+}
+
+.lf-app-links a,
+.lf-work-card a,
+.lf-entry-link {
+  color: var(--lf-accent);
+}
+
+.lf-app-links a[aria-current="page"] {
+  font-weight: 700;
+}
+
+.ed-body.ed-body-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ed-body.ed-body-single > main {
+  max-width: 72rem;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0 auto;
+}
+
+.lf-work-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: var(--lf-space-3);
+  list-style: none;
+  padding: 0;
+}
+
+.lf-work-card {
+  display: grid;
+  gap: var(--lf-space-2);
+}
+
+.lf-work-card svg {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 7;
+  background: var(--lf-surface-muted);
+  color: var(--lf-text-muted);
+  border-radius: var(--lf-radius-small);
+}

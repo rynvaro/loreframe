@@ -22,7 +22,7 @@ async function createWork(page: Page) {
 test("manual edit flow: create, edit, save, preview, history, restore, play", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/studio");
   await createWork(page);
 
   // The saved revision preview renders the real PageView.
@@ -63,7 +63,7 @@ test("manual edit flow: create, edit, save, preview, history, restore, play", as
 });
 
 test("theme switching keeps a dirty edit buffer", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/studio");
   await createWork(page);
 
   await page.getByRole("button", { name: "Title", exact: true }).click();
@@ -83,7 +83,7 @@ test("theme switching keeps a dirty edit buffer", async ({ page }) => {
 test("assistant is unavailable offline and manual editing still works", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/studio");
   await createWork(page);
 
   await page.getByLabel("Message to the creator").fill("make a proposal");

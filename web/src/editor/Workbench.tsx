@@ -1,3 +1,6 @@
+import { createDepartureConsent } from "../application/departure-consent";
+import type { Navigation } from "../application/navigation";
+import { useLocale } from "../application/locale";
 import { createSessionCleanup } from "../sessions/cleanup";
 // Workbench (T12, D5). The actual workbench replaces the
 // fixture-only App: creation/reopen, resource navigation, typed
@@ -69,7 +72,11 @@ interface ConfirmState {
   beforeProceed?: () => boolean;
 }
 
-export function Workbench() {
+export function Workbench({ navigation, sessionCleanup }: {
+  navigation?: Navigation;
+  sessionCleanup?: ReturnType<typeof createSessionCleanup>;
+} = {}) {
+  const { copy } = useLocale();
   const client = useMemo(() => new LoreFrameClient(), []);
   const [works, setWorks] = useState<WorkSummary[]>([]);
   const [worksCursor, setWorksCursor] = useState<string | undefined>(undefined);
@@ -87,6 +94,7 @@ export function Workbench() {
     play: FrozenRequest | null;
   }>({ creator: null, play: null });
   const playEntryRef = useRef<object | null>(null);
+  const creatorSessionRef = useRef<(() => string | null) | null>(null);
   const activePlayEntry = playEntryRef.current;
   const [coordinator] = useState(() => new WorkbenchCoordinator(client));
   const {
@@ -120,7 +128,8 @@ export function Workbench() {
   useEffect(() => {
     setAbandonArmed(false);
   }, [recovery]);
-  const [cleanup] = useState(() => createSessionCleanup(client));
+  const [localCleanup] = useState(() => createSessionCleanup(client));
+  const cleanup = sessionCleanup ?? localCleanup;
   const cleanupFailure = useSyncExternalStore(cleanup.subscribe, cleanup.getSnapshot);
   const loadWorks = useCallback(
     async (cursor?: string) => {
@@ -163,6 +172,7 @@ export function Workbench() {
   const resetEntryPresentation = useCallback(() => {
     setPlayRevisionId(null);
     playEntryRef.current = null;
+    creatorSessionRef.current = null;
     creationRisksRef.current = { creator: null, play: null };
     setConfirm(null);
   }, []);
@@ -173,31 +183,33 @@ export function Workbench() {
     resetEntryPresentation();
   }, [coordinator, resetEntryPresentation]);
 
+  const sessionConsent = useCallback((departure: "work" | "play", forRoute = false) =>
+    createDepartureConsent(() => {
+      const { creator, play } = creationRisksRef.current;
+      return {
+        requests: departure === "work" ? [creator, play] : [play],
+        sessions: forRoute ? [creatorSessionRef.current?.() ?? null, playEntryRef.current] : [],
+      };
+    }, uncertain => window.confirm(uncertain
+      ? forRoute ? copy.leaveRisk
+        : "Session creation may have succeeded. Without a returned ID, a session may remain allocated until idle expiry. Abandon the pending or unknown creation and leave?"
+      : copy.leavePlay)), [copy.leaveRisk, copy.leavePlay]);
+
   const requireClean = useCallback(
     (
       proceed: GuardProceed,
       message: string,
-      opts?: { allowSave?: boolean; headWrite?: boolean; sessionDeparture?: "work" | "play" },
+      opts?: {
+        allowSave?: boolean;
+        headWrite?: boolean;
+        sessionDeparture?: "work" | "play";
+        beforeDeparture?: () => boolean;
+      },
     ) => {
       const plan = coordinator.guard(opts?.headWrite, opts?.allowSave);
       if (!plan) return;
-      // Consent is scoped to the exact creation requests. Recheck at the
-      // continuation too, since a new request could have appeared meanwhile.
-      const approved = new Set<FrozenRequest>();
-      const beforeProceed = () => {
-        if (!opts?.sessionDeparture) return true;
-        const risks = creationRisksRef.current;
-        const requests = (opts.sessionDeparture === "work"
-          ? [risks.creator, risks.play] : [risks.play])
-          .filter((request): request is FrozenRequest =>
-            request !== null && !approved.has(request));
-        if (requests.length === 0) return true;
-        if (!window.confirm(
-          "Session creation may have succeeded. Without a returned ID, a session may remain allocated until idle expiry. Abandon the pending or unknown creation and leave?",
-        )) return false;
-        requests.forEach((request) => approved.add(request));
-        return true;
-      };
+      const consent = opts?.sessionDeparture ? sessionConsent(opts.sessionDeparture) : null;
+      const beforeProceed = () => (opts?.beforeDeparture?.() ?? true) && (consent?.confirm() ?? true);
       const guardedProceed: GuardProceed = (base) => {
         if (beforeProceed()) proceed(base);
       };
@@ -212,8 +224,27 @@ export function Workbench() {
         allowSave: plan.allowSave,
       });
     },
-    [coordinator],
+    [coordinator, sessionConsent],
   );
+
+  useEffect(() => navigation?.register({
+    prepare() {
+      const consent = sessionConsent("work", true);
+      const validate = () => coordinator.readyToLeave() && consent.coversCurrent();
+      return (proceed, isCurrent) => {
+        requireClean(() => proceed(validate), copy.leaveStudio, {
+          // Check ownership before Save/Discard runs, not just afterward.
+          beforeDeparture: () => isCurrent() && consent.confirm(),
+        });
+      };
+    },
+    warnOnUnload() {
+      return !coordinator.readyToLeave() || Boolean(
+        creationRisksRef.current.creator || creationRisksRef.current.play ||
+        creatorSessionRef.current?.() || playEntryRef.current,
+      );
+    },
+  }), [navigation, coordinator, requireClean, sessionConsent, copy.leaveStudio]);
 
   const handleProposalSaved = useCallback(
     async (gen: number, workId: string, proposalId: string) => {
@@ -346,6 +377,9 @@ export function Workbench() {
                 if (isCurrent(workGen, openWorkId)) {
                   creationRisksRef.current.creator = request;
                 }
+              }}
+              onSessionReader={(read) => {
+                if (isCurrent(workGen, openWorkId)) creatorSessionRef.current = read;
               }}
               onDirtyGuard={(proceed) =>
                 requireClean(

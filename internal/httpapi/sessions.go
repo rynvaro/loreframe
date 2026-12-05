@@ -1000,10 +1000,31 @@ func (s *Server) handlePlayTraces(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, res)
 }
 
+// applicationShellPath accepts only canonical literal application paths.
+func applicationShellPath(p string) bool {
+	if p == "/" || p == "/studio" {
+		return true
+	}
+	id, ok := strings.CutPrefix(p, "/play/")
+	return ok && work.ValidID(id)
+}
+
+// malformedApplicationPath prevents ServeMux's canonical redirect from
+// turning a malformed app path into a newly valid deep link.
+func malformedApplicationPath(decoded, escaped string) bool {
+	if applicationShellPath(escaped) {
+		return false
+	}
+	relative := strings.TrimLeft(decoded, "/")
+	return relative == "studio" || strings.HasPrefix(relative, "studio/") ||
+		strings.HasPrefix(relative, "play/") ||
+		(path.Clean(decoded) != "/" && applicationShellPath(path.Clean(decoded)))
+}
+
 // serveStatic serves one file from the built frontend directory.
 // Only GET and HEAD are served; the path is confined to webDir; a
-// directory (other than the root, which serves index.html) and a
-// missing file are typed 404s. API paths never reach here. Access
+// directory and a missing file are typed 404s. Recognized UI routes
+// serve index.html. API paths never reach here. Access
 // is confined with os.Root: a symlink inside webDir pointing
 // outside it is rejected, and the file is stat'ed on the open
 // descriptor and read through a bounded reader, so there is no
@@ -1014,7 +1035,7 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
-	if rel == "" || rel == "." {
+	if applicationShellPath(r.URL.EscapedPath()) {
 		rel = "index.html"
 	}
 	full := filepath.Join(s.webDir, rel)

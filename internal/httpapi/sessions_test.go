@@ -1391,3 +1391,49 @@ func TestCreatorEscapeHeavyProposalAckKeepsProposal(t *testing.T) {
 		t.Fatalf("provider calls after replay = %d, want %d", got, before)
 	}
 }
+
+func TestApplicationShellRoutes(t *testing.T) {
+	webDir := t.TempDir()
+	const shell = "<html>application shell</html>"
+	if err := os.WriteFile(filepath.Join(webDir, "index.html"), []byte(shell), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ts := newSessionTestServer(t, sessionServerOptions{webDir: webDir})
+	for _, route := range []string{"/", "/studio", "/play/work_A-1", "/play/" + strings.Repeat("a", work.MaxIDLength)} {
+		t.Run(route, func(t *testing.T) {
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				status, body, headers := ts.do(t, method, route, nil, nil)
+				want := shell
+				if method == http.MethodHead {
+					want = ""
+				}
+				if status != http.StatusOK || string(body) != want ||
+					!strings.HasPrefix(headers.Get("Content-Type"), "text/html") {
+					t.Fatalf("%s %s: status=%d, body=%q", method, route, status, body)
+				}
+			}
+			status, _, headers := ts.do(t, http.MethodPost, route, nil, nil)
+			if status != http.StatusMethodNotAllowed || headers.Get("Allow") != "GET, HEAD" {
+				t.Fatalf("POST %s: status=%d, allow=%q", route, status, headers.Get("Allow"))
+			}
+		})
+	}
+	for _, route := range []string{
+		"/studio/", "/studio/extra", "/%73tudio", "/play", "/play/", "/play//valid",
+		"/play/-starts-with-hyphen", "/play/a.b", "/play/a/b", "/play/a%2Fb", "/play/%61",
+		"/play/" + strings.Repeat("a", work.MaxIDLength+1), "/unrecognized", "/assets/missing.js",
+		"/api/unknown", "/play/../studio",
+	} {
+		status, body, _ := ts.do(t, http.MethodGet, route, nil, nil)
+		if status != http.StatusNotFound || decodeError(t, body).Error.Code != CodeNotFound {
+			t.Fatalf("GET %s: status=%d, body=%q", route, status, body)
+		}
+	}
+	disabled := newSessionTestServer(t, sessionServerOptions{})
+	for _, route := range []string{"/", "/studio", "/play/work_1"} {
+		status, body, _ := disabled.do(t, http.MethodGet, route, nil, nil)
+		if status != http.StatusNotFound || decodeError(t, body).Error.Code != CodeNotFound {
+			t.Fatalf("disabled GET %s: status=%d, body=%q", route, status, body)
+		}
+	}
+}

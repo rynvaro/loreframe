@@ -1,0 +1,86 @@
+import { describe, expect, it, vi } from "vitest";
+import { createNavigation, parseRoute } from "./navigation";
+import { resolveLocale } from "./locale";
+
+function browserHistory() {
+  const events = new EventTarget();
+  let entries: { url: string; state: unknown }[] = [{ url: "/", state: null }];
+  let pointer = 0;
+  const location = { origin: "http://localhost", pathname: "/", search: "", hash: "" };
+  const visit = (url: string) => {
+    const u = new URL(url, location.origin);
+    Object.assign(location, { pathname: u.pathname, search: u.search, hash: u.hash });
+  };
+  const history = {
+    get state() { return entries[pointer].state; },
+    pushState(state: unknown, _unused: string, url: string) {
+      entries = [...entries.slice(0, pointer + 1), { url, state }];
+      visit(url);
+      pointer++;
+    },
+    replaceState(state: unknown, _unused: string, url: string) {
+      entries[pointer] = { url, state };
+      visit(url);
+    },
+    go(delta: number) {
+      queueMicrotask(() => {
+        const next = pointer + delta;
+        if (next < 0 || next >= entries.length) return;
+        pointer = next;
+        visit(entries[pointer].url);
+        events.dispatchEvent(new PopStateEvent("popstate", { state: entries[pointer].state }));
+      });
+    },
+  };
+  return {
+    window: { location, history, addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events) } as unknown as Window,
+    back: () => history.go(-1), forward: () => history.go(1), position: () => pointer,
+  };
+}
+
+describe("application route boundary", () => {
+  it("matches canonical paths and locale preference/fallback", () => {
+    expect(parseRoute("/")).toEqual({ kind: "gallery" });
+    expect(parseRoute("/studio")).toEqual({ kind: "studio" });
+    expect(parseRoute("/play/A_12")).toEqual({ kind: "play", workId: "A_12" });
+    for (const malformed of ["/studio/", "/play/", "/play/a/b", "/play/a%2Fb", "/play/-a", "/play/" + "a".repeat(65)]) {
+      expect(parseRoute(malformed)).toEqual({ kind: "missing" });
+    }
+    expect(resolveLocale("zh-CN", ["en-US"])).toBe("zh-CN");
+    expect(resolveLocale(null, ["fr", "zh-TW"])).toBe("zh-CN");
+    expect(resolveLocale("unknown", ["fr"])).toBe("en-US");
+  });
+
+  it("restores back and forward positions before consulting the mounted guard", async () => {
+    const b = browserHistory();
+    const router = createNavigation(b.window);
+    const detach = router.attach();
+    router.navigate("/studio");
+    router.navigate("/play/abc");
+    b.back();
+    await vi.waitFor(() => expect(router.getSnapshot()).toEqual({ kind: "studio" }));
+    const approve = vi.fn<(proceed: () => void) => void>();
+    const unsubscribe = router.register({ prepare: () => proceed => approve(() => proceed(() => true)), warnOnUnload: () => true });
+
+    b.back();
+    await vi.waitFor(() => expect(approve).toHaveBeenCalledTimes(1));
+    expect(b.position()).toBe(1);
+    expect(b.window.location.pathname).toBe("/studio");
+    expect(router.getSnapshot()).toEqual({ kind: "studio" });
+
+    b.forward();
+    await vi.waitFor(() => expect(approve).toHaveBeenCalledTimes(2));
+    expect(b.position()).toBe(1);
+    approve.mock.calls[0][0](); // Superseded approval cannot navigate.
+    expect(router.getSnapshot()).toEqual({ kind: "studio" });
+    approve.mock.calls[1][0]();
+    await vi.waitFor(() => expect(router.getSnapshot()).toEqual({ kind: "play", workId: "abc" }));
+
+    unsubscribe();
+    b.back();
+    await vi.waitFor(() => expect(router.getSnapshot()).toEqual({ kind: "studio" }));
+    expect(b.position()).toBe(1);
+    detach();
+  });
+});

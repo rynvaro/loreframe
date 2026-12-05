@@ -30,7 +30,7 @@ async function sendCreatorMessage(page: Page, message: string) {
 test("creator proposes a new page; dirty guard discards before apply; preview shows the new page", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/studio");
   await createWork(page);
 
   await sendCreatorMessage(
@@ -80,7 +80,7 @@ test("creator proposes a new page; dirty guard discards before apply; preview sh
 test("creator proposal can be rejected and stays listed as rejected", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/studio");
   await createWork(page);
 
   await sendCreatorMessage(

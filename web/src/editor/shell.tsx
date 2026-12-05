@@ -6,7 +6,9 @@
 // state lives only in the shared appearance controller; switching
 // never touches editor or player state.
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { useApplicationToolbar } from "../application/chrome";
+import { useLocale } from "../application/locale";
 import {
   APPEARANCE_PREFERENCES,
   createAppearanceController,
@@ -14,8 +16,7 @@ import {
   type AppearancePreference,
 } from "../renderer";
 
-/** Accessible System/Light/Dark control for a toolbar or menu. */
-export function ThemeControl() {
+function useAppearance() {
   const [preference, setPreference] = useState<AppearancePreference>("system");
   const [theme, setTheme] = useState("light");
   const controllerRef = useRef<AppearanceController | null>(null);
@@ -36,29 +37,39 @@ export function ThemeControl() {
     };
   }, []);
 
+  return { preference, theme, setPreference: (next: AppearancePreference) => controllerRef.current?.setPreference(next) };
+}
+
+const Appearance = createContext<ReturnType<typeof useAppearance> | null>(null);
+export function AppearanceProvider({ children }: { children: ReactNode }) {
+  const appearance = useAppearance();
+  return <Appearance.Provider value={appearance}>{children}</Appearance.Provider>;
+}
+
+function ThemeSelect({ preference, theme, setPreference }: ReturnType<typeof useAppearance>) {
+  const { copy } = useLocale();
   return (
     <span>
-      <label htmlFor="appearance">Appearance: </label>
-      <select
-        id="appearance"
-        value={preference}
-        onChange={(event) =>
-          controllerRef.current?.setPreference(
-            event.target.value as AppearancePreference,
-          )
-        }
-      >
+      <label htmlFor="appearance">{copy.appearance}: </label>
+      <select id="appearance" value={preference}
+        onChange={(event) => setPreference(event.target.value as AppearancePreference)}>
         {APPEARANCE_PREFERENCES.map((p) => (
-          <option key={p} value={p}>
-            {p}
-          </option>
+          <option key={p} value={p}>{copy[p]}</option>
         ))}
       </select>{" "}
-      <span>
-        Resolved theme: <strong>{theme}</strong>
-      </span>
+      <span>{copy.resolvedTheme}: <strong>{theme === "dark" ? copy.dark : copy.light}</strong></span>
     </span>
   );
+}
+
+function StandaloneThemeControl() {
+  return <ThemeSelect {...useAppearance()} />;
+}
+
+/** Accessible System/Light/Dark control for a toolbar or menu. */
+export function ThemeControl() {
+  const appearance = useContext(Appearance);
+  return appearance ? <ThemeSelect {...appearance} /> : <StandaloneThemeControl />;
 }
 
 export interface AppShellProps {
@@ -68,22 +79,26 @@ export interface AppShellProps {
   toolbar?: ReactNode;
   /** Resource navigation column. */
   navigation?: ReactNode;
+  /** Single-column public routes fill the available shell body. */
+  wide?: boolean;
   /** Main editing or play region. */
   children: ReactNode;
   /** Assistant, review or debug side region. */
   side?: ReactNode;
 }
 
-export function AppShell({ title, toolbar, navigation, children, side }: AppShellProps) {
+export function AppShell({ title, toolbar, navigation, children, side, wide }: AppShellProps) {
+  const applicationToolbar = useApplicationToolbar();
   return (
     <div className="ed-shell">
       <header className="ed-toolbar">
         <h1>{title}</h1>
+        {applicationToolbar}
         {toolbar}
         <span className="ed-spacer" />
         <ThemeControl />
       </header>
-      <div className="ed-body">
+      <div className={wide ? "ed-body ed-body-single" : "ed-body"}>
         {navigation ? <nav aria-label="Resources">{navigation}</nav> : null}
         <main>{children}</main>
         {side ? <aside aria-label="Assistant and review">{side}</aside> : null}
