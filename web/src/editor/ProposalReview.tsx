@@ -82,7 +82,7 @@ export interface ProposalReviewProps {
   /** Report a lost action to the workbench before releasing the token. */
   onActionLost: (operation: HeadOperation) => void;
   /** Report that an action's outcome is established (success, terminal refetch, definitive error). */
-  onActionResolved: (operation: HeadOperation) => void;
+  onActionResolved: (operation: HeadOperation, syncReason?: string) => void;
   /**
    * A parent-initiated retry of the retained operation: the panel
    * runs it when the nonce changes and the operation matches this
@@ -218,7 +218,7 @@ export function ProposalReview({
         onRejected(gen, wid);
         return false;
       } else {
-        onActionResolved(operation);
+        onActionResolved(operation, "The proposal became terminal; reload the authoritative head.");
         setError(
           `The ${action} response was lost; the proposal is now ${detail.status}. No revision was created by this ${action}.`,
         );
@@ -286,16 +286,19 @@ export function ProposalReview({
         // definitive, so the retained operation resolves.
         // Refetch the authoritative status; the dirty buffer is
         // untouched.
-        onActionResolved(operation);
+        onActionResolved(operation, "The proposal base is stale; reload the authoritative head.");
         setError(
           `Stale base: ${describeApiError(err)} The proposal is now conflicted; no revision was created.`,
         );
         await refresh(gen, wid);
       } else if (err instanceof ApiError && err.code === "proposal_terminal") {
-        onActionResolved(operation);
+        onActionResolved(operation, "The proposal is terminal; reload the authoritative head.");
         setError(`Already terminal: ${describeApiError(err)}`);
         await refresh(gen, wid);
       } else {
+        if (frozenArg && err instanceof ApiError) {
+          onActionResolved(operation, "The retained proposal request could not be replayed; reconcile the head.");
+        }
         setError(describeApiError(err));
       }
     } finally {
@@ -358,10 +361,13 @@ export function ProposalReview({
       if (err instanceof TransportError) {
         handedOff = await reconcileLost("reject", frozen, gen, wid, token);
       } else if (err instanceof ApiError && err.code === "proposal_terminal") {
-        onActionResolved(operation);
+        onActionResolved(operation, "The proposal is terminal; reload the authoritative head.");
         setError(`Already terminal: ${describeApiError(err)}`);
         await refresh(gen, wid);
       } else {
+        if (frozenArg && err instanceof ApiError) {
+          onActionResolved(operation, "The retained proposal request could not be replayed; reconcile the head.");
+        }
         setError(describeApiError(err));
       }
     } finally {
