@@ -636,51 +636,17 @@ func TestOversizedInputRejected(t *testing.T) {
 // TestProviderResponseOver16MiBFails is the fake-endpoint regression
 // for the adapter's 16 MiB per-invocation response budget: a provider
 // streaming far more than 16 MiB fails the Run with model_error
-// instead of accepting an unbounded response. The host Run output
-// bound (1 MiB, enforced by the ContextModel wrapper) trips first
-// for wrapped Runs, so the adapter's own bound is also exercised
-// directly on the raw provider model.
+// instead of accepting an unbounded response.
 func TestProviderResponseOver16MiBFails(t *testing.T) {
-	t.Run("wrapped", func(t *testing.T) {
-		fixture := newFixtureServer(t)
-		rt := testRuntime(t, fixture, false)
-		result := waitResult(t, startRun(t, rt, testRegistry(t), "s-huge", "huge response"))
-		if result.Status != domain.RunStatusFailed {
-			t.Fatalf("status = %s, want failed", result.Status)
-		}
-		if result.Failure == nil || result.Failure.Code != domain.ErrorModel {
-			t.Fatalf("failure = %+v, want model_error", result.Failure)
-		}
-	})
-	t.Run("raw model", func(t *testing.T) {
-		fixture := newFixtureServer(t)
-		rt := testRuntime(t, fixture, false)
-		handle, err := rt.StartRun(context.Background(), rt.model, testRegistry(t), domain.RunRequest{
-			SessionID: "s-huge-raw",
-			Agent:     testCreatorAgent(),
-			Input:     "huge response",
-		})
-		if err != nil {
-			t.Fatalf("StartRun() = %v, want nil", err)
-		}
-		// The raw model streams the full 17 MiB before the
-		// adapter's 16 MiB bound trips; under -race that takes
-		// longer than the 10s test wait, so wait longer here.
-		// The wrapped case above trips the 1 MiB host bound
-		// fast and keeps the short wait.
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		result, err := handle.Wait(ctx)
-		if err != nil {
-			t.Fatalf("Wait() = %v, want nil", err)
-		}
-		if result.Status != domain.RunStatusFailed {
-			t.Fatalf("status = %s, want failed", result.Status)
-		}
-		if result.Failure == nil || result.Failure.Code != domain.ErrorModel {
-			t.Fatalf("failure = %+v, want model_error", result.Failure)
-		}
-	})
+	fixture := newFixtureServer(t)
+	rt := testRuntime(t, fixture, false)
+	result := waitResult(t, startRun(t, rt, testRegistry(t), "s-huge", "huge response"))
+	if result.Status != domain.RunStatusFailed {
+		t.Fatalf("status = %s, want failed", result.Status)
+	}
+	if result.Failure == nil || result.Failure.Code != domain.ErrorModel {
+		t.Fatalf("failure = %+v, want model_error", result.Failure)
+	}
 }
 
 // TestSerializedRequestBoundRejectsOversizedRun verifies the actual

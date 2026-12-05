@@ -428,31 +428,6 @@ func (c *Catalog) Resolve(catalogID string) (string, error) {
 	return c.resolvePath(e.Path)
 }
 
-// Read returns the verified bytes of an approved asset. The path is
-// resolved through the catalog root containment check and the
-// SHA-256 digest is re-verified on every read, so a file changed
-// after load fails closed instead of serving bytes the manifest
-// does not pin.
-func (c *Catalog) Read(catalogID string) ([]byte, error) {
-	e, ok := c.entries[catalogID]
-	if !ok {
-		return nil, fmt.Errorf("catalog asset %q does not exist", catalogID)
-	}
-	full, err := c.resolvePath(e.Path)
-	if err != nil {
-		return nil, err
-	}
-	data, err := readBoundedFile(full, MaxAssetBytes)
-	if err != nil {
-		return nil, fmt.Errorf("catalog asset %q: read %s: %w", catalogID, e.Path, err)
-	}
-	sum := sha256.Sum256(data)
-	if "sha256:"+hex.EncodeToString(sum[:]) != e.Digest {
-		return nil, fmt.Errorf("catalog asset %q: digest mismatch for %s; file content changed", catalogID, e.Path)
-	}
-	return data, nil
-}
-
 // IDs returns the sorted catalog IDs.
 func (c *Catalog) IDs() []string {
 	return sortedKeys(c.entries)

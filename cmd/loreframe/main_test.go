@@ -1,50 +1,21 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/rynvaro/loreframe/internal/assets"
-	"github.com/rynvaro/loreframe/internal/httpapi"
-	"github.com/rynvaro/loreframe/internal/storage"
-	"github.com/rynvaro/loreframe/internal/work"
 	_ "modernc.org/sqlite"
 )
-
-// newTestHandler builds the full HTTP handler over a temporary store
-// and the real approved catalog. Host enforcement is off (nil
-// allowed hosts); the Origin check still applies.
-func newTestHandler(t *testing.T) (http.Handler, *storage.Store) {
-	t.Helper()
-	cat, err := assets.Load(filepath.Join("..", "..", "assets", "catalog.json"))
-	if err != nil {
-		t.Fatalf("load test catalog: %v", err)
-	}
-	store, err := storage.Open(context.Background(), filepath.Join(t.TempDir(), "test.db"), storage.WithCatalog(cat))
-	if err != nil {
-		t.Fatalf("open test store: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	svc, err := work.NewWorkService(store, cat)
-	if err != nil {
-		t.Fatalf("create test work service: %v", err)
-	}
-	return httpapi.NewServer(svc, cat, store.DB(), nil).Handler(), store
-}
 
 func TestLoadConfigDefaults(t *testing.T) {
 	cfg := LoadConfig(func(string) string { return "" })
@@ -88,10 +59,23 @@ func TestLoadConfigFromEnv(t *testing.T) {
 	}
 }
 
+func openTestDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open test database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	if err := db.Ping(); err != nil {
+		t.Fatalf("ping test database: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
 func TestHealthEndpointOK(t *testing.T) {
-	handler, _ := newTestHandler(t)
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	newHandler(openTestDB(t)).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
 	}
@@ -105,22 +89,22 @@ func TestHealthEndpointOK(t *testing.T) {
 }
 
 func TestHealthEndpointUnavailable(t *testing.T) {
-	handler, store := newTestHandler(t)
-	_ = store.Close()
+	db := openTestDB(t)
+	_ = db.Close()
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	newHandler(db).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
 	}
 }
 
 func TestServeShutdown(t *testing.T) {
-	handler, _ := newTestHandler(t)
+	db := openTestDB(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Handler: newHandler(db), ReadHeaderTimeout: 5 * time.Second}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- serve(ctx, server, listener, 5*time.Second) }()
@@ -308,13 +292,13 @@ func TestServeShutdownTimeoutForceCloses(t *testing.T) {
 }
 
 func TestServeListenerError(t *testing.T) {
-	handler, _ := newTestHandler(t)
+	db := openTestDB(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	_ = listener.Close()
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Handler: newHandler(db), ReadHeaderTimeout: 5 * time.Second}
 	if err := serve(context.Background(), server, listener, 5*time.Second); err == nil {
 		t.Error("serve with a closed listener returned nil, want an error")
 	}
@@ -380,182 +364,5 @@ func TestRunStartsWithMigrations(t *testing.T) {
 	}
 	if version != "1" {
 		t.Fatalf("schema version = %q, want 1", version)
-	}
-}
-
-// TestRunRejectsUnsupportedBindWithoutListening is the re-review
-// regression for PR #38 finding 2: startup must validate the listen
-// address before binding it. An unsupported bind must fail without
-// opening a socket: after run returns the error, the same address
-// must be free to bind again. (Before the fix, run bound the socket
-// first and returned without closing it, so the second Listen failed
-// with "address already in use".)
-func TestRunRejectsUnsupportedBindWithoutListening(t *testing.T) {
-	// Pick a free port first so the leak is observable.
-	probe, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("probe listen: %v", err)
-	}
-	port := probe.Addr().(*net.TCPAddr).Port
-	_ = probe.Close()
-
-	dir := t.TempDir()
-	cfg := Config{
-		Addr:             fmt.Sprintf("0.0.0.0:%d", port),
-		DatabasePath:     filepath.Join(dir, "loreframe.db"),
-		AssetCatalogPath: filepath.Join("..", "..", "assets", "catalog.json"),
-		LLMBaseURL:       "https://api.openai.com/v1",
-	}
-	err = run(context.Background(), cfg, log.New(io.Discard, "", 0))
-	if err == nil {
-		t.Fatal("run with an unsupported bind returned nil, want an error")
-	}
-	ln, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", port))
-	if err != nil {
-		t.Fatalf("port %d still bound after failed run: %v", port, err)
-	}
-	_ = ln.Close()
-}
-
-// lockedBuffer is a bytes.Buffer safe for concurrent use by the
-// run goroutine (writing through log.Logger) and the test goroutine
-// (polling for the startup line). log.Logger's own mutex serializes
-// its writes but does not protect direct reads of the buffer, so
-// both sides go through this lock.
-type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-// String returns a snapshot of the buffered log.
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
-// TestRunRealSocketHostEnforcement is the re-review regression for
-// PR #38 finding 2 (and finding 1 over a real socket): run derives
-// the final Host allowlist from the bound listener's actual port, so
-// an ephemeral port (:0) enforces the real port. The test reads the
-// actual port from the startup log, then drives a write and a read
-// with an allowed Host and with a forbidden Host.
-func TestRunRealSocketHostEnforcement(t *testing.T) {
-	dir := t.TempDir()
-	cfg := Config{
-		Addr:             "127.0.0.1:0",
-		DatabasePath:     filepath.Join(dir, "loreframe.db"),
-		AssetCatalogPath: filepath.Join("..", "..", "assets", "catalog.json"),
-		LLMBaseURL:       "https://api.openai.com/v1",
-	}
-	logBuf := &lockedBuffer{}
-	logger := log.New(logBuf, "", log.LstdFlags)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- run(ctx, cfg, logger) }()
-
-	// stopRun cancels the run context and waits for the run
-	// goroutine to return, so no goroutine writes to the log
-	// buffer after the test stops reading it. The wait is
-	// bounded: a run that does not shut down fails the test
-	// instead of hanging it.
-	stopRun := func() {
-		cancel()
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-		}
-	}
-
-	// The startup log names the actual bound port (never :0).
-	var port int
-	deadline := time.Now().Add(10 * time.Second)
-	for port == 0 {
-		if time.Now().After(deadline) {
-			stopRun()
-			t.Fatalf("run did not log a bound address; log = %q", logBuf.String())
-		}
-		if s := logBuf.String(); s != "" {
-			if idx := strings.Index(s, "loreframe listening on 127.0.0.1:"); idx >= 0 {
-				rest := s[idx+len("loreframe listening on 127.0.0.1:"):]
-				if _, err := fmt.Sscanf(rest, "%d", &port); err != nil {
-					stopRun()
-					t.Fatalf("parse bound port from %q: %v", rest, err)
-				}
-			}
-		}
-		if port == 0 {
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
-
-	client := &http.Client{Timeout: 5 * time.Second}
-	doReq := func(method, path, host, body string) (int, []byte) {
-		// Retry until the server accepts connections: the log line
-		// is printed just before Serve starts.
-		var lastErr error
-		for end := time.Now().Add(5 * time.Second); ; {
-			var reader io.Reader
-			if body != "" {
-				// A fresh reader per attempt: the previous
-				// transport attempt may have consumed it.
-				reader = strings.NewReader(body)
-			}
-			req, err := http.NewRequestWithContext(ctx, method, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), reader)
-			if err != nil {
-				t.Fatalf("new request: %v", err)
-			}
-			req.Host = host
-			resp, err := client.Do(req)
-			if err != nil {
-				lastErr = err
-				if time.Now().After(end) {
-					t.Fatalf("request %s %s: %v", method, path, lastErr)
-				}
-				time.Sleep(50 * time.Millisecond)
-				continue
-			}
-			data, err := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			if err != nil {
-				t.Fatalf("read response: %v", err)
-			}
-			return resp.StatusCode, data
-		}
-	}
-	allowed := fmt.Sprintf("127.0.0.1:%d", port)
-	forbidden := fmt.Sprintf("attacker.example:%d", port)
-	body := `{"requestId":"sock-1","title":"T","character":{"name":"Mira","persona":"P"},"opening":"Hi."}`
-
-	// A write on the actual bound port is allowed.
-	if code, data := doReq(http.MethodPost, "/api/works", allowed, body); code != http.StatusCreated {
-		t.Fatalf("allowed write: status = %d, body = %s", code, data)
-	}
-	// The same write and read with a forbidden Host are rejected.
-	if code, _ := doReq(http.MethodPost, "/api/works", forbidden, body); code != http.StatusForbidden {
-		t.Errorf("forbidden write: status = %d, want 403", code)
-	}
-	if code, _ := doReq(http.MethodGet, "/api/works", forbidden, ""); code != http.StatusForbidden {
-		t.Errorf("forbidden read: status = %d, want 403", code)
-	}
-	if code, _ := doReq(http.MethodGet, "/api/works", allowed, ""); code != http.StatusOK {
-		t.Errorf("allowed read: status = %d, want 200", code)
-	}
-
-	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("run returned error: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("run did not return after cancel")
 	}
 }

@@ -15,14 +15,9 @@ import (
 // the view exposes, keyed by work-local asset ID. It holds catalog
 // metadata only, never filesystem paths. Character carries the chat
 // character's display data when the page uses a chat layout.
-//
-// RevisionID is the committed revision the view projects; it is
-// omitted for unsaved candidates (manual and proposal previews),
-// where the preview envelope's source identity is the explicit
-// source (D7 section 7). A player/saved view always carries it.
 type PageView struct {
 	SchemaVersion int                     `json:"schemaVersion"`
-	RevisionID    string                  `json:"revisionId,omitempty"`
+	RevisionID    string                  `json:"revisionId"`
 	StateSequence int64                   `json:"stateSequence"`
 	Page          PageViewPage            `json:"page"`
 	Assets        map[string]AssetDisplay `json:"assets,omitempty"`

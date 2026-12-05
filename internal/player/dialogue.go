@@ -48,9 +48,14 @@ func (s *TurnSnapshot) clone() *TurnSnapshot {
 }
 
 // DialogueReply is the provider reply for one dialogue turn. It is
-// display text only; it never carries gameplay mutations.
+// display text only; it never carries gameplay mutations. RunID is
+// correlation metadata, not display text: the Axiom Run that
+// produced the reply, within the turn's dialogue session. It lets
+// the player and later reconciliation correlate the reply with its
+// committed history; replays carry the original RunID.
 type DialogueReply struct {
-	Text string `json:"text"`
+	Text  string `json:"text"`
+	RunID string `json:"runId,omitempty"`
 }
 
 // DialogueService is the narrow character dialogue port. T07 wires
@@ -88,11 +93,13 @@ type DialogueService interface {
 // the recorded correlation (identities, character, page, sequence
 // and input); the full admission-time values and events are
 // preserved through the admitted call only, not retained per
-// record.
+// record. RunID is the Axiom Run that produced the reply, within
+// the turn's dialogue session; a replay carries the original RunID.
 type DialogueResult struct {
 	Reply    *DialogueReply `json:"reply"`
 	Snapshot *TurnSnapshot  `json:"-"`
 	Replayed bool           `json:"replayed"`
+	RunID    string         `json:"runId,omitempty"`
 }
 
 // clone returns an owned copy of the result.
@@ -221,7 +228,7 @@ func (s *Service) SendMessage(ctx context.Context, sessionID string, req SendMes
 			return nil, &err
 		}
 		reply := *rec.reply
-		corr := dialogueCorrelation{sequence: rec.dialogueSequence, character: rec.dialogueCharacter, page: rec.dialoguePage}
+		corr := dialogueCorrelation{sequence: rec.dialogueSequence, character: rec.dialogueCharacter, page: rec.dialoguePage, runID: rec.dialogueRunID}
 		sess.mu.Unlock()
 		return s.replayDialogue(sess, req.RequestID, req.Input, &reply, corr)
 	}
@@ -309,8 +316,8 @@ func (s *Service) SendMessage(ctx context.Context, sessionID string, req SendMes
 	// reply: the turn ran exactly once and is never re-run.
 	prospective := &requestRecord{
 		kind: requestKindDialogue, requestID: req.RequestID, payload: payload, done: true,
-		reply: &DialogueReply{Text: reply.Text}, dialogueSequence: state.StateSequence,
-		dialogueCharacter: characterID, dialoguePage: state.CurrentPageID,
+		reply: &DialogueReply{Text: reply.Text, RunID: reply.RunID}, dialogueSequence: state.StateSequence,
+		dialogueCharacter: characterID, dialoguePage: state.CurrentPageID, dialogueRunID: reply.RunID,
 	}
 	if _, err := prospective.retainedJSON(); err != nil {
 		err := errCandidate(CodeExecutionFailed, "dialogue outcome cannot be serialized: %v", err)
@@ -326,24 +333,27 @@ func (s *Service) SendMessage(ctx context.Context, sessionID string, req SendMes
 	sess.mu.Lock()
 	if rec, ok := sess.records[req.RequestID]; ok {
 		rec.done = true
-		rec.reply = &DialogueReply{Text: reply.Text}
+		rec.reply = &DialogueReply{Text: reply.Text, RunID: reply.RunID}
 		rec.dialogueSequence = state.StateSequence
 		rec.dialogueCharacter = characterID
 		rec.dialoguePage = state.CurrentPageID
+		rec.dialogueRunID = reply.RunID
 		sess.recordBytes += rec.recordBytes()
 	}
 	sess.touch(s.cfg.Clock())
 	sess.mu.Unlock()
-	return &DialogueResult{Reply: &DialogueReply{Text: reply.Text}, Snapshot: snap}, nil
+	return &DialogueResult{Reply: &DialogueReply{Text: reply.Text, RunID: reply.RunID}, Snapshot: snap, RunID: reply.RunID}, nil
 }
 
 // dialogueCorrelation is the replay correlation retained for a
-// dialogue success: the admission sequence, character and page.
-// The full TurnSnapshot is not retained per record.
+// dialogue success: the admission sequence, character and page,
+// plus the Axiom Run that produced the reply. The full
+// TurnSnapshot is not retained per record.
 type dialogueCorrelation struct {
 	sequence  int64
 	character string
 	page      string
+	runID     string
 }
 
 // replayDialogue rebuilds a recorded dialogue result from the
@@ -353,7 +363,7 @@ type dialogueCorrelation struct {
 // admitted call only.
 func (s *Service) replayDialogue(sess *Session, requestID, input string, reply *DialogueReply, corr dialogueCorrelation) (*DialogueResult, error) {
 	return &DialogueResult{
-		Reply: &DialogueReply{Text: reply.Text},
+		Reply: &DialogueReply{Text: reply.Text, RunID: corr.runID},
 		Snapshot: &TurnSnapshot{
 			PlaySessionID:     sess.id,
 			DialogueSessionID: sess.dialogueSessionID,
@@ -365,6 +375,7 @@ func (s *Service) replayDialogue(sess *Session, requestID, input string, reply *
 			Input:             input,
 		},
 		Replayed: true,
+		RunID:    corr.runID,
 	}, nil
 }
 

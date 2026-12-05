@@ -513,3 +513,36 @@ func TestDialogueFailureSameBoundedDiagnostic(t *testing.T) {
 		t.Fatalf("dialogue calls = %d, want 1 (never re-executed)", dlg.calls())
 	}
 }
+
+// T07: the Run that produced a reply is correlation metadata on
+// the result and the reply, and a replay carries the original
+// RunID. The fake returns a fixed RunID so the retained replay
+// path is exercised.
+func TestDialogueRunIDRetainedAndReplayed(t *testing.T) {
+	svc, _, dlg, _ := testService(t, Config{})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	dlg.mu.Lock()
+	dlg.replyRunID = "run-abc"
+	dlg.mu.Unlock()
+	req := SendMessageRequest{RequestID: "d-1", Input: "hello"}
+	first := mustSend(t, svc, res.SessionID, req)
+	if first.RunID != "run-abc" {
+		t.Fatalf("result RunID = %q, want %q", first.RunID, "run-abc")
+	}
+	if first.Reply == nil || first.Reply.RunID != "run-abc" {
+		t.Fatalf("reply = %+v, want RunID %q", first.Reply, "run-abc")
+	}
+	second := mustSend(t, svc, res.SessionID, req)
+	if !second.Replayed {
+		t.Fatal("second send is not a replay, want the retained outcome")
+	}
+	if second.RunID != "run-abc" {
+		t.Fatalf("replay RunID = %q, want %q", second.RunID, "run-abc")
+	}
+	if second.Reply == nil || second.Reply.RunID != "run-abc" {
+		t.Fatalf("replay reply = %+v, want RunID %q", second.Reply, "run-abc")
+	}
+	if dlg.calls() != 1 {
+		t.Fatalf("dialogue calls = %d, want 1 (replay must not re-invoke)", dlg.calls())
+	}
+}

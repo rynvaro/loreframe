@@ -126,6 +126,7 @@ type requestRecord struct {
 	dialogueSequence  int64
 	dialogueCharacter string
 	dialoguePage      string
+	dialogueRunID     string // the Axiom Run that produced the reply, for history correlation
 
 	// Failure outcome: the terminal error of a confirmed failure.
 	// uncertain is true when the outcome is outcome_unavailable:
@@ -150,6 +151,7 @@ type retainedDialogue struct {
 	Sequence  int64  `json:"sequence"`
 	Character string `json:"character"`
 	Page      string `json:"page"`
+	RunID     string `json:"runId,omitempty"`
 }
 
 // retainedRecord is the canonical JSON form of a retained request
@@ -186,6 +188,7 @@ func (r *requestRecord) retainedJSON() ([]byte, error) {
 			Sequence:  r.dialogueSequence,
 			Character: r.dialogueCharacter,
 			Page:      r.dialoguePage,
+			RunID:     r.dialogueRunID,
 		}
 	} else {
 		rec.Event = r.event
@@ -206,7 +209,7 @@ func (r *requestRecord) recordBytesFloor() int {
 		n += len(r.err.Code) + len(r.err.Phase) + len(r.err.Message)
 	}
 	if r.reply != nil {
-		n += len(r.reply.Text) + len(r.dialogueCharacter) + len(r.dialoguePage) + 16
+		n += len(r.reply.Text) + len(r.dialogueCharacter) + len(r.dialoguePage) + len(r.dialogueRunID) + 16
 	}
 	if r.event != nil {
 		n += eventBytes(r.event)
