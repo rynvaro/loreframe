@@ -38,15 +38,16 @@ import {
 } from "../api";
 import { LIST_PAGE_SIZE, WorkbenchCoordinator } from "./domain/workbench-coordinator";
 import type { AddKind } from "./domain/editor-contracts";
-import { describeHeadOperation } from "./domain/head-operation";
 import { AppShell } from "./shell";
 import { CreateWork } from "./CreateWork";
 import { ResourceNav } from "./ResourceNav";
-import {
-  PropertyForms,
-  selectionKey,
-  selectionLabel,
-} from "./PropertyForms";
+import { selectionKey } from "./resource-selection";
+import { WorkbenchToolbar } from "./presentation/WorkbenchToolbar";
+import { WorkList, WorkOpening } from "./presentation/WorkList";
+import { ProposalList } from "./presentation/ProposalList";
+import { RevisionStatus, DraftConfirmation } from "./presentation/RevisionStatus";
+import { ResourceInspector } from "./presentation/ResourceInspector";
+import { PreviewSource } from "./presentation/PreviewSource";
 import { PreviewPane, type PreviewChoice } from "./PreviewPane";
 import { AssistantPanel } from "./AssistantPanel";
 import { ProposalReview } from "./ProposalReview";
@@ -260,6 +261,34 @@ export function Workbench() {
     }
   }, [cleanup, cleanupFailure, setNotice]);
 
+  const switchWork = (workId: string) => requireClean(
+    () => openWork(workId),
+    "Save or discard your edits before switching works.",
+    { sessionDeparture: "work" },
+  );
+  const requestNewWork = () => requireClean(
+    () => {
+      if (!coordinator.leaveForNewWork()) return;
+      resetEntryPresentation();
+      setShowCreate(true);
+    },
+    "Save or discard your edits before creating a new work.",
+    { sessionDeparture: "work" },
+  );
+  const saveBlocked = busy || formInvalid || staleDraft || recovery.kind !== "none";
+  const confirmSave = (dialog: ConfirmState) => {
+    if (dialog.beforeProceed && !dialog.beforeProceed()) return;
+    // Close the dialog first so its discard continuation cannot race the save.
+    clearConfirm();
+    void save(dialog.proceed);
+  };
+  const confirmDiscard = (dialog: ConfirmState, revisionId: string) => {
+    if (dialog.beforeProceed && !dialog.beforeProceed()) return;
+    // The coordinator can refuse discard while a head operation is unresolved.
+    if (!discard()) return;
+    dialog.proceed(revisionId);
+  };
+
   const previewForPane: PreviewChoice =
     previewChoice ??
     (head
@@ -270,80 +299,20 @@ export function Workbench() {
     <AppShell
       title="LoreFrame"
       toolbar={
-        <>
-          <label htmlFor="work-select">Work: </label>
-          <select
-            id="work-select"
-            value={openWorkId ?? ""}
-            disabled={busy || confirm !== null || recovery.kind === "unknown"}
-            onChange={(event) => {
-              const value = event.target.value;
-              if (value) {
-                requireClean(
-                  () => openWork(value),
-                  "Save or discard your edits before switching works.",
-                  { sessionDeparture: "work" },
-                );
-              }
-            }}
-          >
-            <option value="">Select a work</option>
-            {works.map((work) => (
-              <option key={work.workId} value={work.workId}>
-                {work.title}
-              </option>
-            ))}
-          </select>{" "}
-          <button
-            type="button"
-            className="ed-button"
-            disabled={busy || confirm !== null || recovery.kind === "unknown"}
-            onClick={() =>
-              requireClean(
-                () => {
-                  if (!coordinator.leaveForNewWork()) return;
-                  resetEntryPresentation();
-                  setShowCreate(true);
-                },
-                "Save or discard your edits before creating a new work.",
-                { sessionDeparture: "work" },
-              )
-            }
-          >
-            New work
-          </button>
-          {head ? (
-            <>
-              <button
-                type="button"
-                className="ed-button ed-button-primary"
-                disabled={
-                  !dirty || busy || formInvalid || staleDraft || recovery.kind !== "none"
-                }
-                onClick={() => void save()}
-              >
-                {saving ? "Saving…" : "Save"}
-              </button>
-              <button
-                type="button"
-                className="ed-button"
-                disabled={!dirty || busy || recovery.kind === "unknown"}
-                onClick={() =>
-                  setConfirm({
-                    message: "Discard all unsaved edits?",
-                    proceed: () => discard(),
-                    // A pure discard confirm never offers save:
-                    // saving and then discarding would be nonsense.
-                    allowSave: false,
-                  })
-                }
-              >
-                Discard
-              </button>
-              {dirty ? <span className="ed-dirty">● Unsaved edits</span> : null}
-            </>
-          ) : null}
-        </>
+        <WorkbenchToolbar
+          works={works} openWorkId={openWorkId} hasHead={Boolean(head)}
+          workSelectionBlocked={busy || confirm !== null || recovery.kind === "unknown"}
+          dirty={dirty} saving={saving} saveBlocked={!dirty || saveBlocked}
+          discardBlocked={!dirty || busy || recovery.kind === "unknown"}
+          onSwitchWork={switchWork}
+          onNewWork={requestNewWork}
+          onSave={() => void save()}
+          onDiscard={() => setConfirm({
+            message: "Discard all unsaved edits?",
+            proceed: () => discard(),
+            allowSave: false,
+          })}
+        />
       }
       navigation={
         head && workingDefinition ? (
@@ -458,39 +427,12 @@ export function Workbench() {
                 />
               </>
             ) : null}
-            {proposals.length > 0 ? (
-              <div className="ed-panel">
-                <h2>Proposals</h2>
-                <ul className="ed-list">
-                  {proposals.map((proposal) => (
-                    <li key={proposal.proposalId}>
-                      <span>
-                        {proposal.proposalId} — base{" "}
-                        {proposal.baseRevisionId} — {proposal.status}
-                      </span>
-                      <span className="ed-spacer" />
-                      <button
-                        type="button"
-                        className="ed-button"
-                        disabled={busy || recovery.kind === "unknown"}
-                        onClick={() => void openProposal(proposal.proposalId)}
-                      >
-                        Review {proposal.proposalId}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-                {proposalsHasMore ? (
-                  <button
-                    type="button"
-                    className="ed-button"
-                    onClick={() => void loadMoreProposals()}
-                  >
-                    Load more proposals
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
+            <ProposalList
+              proposals={proposals} proposalsHasMore={proposalsHasMore}
+              reviewBlocked={busy || recovery.kind === "unknown"}
+              onReview={(proposalId) => void openProposal(proposalId)}
+              onMore={() => void loadMoreProposals()}
+            />
           </>
         ) : undefined
       }
@@ -516,309 +458,56 @@ export function Workbench() {
           onCancel={() => setShowCreate(false)}
         />
       ) : !openWorkId ? (
-        <div className="ed-panel">
-          <h2>Works</h2>
-          {works.length === 0 ? (
-            <p className="ed-status">
-              No works yet. Create one to start authoring.
-            </p>
-          ) : (
-            <>
-              <ul className="ed-list">
-                {works.map((work) => (
-                  <li key={work.workId}>
-                    <span>
-                      {work.title}
-                      <br />
-                      <span className="ed-status">
-                        Head {work.headRevisionId}; updated {work.updatedAt}
-                      </span>
-                    </span>
-                    <span className="ed-spacer" />
-                    <button
-                      type="button"
-                      className="ed-button"
-                      onClick={() =>
-                        requireClean(
-                          () => openWork(work.workId),
-                          "Save or discard your edits before switching works.",
-                  { sessionDeparture: "work" },
-                        )
-                      }
-                    >
-                      Open
-                    </button>
-                  </li>
-                ))}
-              </ul>
-              {worksHasMore ? (
-                <button
-                  type="button"
-                  className="ed-button"
-                  onClick={() => void loadWorks(worksCursor)}
-                >
-                  Load more works
-                </button>
-              ) : null}
-            </>
-          )}
-        </div>
+        <WorkList
+          works={works} worksHasMore={worksHasMore}
+          onOpen={switchWork} onMore={() => void loadWorks(worksCursor)}
+        />
       ) : !head || !workingDefinition ? (
-        <div className="ed-panel">
-          <h2>Opening work…</h2>
-          {headError ? (
-            <p className="ed-status ed-status-error" role="alert">
-              {headError}
-            </p>
-          ) : (
-            <p className="ed-status">Loading the saved head revision…</p>
-          )}
-        </div>
+          <WorkOpening headError={headError} />
       ) : (
         <>
-          <div className="ed-panel">
-            <h2>{head.title}</h2>
-            <p className="ed-status">
-              {recovery.kind === "sync-required" ? "Last loaded revision" : "Head revision"} {head.revisionId} ({head.source});{" "}
-              {buffer.length} buffered operation(s).
-              {buffer.length > 0 && bufferBase && bufferBase !== head.revisionId
-                ? ` Buffer is based on ${bufferBase}; the head has advanced.`
-                : ""}
-            </p>
-            {notice ? (
-              <p className="ed-status ed-status-success" role="status">
-                {notice}
-              </p>
-            ) : null}
-            {error ? (
-              <p className="ed-status ed-status-error" role="alert">
-                {error}
-              </p>
-            ) : null}
-            {inspectedHead ? (
-              <p className="ed-status" role="status">
-                Current head is {inspectedHead}; your edits are based on{" "}
-                {bufferBase ?? head.revisionId}.
-              </p>
-            ) : null}
-            {recovery.kind === "unknown" ? (
-              <p className="ed-status ed-status-error" role="alert">
-                Unresolved {describeHeadOperation(recovery.operation)}: the
-                response was lost. The outcome is unknown — the request
-                may have committed. Retry the exact request, or abandon
-                it. Abandoning does not roll it back; reload the head
-                to reconcile.{" "}
-                <button
-                  type="button"
-                  className="ed-button"
-                  disabled={busy}
-                  onClick={() => void retryRecovery()}
-                >
-                  Retry the same {recovery.operation.kind}
-                </button>{" "}
-                {abandonArmed ? (
-                  <>
-                    <span>
-                      The server may have committed this request.
-                      Abandoning drops the retry handle.{" "}
-                    </span>
-                    <button
-                      type="button"
-                      className="ed-button"
-                      disabled={busy}
-                      onClick={() => void abandonRecovery()}
-                    >
-                      Confirm abandon
-                    </button>{" "}
-                    <button
-                      type="button"
-                      className="ed-button"
-                      onClick={() => setAbandonArmed(false)}
-                    >
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    className="ed-button"
-                    disabled={busy}
-                    onClick={() => setAbandonArmed(true)}
-                  >
-                    Abandon
-                  </button>
-                )}
-              </p>
-            ) : null}
-            {recovery.kind === "sync-required" ? (
-              <p className="ed-status" role="status">
-                Head sync required: {recovery.reason}
-              </p>
-            ) : null}
-            {committedRevisionId ? (
-              <p className="ed-status" role="status">
-                Committed revision {committedRevisionId} is saved; reload the
-                head to see it.
-              </p>
-            ) : null}
-            {cleanupFailure ? (
-              <p className="ed-status ed-status-error" role="alert">
-                Could not close the {cleanupFailure.kind} session{" "}
-                {cleanupFailure.sessionId}: {cleanupFailure.message}. The
-                session may still be alive on the server.{" "}
-                <button
-                  type="button"
-                  className="ed-button"
-                  onClick={() => void retryCleanupClose()}
-                >
-                  Retry close
-                </button>
-              </p>
-            ) : null}
-            {staleHead || committedRevisionId || recovery.kind === "sync-required" ? (
-              <button
-                type="button"
-                className="ed-button"
-                disabled={busy || recovery.kind === "unknown" || formInvalid}
-                onClick={() => void reloadHead()}
-              >
-                Reload head{staleHead ? ` ${staleHead}` : ""}
-              </button>
-            ) : null}
+          <RevisionStatus
+            head={head} operationCount={buffer.length} bufferBase={bufferBase}
+            notice={notice} error={error} inspectedHead={inspectedHead}
+            recovery={recovery} busy={busy} formInvalid={formInvalid} staleHead={staleHead}
+            committedRevisionId={committedRevisionId} cleanupFailure={cleanupFailure}
+            abandonArmed={abandonArmed} onSetAbandonArmed={setAbandonArmed}
+            onRetryRecovery={() => void retryRecovery()}
+            onAbandonRecovery={() => void abandonRecovery()}
+            onRetryCleanup={() => void retryCleanupClose()}
+            onReload={() => void reloadHead()}
+          >
             {confirm ? (
-              <div
-                className="ed-confirm"
-                role="alertdialog"
-                aria-label="Unsaved edits"
-              >
-                <p>{confirm.message}</p>
-                <div className="ed-actions">
-                  {confirm.allowSave ? (
-                    <button
-                      type="button"
-                      className="ed-button ed-button-primary"
-                      disabled={
-                        busy || formInvalid || staleDraft || recovery.kind !== "none"
-                      }
-                      onClick={() => {
-                        if (confirm.beforeProceed && !confirm.beforeProceed()) return;
-                        const proceed = confirm.proceed;
-                        // Close the dialog before the save starts:
-                        // leaving it open would let the author click
-                        // "Discard and continue" while the save is
-                        // in flight, running the continuation twice
-                        // (once from the discard, once from the
-                        // save) and discarding the edits being
-                        // committed.
-                        setConfirm(null);
-                        void save(proceed);
-                      }}
-                    >
-                      Save and continue
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="ed-button"
-                    disabled={busy || recovery.kind === "unknown"}
-                    onClick={() => {
-                      if (confirm.beforeProceed && !confirm.beforeProceed()) return;
-                      const proceed = confirm.proceed;
-                      // The discard is refused while an operation
-                      // is unresolved (the frozen request's
-                      // operations are the buffered edits); the
-                      // continuation must not run on a refusal.
-                      if (!discard()) return;
-                      proceed(head.revisionId);
-                    }}
-                  >
-                    Discard and continue
-                  </button>
-                  <button
-                    type="button"
-                    className="ed-button"
-                    onClick={() => setConfirm(null)}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
+              <DraftConfirmation
+                message={confirm.message}
+                saveBlocked={saveBlocked}
+                discardBlocked={busy || recovery.kind === "unknown"}
+                onSave={confirm.allowSave ? () => confirmSave(confirm) : undefined}
+                onDiscard={() => confirmDiscard(confirm, head.revisionId)}
+                onCancel={clearConfirm}
+              />
             ) : null}
-          </div>
+          </RevisionStatus>
 
-          <div className="ed-panel">
-            <h2>Edit</h2>
-            {selection ? (
-              <fieldset
-                disabled={editsBlocked}
-                className="ed-freeze"
-              >  <h3>{selectionLabel(selection)}</h3>
-                <PropertyForms
-                  key={`${selectionKey(selection)}:${buffer.length > 0 ? bufferBase ?? head.revisionId : head.revisionId}:${formEpoch}`}
-                  definition={workingDefinition}
-                  selection={selection}
-                  assets={assets}
-                  capabilities={capabilities}
-                  onOperation={onOperation}
-                  onRemoveElement={onRemoveElement}
-                  onValidityChange={onFormValidityChange}
-                />
-              </fieldset>
-            ) : (
-              <p className="ed-status">
-                Select a resource to edit it. Unsaved edits are kept in the
-                buffer until you save or discard them.
-              </p>
-            )}
-          </div>
+          <ResourceInspector
+            selection={selection}
+            blocked={editsBlocked}
+            formKey={selection ? `${selectionKey(selection)}:${buffer.length > 0 ? bufferBase ?? head.revisionId : head.revisionId}:${formEpoch}` : ""}
+            definition={workingDefinition}
+            assets={assets}
+            capabilities={capabilities}
+            onOperation={onOperation}
+            onRemoveElement={onRemoveElement}
+            onValidityChange={onFormValidityChange}
+          />
 
-          <div className="ed-panel">
-            <h2>Preview source</h2>
-            <div className="ed-actions">
-              <button
-                type="button"
-                className="ed-button"
-                aria-pressed={previewForPane.kind === "revision"}
-                onClick={() =>
-                  setPreviewChoice({
-                    kind: "revision",
-                    revisionId: head.revisionId,
-                  })
-                }
-              >
-                Saved revision
-              </button>
-              <button
-                type="button"
-                className="ed-button"
-                aria-pressed={previewForPane.kind === "manual"}
-                // A manual preview omits invalid draft text from
-                // its operations: block it while a field is invalid
-                // instead of showing a candidate that disagrees
-                // with what the author sees.
-                disabled={formInvalid}
-                onClick={() => setPreviewChoice({ kind: "manual" })}
-              >
-                Unsaved edits
-              </button>
-              <button
-                type="button"
-                className="ed-button"
-                aria-pressed={previewForPane.kind === "proposal"}
-                disabled={!selectedProposal}
-                onClick={() =>
-                  selectedProposal &&
-                  setPreviewChoice({
-                    kind: "proposal",
-                    proposalId: selectedProposal.proposalId,
-                  })
-                }
-              >
-                Proposal
-                {selectedProposal ? ` ${selectedProposal.proposalId}` : ""}
-              </button>
-            </div>
-          </div>
+          <PreviewSource
+            choice={previewForPane}
+            revisionId={head.revisionId}
+            proposalId={selectedProposal?.proposalId ?? null}
+            manualBlocked={formInvalid}
+            onChoice={setPreviewChoice}
+          />
 
           <PreviewPane
             key={`${openWorkId}:${head.revisionId}`}
