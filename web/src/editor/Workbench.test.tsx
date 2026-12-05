@@ -1552,7 +1552,7 @@ describe("workbench", () => {
         expect(kind === "creator" ? backend.sessionCounter : backend.playCounter).toBe(1);
         await user.click(screen.getByRole("button", { name: "New work" }));
         expect(confirmation).toHaveBeenCalledWith(expect.stringContaining("idle expiry"));
-        expect(screen.getByRole("heading", { name: "The Quiet Bookshop", exact: true })).toBeInTheDocument();
+        expect(screen.getByRole("heading", { name: "The Quiet Bookshop" })).toBeInTheDocument();
         if (kind === "play") {
           await user.click(screen.getByRole("button", { name: "Close play session" }));
           expect(screen.getByRole("button", { name: "Retry the same request" })).toBeInTheDocument();
@@ -2417,7 +2417,7 @@ describe("workbench", () => {
       await held.requested;
       await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
       expect(confirmation).toHaveBeenCalledWith(expect.stringContaining("idle expiry"));
-      expect(screen.getByRole("heading", { name: "The Quiet Bookshop", exact: true })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "The Quiet Bookshop" })).toBeInTheDocument();
       confirmation.mockReturnValue(true);
       await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
       await waitFor(() =>
@@ -2751,7 +2751,7 @@ describe("workbench", () => {
     render(<Workbench />);
     await createWorkThroughUi(user);
     await user.click(screen.getByRole("button", { name: "Add element to chat" }));
-    const local = screen.getByRole("button", { name: /text: element_/ });
+    const local = screen.getByRole("heading", { name: /^Element element_/ });
     const id = local.textContent?.match(/element_[a-z0-9]+/)?.[0];
     if (!id) throw new Error("missing local element id");
     const work = backend.works.get("work_1");
@@ -2779,7 +2779,7 @@ describe("workbench", () => {
     // authoritative head has an element with that ID. Cancel, don't remove.
     await user.click(screen.getByRole("button", { name: "Remove element" }));
     expect(screen.queryByText("● Unsaved edits")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /text: element_/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "text: External element" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Title" }));
     await user.type(screen.getByLabelText("Title"), ", new draft");
     await user.click(screen.getByRole("button", { name: "Save" }));
