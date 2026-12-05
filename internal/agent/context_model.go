@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/rynvaro/axiom/domain"
@@ -83,11 +84,22 @@ var _ model.Model = (*ContextModel)(nil)
 // build error or a derived request over the byte bound fails the
 // invocation before any provider request is made; the diagnostic is
 // retained on this instance for the caller to read after terminal
-// reconciliation.
+// reconciliation. A provider request the transport rejects before
+// sending is reported the same way, through the invocation-local
+// rejection sink: the Run still fails with the engine's generic
+// model failure, and the typed diagnostic is the safe retained
+// record.
 func (m *ContextModel) Stream(ctx context.Context, req model.Request) (model.Stream, error) {
 	if m.Inner == nil {
 		return nil, errors.New("agent: ContextModel requires an inner model")
 	}
+	// Allocate this invocation's ordinal at entry, so repeated
+	// failed builds get distinct ordinals and a diagnostic is
+	// correlated with the invocation that was attempted.
+	m.mu.Lock()
+	m.invocations++
+	ordinal := m.invocations
+	m.mu.Unlock()
 	derived := copyRequest(req)
 	var err error
 	if m.Enrich != nil {
@@ -115,14 +127,31 @@ func (m *ContextModel) Stream(ctx context.Context, req model.Request) (model.Str
 	// is stale and must not survive this success. The diagnostic
 	// retained after this point belongs to this invocation only.
 	m.lastDiagnostic = nil
-	m.invocations++
-	ordinal := m.invocations
 	m.mu.Unlock()
 	// Correlate the provider attempt with its Run and invocation
-	// ordinal for the trace transport; the values travel on the
-	// request context only and never reach the provider payload.
+	// ordinal for the trace transport, and carry the per-invocation
+	// rejection sink the transport marks when it refuses a request
+	// before sending; the values travel on the request context only
+	// and never reach the provider payload.
+	sink := &rejectionSink{}
 	ctx = WithTraceContext(ctx, derived.Ref, ordinal)
-	return m.Inner.Stream(ctx, derived)
+	ctx = WithRejectionSink(ctx, sink)
+	stream, err := m.Inner.Stream(ctx, derived)
+	if err != nil {
+		// A recorded pre-send rejection is a certain outcome:
+		// nothing was sent. Report it as the typed limit
+		// failure, unless the caller context ended first:
+		// cancellation and timeout take precedence over it.
+		if sink.wasRejected() && ctx.Err() == nil {
+			diag := BuildDiagnostic{
+				Code:    "context_too_large",
+				Message: fmt.Sprintf("serialized request exceeds %d bytes", MaxSerializedRequestBytes),
+			}
+			return nil, m.setDiagnostic(diag)
+		}
+		return nil, err
+	}
+	return stream, nil
 }
 
 // LastDiagnostic returns the diagnostic of the most recent failed
@@ -151,11 +180,11 @@ func (m *ContextModel) maxRequestBytes() int {
 // diagnostic and returns a separate owned copy. The caller's value
 // is never retained by pointer, and the returned pointer is not the
 // stored one, so neither side can mutate the other's diagnostic.
-// The diagnostic is correlated with the invocation that was
-// attempted when it was recorded: the next invocation ordinal.
+// The diagnostic is correlated with the invocation whose ordinal
+// was allocated at entry to Stream.
 func (m *ContextModel) setDiagnostic(diag BuildDiagnostic) *BuildDiagnostic {
 	m.mu.Lock()
-	diag.Invocation = m.invocations + 1
+	diag.Invocation = m.invocations
 	stored := diag
 	m.lastDiagnostic = &stored
 	m.mu.Unlock()
@@ -212,8 +241,10 @@ func requestCounts(req model.Request) *BuildDiagnostic {
 
 // Per-item JSON overhead estimates for requestBytes: keys, role and
 // framing of one serialized item. They make the derived-request
-// measure an upper estimate of the serialized size; the transport's
-// actual-bytes bound is the exact backstop.
+// measure an estimate of the serialized size. JSON escaping can
+// expand the serialized form beyond it, so it is an estimate, not a
+// mathematical upper bound; the transport's actual-bytes bound is
+// the exact backstop.
 const (
 	messageOverheadBytes  = 64
 	toolCallOverheadBytes = 32
@@ -221,16 +252,16 @@ const (
 	noticeOverheadBytes   = 64
 )
 
-// requestBytes measures the host contribution to one derived request
-// as an upper estimate of its serialized size: every string and byte
-// field that reaches the provider request, plus per-item framing
-// overhead. It counts message text, tool-call arguments, tool-result
-// text and failures, tool names, descriptions and schemas, and
-// failure-notice fields — not only message text and schemas.
-// Failure notice bytes are adapter-owned annotations on the wire
-// request and are bounded by the adapter itself (64 KiB); they are
-// counted here as well, so the derived bound covers the host-visible
-// total.
+// requestBytes estimates the host contribution to one derived request:
+// every string and byte field that reaches the provider request,
+// plus per-item framing overhead. It is an estimate of the
+// serialized size, not an upper bound: JSON escaping can expand the
+// serialized form beyond this measure (for example repeated control
+// characters), so a request within the derived bound can still trip
+// the transport's serialized bound. Failure notice bytes are
+// adapter-owned annotations on the wire request and are bounded by
+// the adapter itself (64 KiB); they are counted here as well, so the
+// derived bound covers the host-visible total.
 func requestBytes(req model.Request) int {
 	n := len(req.ModelRef)
 	for i := range req.Messages {
@@ -278,7 +309,7 @@ func copyRequest(req model.Request) model.Request {
 		for i := range req.Messages {
 			out.Messages[i] = req.Messages[i]
 			if req.Messages[i].ToolCalls != nil {
-				out.Messages[i].ToolCalls = append([]domain.ToolCall(nil), req.Messages[i].ToolCalls...)
+				out.Messages[i].ToolCalls = slices.Clone(req.Messages[i].ToolCalls)
 			}
 			if req.Messages[i].ToolResult != nil {
 				result := *req.Messages[i].ToolResult

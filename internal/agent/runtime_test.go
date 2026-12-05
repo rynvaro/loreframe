@@ -653,23 +653,80 @@ func TestProviderResponseOver16MiBFails(t *testing.T) {
 // serialized provider-request bound is enforced independent of
 // DebugTrace: an enriched request over 1 MiB is rejected before it
 // is sent, the provider receives nothing, and the Run fails with
-// model_error. DebugTrace is off here, so no trace capture is
-// involved.
+// model_error. The wrapper reports the typed failure: after terminal
+// reconciliation its diagnostic is context_too_large for invocation
+// 1.
 func TestSerializedRequestBoundRejectsOversizedRun(t *testing.T) {
+	for _, debugTrace := range []bool{false, true} {
+		name := "trace off"
+		if debugTrace {
+			name = "trace on"
+		}
+		t.Run(name, func(t *testing.T) {
+			fixture := newFixtureServer(t)
+			rt := testRuntime(t, fixture, debugTrace)
+			enrich := func(ctx context.Context, req model.Request) (model.Request, error) {
+				for i := range req.Messages {
+					if req.Messages[i].Role == domain.MessageRoleUser {
+						req.Messages[i].Text += strings.Repeat("x", 2<<20)
+					}
+				}
+				return req, nil
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+			defer cancel()
+			wrapper := &ContextModel{Inner: rt.model, Enrich: enrich, MaxRequestBytes: 4 << 20}
+			handle, err := rt.StartRun(ctx, wrapper, testRegistry(t), domain.RunRequest{
+				SessionID: "s-oversized",
+				Agent:     testCreatorAgent(),
+				Input:     "hello",
+			})
+			if err != nil {
+				t.Fatalf("StartRun() = %v, want nil", err)
+			}
+			result := waitResult(t, handle)
+			if result.Status != domain.RunStatusFailed {
+				t.Fatalf("status = %s, want failed", result.Status)
+			}
+			if result.Failure == nil || result.Failure.Code != domain.ErrorModel {
+				t.Fatalf("failure = %+v, want model_error", result.Failure)
+			}
+			if fixture.count() != 0 {
+				t.Errorf("provider requests = %d, want 0", fixture.count())
+			}
+			diag := wrapper.LastDiagnostic()
+			if diag == nil || diag.Code != "context_too_large" {
+				t.Fatalf("LastDiagnostic() = %+v, want context_too_large", diag)
+			}
+			if diag.Invocation != 1 {
+				t.Errorf("diagnostic invocation = %d, want 1", diag.Invocation)
+			}
+		})
+	}
+}
+
+// TestSerializedRequestEscapingExceedsBound verifies the serialized
+// bound trips on JSON escaping alone: a request within the default
+// derived byte budget whose text is repeated control characters
+// serializes past 1 MiB, is rejected before sending, and the wrapper
+// reports context_too_large. DebugTrace is off here, so no trace
+// capture is involved.
+func TestSerializedRequestEscapingExceedsBound(t *testing.T) {
 	fixture := newFixtureServer(t)
 	rt := testRuntime(t, fixture, false)
 	enrich := func(ctx context.Context, req model.Request) (model.Request, error) {
 		for i := range req.Messages {
 			if req.Messages[i].Role == domain.MessageRoleUser {
-				req.Messages[i].Text += strings.Repeat("x", 2<<20)
+				req.Messages[i].Text += strings.Repeat("\x01", 200_000)
 			}
 		}
 		return req, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
-	handle, err := rt.StartRun(ctx, &ContextModel{Inner: rt.model, Enrich: enrich, MaxRequestBytes: 4 << 20}, testRegistry(t), domain.RunRequest{
-		SessionID: "s-oversized",
+	wrapper := &ContextModel{Inner: rt.model, Enrich: enrich}
+	handle, err := rt.StartRun(ctx, wrapper, testRegistry(t), domain.RunRequest{
+		SessionID: "s-escaping",
 		Agent:     testCreatorAgent(),
 		Input:     "hello",
 	})
@@ -685,6 +742,13 @@ func TestSerializedRequestBoundRejectsOversizedRun(t *testing.T) {
 	}
 	if fixture.count() != 0 {
 		t.Errorf("provider requests = %d, want 0", fixture.count())
+	}
+	diag := wrapper.LastDiagnostic()
+	if diag == nil || diag.Code != "context_too_large" {
+		t.Fatalf("LastDiagnostic() = %+v, want context_too_large", diag)
+	}
+	if diag.Invocation != 1 {
+		t.Errorf("diagnostic invocation = %d, want 1", diag.Invocation)
 	}
 }
 

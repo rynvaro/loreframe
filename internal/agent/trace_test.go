@@ -281,9 +281,11 @@ func (r *errorAfterReader) Close() error {
 }
 
 // TestTraceTransportReadError verifies a body that yields partial
-// data plus a read error is never silently truncated into a
-// successful provider request: the attempt fails loudly, the
-// original body's Close still runs, and the trace is unavailable.
+// data plus a read error, with the size established by ContentLength,
+// is never silently truncated into a successful provider request:
+// the body is restored with the error replayed, so the attempt fails
+// loudly, the original body's Close still runs, and the trace is
+// unavailable.
 func TestTraceTransportReadError(t *testing.T) {
 	store := NewTraceStore()
 	var received []byte
@@ -299,6 +301,10 @@ func TestTraceTransportReadError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRequest() = %v", err)
 	}
+	// The size is established by the trusted length, so only the
+	// capture failed: the failure is nonfatal for the request
+	// itself, and the replayed read error fails the attempt.
+	req.ContentLength = int64(len(body.data))
 	_, err = NewTraceTransport(nil, store).RoundTrip(req)
 	if err == nil {
 		t.Fatalf("RoundTrip() = nil, want the replayed read error; server received %q as a complete body", received)
@@ -509,5 +515,267 @@ func TestReadBoundedReadError(t *testing.T) {
 	}
 	if overflow {
 		t.Errorf("overflow = true, want false")
+	}
+}
+
+// closeTracker records whether Close ran.
+type closeTracker struct {
+	io.Reader
+	closed bool
+}
+
+func (c *closeTracker) Close() error { c.closed = true; return nil }
+
+// TestTraceTransportUnknownSizeFailingGetBody verifies the
+// serialized guard fails closed: an unknown-length body whose
+// GetBody copy cannot be read is rejected before sending, the
+// provider receives nothing, and the original body is closed.
+func TestTraceTransportUnknownSizeFailingGetBody(t *testing.T) {
+	store := NewTraceStore()
+	received := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	ctx, ref := testTraceContext()
+	original := &closeTracker{Reader: bytes.NewReader(bytes.Repeat([]byte("y"), 2<<20))}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, original)
+	if err != nil {
+		t.Fatalf("NewRequest() = %v", err)
+	}
+	req.ContentLength = -1
+	req.GetBody = func() (io.ReadCloser, error) { return nil, errors.New("getbody boom") }
+	_, err = NewTraceTransport(nil, store).RoundTrip(req)
+	if !errors.Is(err, ErrRequestTooLarge) {
+		t.Fatalf("RoundTrip() = %v, want ErrRequestTooLarge", err)
+	}
+	if received != 0 {
+		t.Errorf("provider requests = %d, want 0", received)
+	}
+	if !original.closed {
+		t.Errorf("original body Close was not called after rejection")
+	}
+	traces := store.List(ref.SessionID)
+	if len(traces) != 1 || !traces[0].Failed || !traces[0].Unavailable {
+		t.Errorf("traces = %+v, want one failed unavailable trace", traces)
+	}
+}
+
+// TestTraceTransportReadErrorUnknownSizeFailsClosed verifies a body
+// that yields partial data plus a read error with unknown length is
+// rejected before sending: the size cannot be established, so the
+// unverified stream never reaches the provider.
+func TestTraceTransportReadErrorUnknownSizeFailsClosed(t *testing.T) {
+	store := NewTraceStore()
+	received := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	ctx, ref := testTraceContext()
+	body := &errorAfterReader{data: []byte("12345"), err: errors.New("boom: partial body")}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, body)
+	if err != nil {
+		t.Fatalf("NewRequest() = %v", err)
+	}
+	_, err = NewTraceTransport(nil, store).RoundTrip(req)
+	if !errors.Is(err, ErrRequestTooLarge) {
+		t.Fatalf("RoundTrip() = %v, want ErrRequestTooLarge", err)
+	}
+	if received != 0 {
+		t.Errorf("provider requests = %d, want 0", received)
+	}
+	if !body.closed {
+		t.Errorf("original body Close was not called after rejection")
+	}
+	traces := store.List(ref.SessionID)
+	if len(traces) != 1 {
+		t.Fatalf("traces = %d, want 1", len(traces))
+	}
+	if !traces[0].Unavailable || !traces[0].Failed {
+		t.Errorf("trace = %+v, want unavailable and failed", traces[0])
+	}
+	if traces[0].RequestBody != nil {
+		t.Errorf("trace body = %q, want nil when inspection failed", traces[0].RequestBody)
+	}
+}
+
+// oneShotReader returns its data together with a fixed error on the
+// first Read, so a single read can deliver more than the limit
+// together with a non-EOF error.
+type oneShotReader struct {
+	data []byte
+	err  error
+}
+
+func (r *oneShotReader) Read(p []byte) (int, error) {
+	n := copy(p, r.data)
+	return n, r.err
+}
+
+// TestReadBoundedOverflowWithError verifies a read that delivers
+// more than the limit together with a non-EOF error reports
+// overflow in addition to the error, so the caller rejects instead
+// of treating it as a mere read failure.
+func TestReadBoundedOverflowWithError(t *testing.T) {
+	r := &oneShotReader{data: bytes.Repeat([]byte("q"), 11), err: errors.New("read boom")}
+	got, overflow, err := readBounded(r, 10)
+	if err == nil {
+		t.Fatal("readBounded() error = nil, want the read error")
+	}
+	if len(got) != 11 {
+		t.Errorf("read = %d bytes, want the 11 bytes read before the error", len(got))
+	}
+	if !overflow {
+		t.Errorf("overflow = false, want true for a read past the limit")
+	}
+}
+
+// TestTraceTransportRejectedBodyClosed verifies a rejected request
+// closes the original body on both rejection paths: a known length
+// over the bound, and an unknown length established over the bound
+// through GetBody.
+func TestTraceTransportRejectedBodyClosed(t *testing.T) {
+	t.Run("known length", func(t *testing.T) {
+		original := &closeTracker{Reader: strings.NewReader(strings.Repeat("x", 100))}
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://127.0.0.1:1/unused", original)
+		if err != nil {
+			t.Fatalf("NewRequest() = %v", err)
+		}
+		transport := &traceTransport{base: http.DefaultTransport, store: nil, maxBytes: 64, maxRequestBytes: 64}
+		_, err = transport.RoundTrip(req)
+		if !errors.Is(err, ErrRequestTooLarge) {
+			t.Fatalf("RoundTrip() = %v, want ErrRequestTooLarge", err)
+		}
+		if !original.closed {
+			t.Errorf("original body Close was not called after known-length rejection")
+		}
+	})
+
+	t.Run("GetBody", func(t *testing.T) {
+		original := &closeTracker{Reader: strings.NewReader(strings.Repeat("y", 100))}
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://127.0.0.1:1/unused", original)
+		if err != nil {
+			t.Fatalf("NewRequest() = %v", err)
+		}
+		req.ContentLength = -1
+		transport := &traceTransport{base: http.DefaultTransport, store: nil, maxBytes: 64, maxRequestBytes: 64}
+		_, err = transport.RoundTrip(req)
+		if !errors.Is(err, ErrRequestTooLarge) {
+			t.Fatalf("RoundTrip() = %v, want ErrRequestTooLarge", err)
+		}
+		if !original.closed {
+			t.Errorf("original body Close was not called after GetBody rejection")
+		}
+	})
+}
+
+// TestTraceTransportRedactsEscapedSecret verifies a configured
+// secret containing characters JSON escapes is redacted from the
+// inspection-only copy: the secret appears in the serialized body
+// only in its escaped form, which raw byte replacement misses.
+func TestTraceTransportRedactsEscapedSecret(t *testing.T) {
+	store := NewTraceStore()
+	var received []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	ctx, ref := testTraceContext()
+	payload := `{"model":"test-model","messages":[{"role":"user","content":"my key is a\u003cb here"}]}`
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader(payload))
+	if err != nil {
+		t.Fatalf("NewRequest() = %v", err)
+	}
+	transport := NewTraceTransport(nil, store, "a<b")
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip() = %v, want nil", err)
+	}
+	_ = resp.Body.Close()
+	if string(received) != payload {
+		t.Errorf("server received = %q, want the original bytes", received)
+	}
+	traces := store.List(ref.SessionID)
+	if len(traces) != 1 {
+		t.Fatalf("traces = %d, want 1", len(traces))
+	}
+	body := string(traces[0].RequestBody)
+	if strings.Contains(body, "a<b") || strings.Contains(body, `a\u003cb`) {
+		t.Errorf("trace body retains the escaped secret: %q", body)
+	}
+	if !strings.Contains(body, "[redacted]") {
+		t.Errorf("trace body = %q, want the secret redacted", body)
+	}
+}
+
+// TestTraceTransportRedactionExpansion verifies redaction that
+// would expand the stored body past the trace cap marks the trace
+// unavailable and retains no body, while the provider still
+// receives the original bytes.
+func TestTraceTransportRedactionExpansion(t *testing.T) {
+	store := NewTraceStore()
+	var received []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	ctx, ref := testTraceContext()
+	payload := `{"m":"aaaaaaaaaa"}`
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader(payload))
+	if err != nil {
+		t.Fatalf("NewRequest() = %v", err)
+	}
+	transport := &traceTransport{base: http.DefaultTransport, store: store, maxBytes: 64, secrets: []string{"a"}}
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip() = %v, want nil", err)
+	}
+	_ = resp.Body.Close()
+	if string(received) != payload {
+		t.Errorf("server received = %q, want the original bytes", received)
+	}
+	traces := store.List(ref.SessionID)
+	if len(traces) != 1 {
+		t.Fatalf("traces = %d, want 1", len(traces))
+	}
+	if !traces[0].Unavailable || traces[0].RequestBody != nil {
+		t.Errorf("trace = %+v, want unavailable with no body", traces[0])
+	}
+}
+
+// TestTraceStoreRecordOwnsBody verifies Record owns a copy of the
+// body and enforces the per-record cap: later caller mutation cannot
+// affect the stored trace, and a single record over MaxTraceBytes
+// keeps its metadata but drops the body.
+func TestTraceStoreRecordOwnsBody(t *testing.T) {
+	store := NewTraceStore()
+	owned := []byte("abcdef")
+	store.Record("s", ContextTrace{SessionID: "s", Invocation: 1, RequestBody: owned})
+	owned[0] = 'X'
+	traces := store.List("s")
+	if len(traces) != 1 || string(traces[0].RequestBody) != "abcdef" {
+		t.Errorf("stored body = %q, want the unmutated copy", traces[0].RequestBody)
+	}
+
+	big := bytes.Repeat([]byte("z"), MaxTraceBytes+1)
+	store.Record("s", ContextTrace{SessionID: "s", Invocation: 2, RequestBody: big})
+	traces = store.List("s")
+	if len(traces) != 2 {
+		t.Fatalf("traces = %d, want 2", len(traces))
+	}
+	if traces[1].RequestBody != nil || !traces[1].Unavailable {
+		t.Errorf("oversized record = %+v, want no body and unavailable", traces[1])
+	}
+	if traces[1].Invocation != 2 {
+		t.Errorf("oversized record invocation = %d, want 2 (metadata retained)", traces[1].Invocation)
 	}
 }

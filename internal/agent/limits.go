@@ -28,8 +28,12 @@ const (
 	// independent of DebugTrace, as a backstop against pathological
 	// expansion: the derived-request bound (256 KiB) plus the
 	// adapter's failure-notice annotation (64 KiB) plus SDK framing
-	// stays far below it, so a legitimate request never trips it. A
-	// request over this bound is rejected before it is sent.
+	// is normally far below it, but JSON escaping can expand the
+	// serialized form past it even for a request within the derived
+	// bound (for example repeated control characters), so a
+	// legitimate request can trip it. A request over this bound is
+	// rejected before it is sent, and the wrapper reports the typed
+	// context_too_large diagnostic for the invocation.
 	MaxSerializedRequestBytes = 1 * 1024 * 1024
 	// MaxTraceBytes bounds one captured outgoing provider request in
 	// the local debug trace (D7 per-trace bound).

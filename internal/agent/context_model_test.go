@@ -456,3 +456,92 @@ func TestContextModelDiagnosticAllowlist(t *testing.T) {
 		t.Errorf("stored diagnostic = %+v, want an owned context_build_failed copy", stored)
 	}
 }
+
+// TestCopyRequestPreservesNilVsEmpty verifies copyRequest keeps nil
+// slices nil and non-nil empty slices non-nil, for every slice it
+// copies: messages, tool calls, tool definitions and failure
+// notices.
+func TestCopyRequestPreservesNilVsEmpty(t *testing.T) {
+	req := model.Request{
+		Ref:      domain.RunRef{SessionID: "s1", RunID: "r1"},
+		ModelRef: "m",
+		Messages: []domain.Message{
+			{ID: "m1", Role: domain.MessageRoleUser, Text: "hi", ToolCalls: []domain.ToolCall{}},
+			{ID: "m2", Role: domain.MessageRoleUser, Text: "yo"},
+		},
+		Tools:          []domain.ToolDefinition{},
+		FailureNotices: nil,
+	}
+	cp := copyRequest(req)
+	if cp.Messages == nil || len(cp.Messages) != 2 {
+		t.Fatalf("Messages = %v, want the 2-message copy", cp.Messages)
+	}
+	if cp.Messages[0].ToolCalls == nil {
+		t.Errorf("ToolCalls = nil, want the non-nil empty slice preserved")
+	}
+	if cp.Messages[1].ToolCalls != nil {
+		t.Errorf("ToolCalls = %v, want nil preserved", cp.Messages[1].ToolCalls)
+	}
+	if cp.Tools == nil {
+		t.Errorf("Tools = nil, want the non-nil empty slice preserved")
+	}
+	if cp.FailureNotices != nil {
+		t.Errorf("FailureNotices = %v, want nil preserved", cp.FailureNotices)
+	}
+
+	empty := copyRequest(model.Request{Ref: domain.RunRef{SessionID: "s1", RunID: "r1"}, ModelRef: "m"})
+	if empty.Messages != nil || empty.Tools != nil || empty.FailureNotices != nil {
+		t.Errorf("nil slices became non-nil: messages=%v tools=%v notices=%v", empty.Messages, empty.Tools, empty.FailureNotices)
+	}
+}
+
+// sinkMarkingModel is a model.Model for wrapper tests: it marks the
+// invocation-local rejection sink (as the transport does on a
+// pre-send rejection) and then fails with a fixed error.
+type sinkMarkingModel struct {
+	err error
+}
+
+func (m *sinkMarkingModel) Stream(ctx context.Context, req model.Request) (model.Stream, error) {
+	if sink, ok := rejectionSinkFrom(ctx); ok {
+		sink.mark()
+	}
+	return nil, m.err
+}
+
+// TestContextModelTransportRejectionPrecedence verifies the typed
+// failure for a pre-send transport rejection and its precedence:
+// with a live caller context the wrapper reports context_too_large
+// for the attempted invocation, while a cancelled caller context
+// keeps the inner error and records no diagnostic.
+func TestContextModelTransportRejectionPrecedence(t *testing.T) {
+	innerErr := errors.New("openai: provider request failed")
+
+	t.Run("live context reports the typed failure", func(t *testing.T) {
+		wrapper := &ContextModel{Inner: &sinkMarkingModel{err: innerErr}}
+		_, err := wrapper.Stream(context.Background(), testRequest())
+		var diag *BuildDiagnostic
+		if !errors.As(err, &diag) || diag.Code != "context_too_large" {
+			t.Fatalf("Stream() = %v, want context_too_large", err)
+		}
+		if diag.Invocation != 1 {
+			t.Errorf("diagnostic invocation = %d, want 1", diag.Invocation)
+		}
+		if stored := wrapper.LastDiagnostic(); stored == nil || stored.Code != "context_too_large" {
+			t.Errorf("LastDiagnostic() = %+v, want context_too_large", stored)
+		}
+	})
+
+	t.Run("cancelled context keeps the inner error", func(t *testing.T) {
+		wrapper := &ContextModel{Inner: &sinkMarkingModel{err: innerErr}}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := wrapper.Stream(ctx, testRequest())
+		if !errors.Is(err, innerErr) {
+			t.Fatalf("Stream() = %v, want the inner error", err)
+		}
+		if stored := wrapper.LastDiagnostic(); stored != nil {
+			t.Errorf("LastDiagnostic() = %+v, want nil when cancelled", stored)
+		}
+	})
+}
