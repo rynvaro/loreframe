@@ -619,8 +619,8 @@ export class LoreFrameClient {
       );
     }
     if (!response.ok) {
-      // A typed envelope came from the server itself, so the
-      // mutation did not commit: it stays a definitive ApiError.
+      // Preserve the typed server outcome; callers decide whether it
+      // represents a known failure, committed effect, or fenced request.
       // An untyped error body (a proxy 502, a truncated envelope)
       // cannot prove the mutation did not commit, so for a
       // mutation it is uncertain and keeps the frozen request.
@@ -985,12 +985,17 @@ export class LoreFrameClient {
       (cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""));
   }
 
-  closePlaySession(sessionId: string): Promise<void> {
-    return this.send<void>(
-      null,
-      "DELETE",
-      `/api/play-sessions/${encodeURIComponent(sessionId)}`,
-    );
+  async closePlaySession(sessionId: string): Promise<void> {
+    try {
+      await this.send<void>(null, "DELETE",
+        `/api/play-sessions/${encodeURIComponent(sessionId)}`);
+    } catch (error) {
+      // A typed absence is the desired cleanup outcome, including when
+      // the original DELETE committed but its response was lost.
+      if (error instanceof ApiError && error.status === 404 &&
+        (error.code === "session_not_found" || error.code === "session_expired")) return;
+      throw error;
+    }
   }
 
   // -- capabilities and assets ---------------------------------------------

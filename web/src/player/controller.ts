@@ -10,7 +10,14 @@ export type PlayerAPI = Pick<LoreFrameClient,
   "getPlaySession" | "getPlayFeed" | "getPlayTraces" | "activatePlay" | "sendPlayMessage">;
 
 type Intent = { kind: "action"; elementId: string } | { kind: "message"; input: string };
-type Outstanding = { request: FrozenRequest; kind: Intent["kind"]; runId?: string; retryable: boolean };
+type Outstanding = {
+  request: FrozenRequest;
+  kind: Intent["kind"];
+  phase: "delivery-unknown" | "not-admitted" | "fenced" | "receipt";
+  input?: string;
+  // Only a successful receipt establishes ownership of a dialogue Run.
+  runId?: string;
+};
 interface Display {
   view: PageView;
   game: PlayState;
@@ -25,6 +32,7 @@ export interface PlayerSnapshot {
   serverBusy: boolean;
   closed: boolean;
   error: string | null;
+  committedInput: { requestId: string; text: string } | null;
 }
 
 const closedCodes = new Set(["session_not_found", "session_expired", "session_closed"]);
@@ -53,7 +61,7 @@ export class PlayerController {
     try { display = readDisplay(initial, initial); } catch { /* Refresh can recover a bad entry snapshot. */ }
     this.snapshot = {
       display, feed: [], running: false, syncRequired: true, outstanding: null,
-      serverBusy: false, closed: false, error: null,
+      serverBusy: false, closed: false, error: null, committedInput: null,
     };
   }
 
@@ -81,6 +89,12 @@ export class PlayerController {
     this.update({ syncRequired: true, error: describeApiError(error) });
   }
 
+  private committedInput(operation: Outstanding) {
+    return operation.input === undefined ? {} : {
+      committedInput: { requestId: operation.request.requestId, text: operation.input },
+    };
+  }
+
   private async reconcile() {
     const id = this.initial.sessionId;
     const before = await this.api.getPlaySession(id);
@@ -104,7 +118,7 @@ export class PlayerController {
         outstanding.runId !== undefined && entry.runId === outstanding.runId));
     this.update({
       display, feed, serverBusy: false, syncRequired: false,
-      ...(committed ? { outstanding: null, error: null } : {}),
+      ...(committed && outstanding ? { outstanding: null, error: null, ...this.committedInput(outstanding) } : {}),
     });
   }
 
@@ -135,13 +149,14 @@ export class PlayerController {
         requestId, expectedStateSequence, input: intent.input,
       });
     }
-    void this.execute({ request, kind: intent.kind, retryable: true }, false);
+    void this.execute({ request, kind: intent.kind, phase: "delivery-unknown",
+      input: intent.kind === "message" ? intent.input : undefined }, false);
     return true;
   }
 
   retry() {
     const { outstanding, running, syncRequired, serverBusy, closed } = this.snapshot;
-    if (!outstanding?.retryable || running || syncRequired || serverBusy || closed) return;
+    if (!outstanding || outstanding.phase === "receipt" || running || syncRequired || serverBusy || closed) return;
     void this.execute(outstanding, true);
   }
 
@@ -152,7 +167,7 @@ export class PlayerController {
     }
   }
 
-  private async execute(operation: Outstanding, retry: boolean) {
+  private async execute(operation: Outstanding, replaying: boolean) {
     this.update({ running: true, syncRequired: true, error: null });
     let diagnostic: string | null = null;
     let failedRun: string | undefined;
@@ -161,11 +176,11 @@ export class PlayerController {
       // Results are receipts, not the current page or conversation.
       if (operation.kind === "action") {
         await this.api.activatePlay(operation.request);
-        this.update({ outstanding: { ...operation, retryable: false } });
+        this.update({ outstanding: { ...operation, phase: "receipt" } });
       } else {
         const receipt = await this.api.sendPlayMessage(operation.request);
         const runId = receipt.runId ?? receipt.reply.runId;
-        this.update({ outstanding: { ...operation, retryable: false, runId } });
+        this.update({ outstanding: { ...operation, phase: "receipt", runId } });
       }
     } catch (error) {
       diagnostic = describeApiError(error);
@@ -175,13 +190,18 @@ export class PlayerController {
         failedRun = typeof runRef?.runId === "string" ? runRef.runId : undefined;
       }
       if (error instanceof TransportError) {
-        this.update({ outstanding: operation });
+        this.update({ outstanding: { ...operation, phase: "delivery-unknown" } });
       } else if (failureCode === "outcome_unavailable") {
-        // Inspect can reconcile the fenced outcome, but it never authorizes
-        // a fresh request. A Run reported by this error may be foreign.
-        this.update({ outstanding: { ...operation, retryable: false } });
-      } else if (retry && failureCode === "busy") {
-        this.update({ outstanding: operation });
+        // The error may describe a foreign Run. Do not bind that Run to
+        // this operation; only the retained request result can do so.
+        this.update({ outstanding: { ...operation, phase: "fenced", runId: undefined } });
+      } else if (failureCode === "busy" || (failureCode === "capacity_exceeded" && !failedRun)) {
+        // The backend did not give us an admitted Run. This can be a
+        // transient competing operation or a bounded capacity refusal.
+        // Preserve the original payload; a new attempt is always explicit.
+        this.update({ outstanding: { ...operation, phase:
+          replaying ? operation.phase : "not-admitted",
+          runId: undefined } });
       } else {
         this.update({ outstanding: null, closed: !!failureCode && closedCodes.has(failureCode) });
       }
@@ -191,7 +211,10 @@ export class PlayerController {
       const recoveredReply = failedRun && failureCode === "capacity_exceeded" &&
         this.snapshot.feed.some((entry) => entry.kind === "message" &&
           entry.role === "assistant" && entry.runId === failedRun);
-      if (recoveredReply) diagnostic = null;
+      if (recoveredReply) {
+        diagnostic = null;
+        this.update(this.committedInput(operation));
+      }
       if (this.snapshot.outstanding && !diagnostic) diagnostic = "The operation outcome is not confirmed.";
       if (diagnostic && !(this.snapshot.outstanding === null && operation.kind === "action" &&
           this.snapshot.feed.some((entry) => entry.kind === "action" && entry.event.requestId === operation.request.requestId))) {

@@ -35,11 +35,29 @@ test("plays a saved revision, navigates in the same session, and shows committed
   await expect(page.getByText(`Saved revision ${saved.revisionId}.`, { exact: true })).toBeVisible();
   await expect(player.getByText("Welcome to the reading room.", { exact: false })).toHaveCount(1);
 
+  let responseHeld!: () => void;
+  let releaseResponse!: () => void;
+  const responseReady = new Promise<void>((resolve) => { responseHeld = resolve; });
+  const release = new Promise<void>((resolve) => { releaseResponse = resolve; });
+  await page.route("**/api/play-sessions/*/actions", async (route) => {
+    const response = await route.fetch();
+    responseHeld();
+    await release;
+    await route.fulfill({ response });
+  }, { times: 1 });
   await player.getByRole("button", { name: "Enter the room" }).click();
+  try {
+    await responseReady;
+    await expect(player.getByRole("button", { name: "Enter the room" })).toBeDisabled();
+    await page.getByLabel("Appearance:").selectOption("dark");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await expect(session).toHaveText(identity);
+    await expect(player.getByText("Welcome to the reading room.", { exact: false })).toHaveCount(1);
+  } finally {
+    releaseResponse();
+  }
   await expect(player.getByRole("heading", { name: "Reading room" })).toBeVisible();
   await expect(player.getByRole("status").filter({ hasText: "You arrived." })).toBeVisible();
-  await page.getByLabel("Appearance:").selectOption("dark");
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await player.getByRole("button", { name: "Return to chat" }).click();
   await expect(session).toHaveText(identity);
   await expect(player.getByText("Welcome to the reading room.", { exact: false })).toHaveCount(1);
@@ -60,6 +78,52 @@ test("plays a saved revision, navigates in the same session, and shows committed
   await composer.fill("Please fail this reply.");
   await player.getByRole("button", { name: "Send to character" }).click();
   await expect(player.getByRole("alert")).toContainText("model_failed");
+  await expect(composer).toHaveValue("Please fail this reply.");
   await expect(player.getByText("Hello there.", { exact: false })).toHaveCount(1);
   await expect(session).toHaveText(identity);
+});
+
+
+test("dismisses removed sessions and recovers from a lost close response without recreating play", async ({ page, request }) => {
+  const created = await request.post("/api/works", { data: {
+    requestId: randomUUID(), title: "Expiry browser fixture", opening: "Welcome.",
+    character: { name: "Mira", persona: "A patient librarian." },
+  } });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const { workId } = await created.json();
+  await page.goto("/");
+  await page.getByLabel("Work:").selectOption(workId);
+  await page.getByRole("listitem").filter({ hasText: "(head)" }).getByRole("button", { name: "Inspect" }).click();
+  const player = page.getByRole("region", { name: "Interactive player" });
+  const play = page.getByRole("button", { name: "Play this revision" });
+  const close = page.getByRole("button", { name: "Close play session" });
+  const session = page.getByText(/Play session .*dialogue session/);
+  await play.click();
+  await expect(session).toBeVisible();
+  const first = (await session.innerText()).match(/Play session ([^;]+);/)?.[1];
+  expect(first).toBeTruthy();
+  await expect(player.getByText("Welcome.", { exact: false })).toBeVisible();
+  expect((await request.delete(`/api/play-sessions/${first}`)).status()).toBe(204);
+  await player.getByLabel("Message to character").fill("Is anyone there?");
+  await player.getByRole("button", { name: "Send to character" }).click();
+  await expect(player.getByText(/This session is no longer available/)).toBeVisible();
+  await close.click();
+  await expect(player).toBeHidden();
+  await expect(page.getByText(/Could not close the play session/)).toHaveCount(0);
+  await play.click();
+  await expect(session).toBeVisible();
+  expect(await session.innerText()).not.toContain(first!);
+
+  await page.route("**/api/play-sessions/*", async (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback();
+    const response = await route.fetch();
+    expect(response.status()).toBe(204);
+    await route.abort("failed");
+  });
+  await close.click();
+  await expect(page.getByText(/Could not close the play session/)).toBeVisible();
+  await page.unroute("**/api/play-sessions/*");
+  await close.click();
+  await expect(player).toBeHidden();
+  await expect(page.getByText(/Could not close the play session/)).toHaveCount(0);
 });

@@ -45,6 +45,29 @@ describe("committed play", () => {
     expect(() => assembleFeed([{ entries: [{ ...answer, text: "Welcome " }] }])).toThrow("missing chunks");
   });
 
+  it("reads every committed feed page before publishing complete messages", async () => {
+    const { api } = fixture();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let started!: () => void;
+    const secondRequested = new Promise<void>((resolve) => { started = resolve; });
+    const pages = new Map([
+      [undefined, { entries: [opening, userMessage, { ...reply, text: "Welcome ", chunkTotal: 2 }], nextCursor: "3" }],
+      ["3", { entries: [{ ...reply, text: "back", chunkIndex: 1, chunkTotal: 2 }] }],
+    ]);
+    const getPage: PlayerAPI["getPlayFeed"] = async (_id, cursor) => {
+      if (cursor) { started(); await gate; }
+      return pages.get(cursor)!;
+    };
+    const custom = new PlayerController({ ...api, getPlayFeed: getPage }, initial);
+    const load = custom.refresh();
+    await secondRequested;
+    expect(custom.getSnapshot().feed).toEqual([]);
+    release();
+    await load;
+    expect(custom.getSnapshot().feed).toEqual([opening, userMessage, reply]);
+  });
+
   it("navigates the same session at sequence zero, blocks concurrent actions, and reads canonical feedback", async () => {
     const { api, controller, setSession, setFeed } = fixture();
     await controller.refresh();
@@ -84,6 +107,119 @@ describe("committed play", () => {
     expect(controller.getSnapshot().feed).toEqual([opening, userMessage, reply]);
   });
 
+  it.each(["busy", "capacity_exceeded"])("retains the first %s refusal and lets the user retry the exact input", async (code) => {
+    const { api, controller, setFeed } = fixture();
+    await controller.refresh();
+    api.sendPlayMessage.mockRejectedValueOnce(new ApiError(409, { code, message: "Not admitted" }));
+    api.sendPlayMessage.mockImplementationOnce(async () => {
+      setFeed([opening, userMessage, reply]);
+      return { reply: { text: reply.text }, runId: "run_1", stateSequence: 0, replayed: false };
+    });
+    controller.submit({ kind: "message", input: "Hello" });
+    await vi.waitFor(() => expect(controller.getSnapshot().running).toBe(false));
+    const request = api.sendPlayMessage.mock.calls[0][0];
+    expect(controller.getSnapshot().outstanding).toMatchObject({ request, phase: "not-admitted", input: "Hello" });
+    expect(controller.getSnapshot().committedInput).toBeNull();
+    expect(api.sendPlayMessage).toHaveBeenCalledTimes(1);
+    controller.retry();
+    await vi.waitFor(() => expect(controller.getSnapshot().running).toBe(false));
+    expect(api.sendPlayMessage.mock.calls[1][0]).toBe(request);
+    expect(controller.getSnapshot().committedInput).toEqual({ requestId: request.requestId, text: "Hello" });
+  });
+
+  it("reconciles a committed action whose POST response was lost without replaying it", async () => {
+    const { api, controller, setFeed } = fixture();
+    await controller.refresh();
+    api.activatePlay.mockImplementationOnce(async (request) => {
+      setFeed([opening, { kind: "action", sequence: 1, event: {
+        playSessionId: "play_1", requestId: request.requestId, sequence: 1,
+        elementId: "go", beforePageId: "chat", afterPageId: "chat",
+      } }]);
+      api.getPlaySession.mockResolvedValue({ ...initial,
+        state: { ...initial.state, stateSequence: 1 }, view: { ...chat, stateSequence: 1 },
+        busy: false, eventCount: 1, actionCount: 1, turnCount: 0,
+      });
+      throw new TransportError("Lost after commit", request);
+    });
+    controller.submit({ kind: "action", elementId: "go" });
+    await vi.waitFor(() => expect(controller.getSnapshot().running).toBe(false));
+    expect(controller.getSnapshot()).toMatchObject({ outstanding: null, error: null });
+    expect(controller.getSnapshot().feed.map((entry) => entry.kind)).toEqual(["opening", "action"]);
+    expect(api.activatePlay).toHaveBeenCalledTimes(1);
+  });
+
+  it("learns a committed dialogue receipt only by explicitly replaying the lost request", async () => {
+    const { api, controller, setFeed } = fixture();
+    await controller.refresh();
+    api.sendPlayMessage.mockImplementationOnce(async (request) => {
+      setFeed([opening, userMessage, reply]);
+      throw new TransportError("Lost after commit", request);
+    }).mockResolvedValueOnce({ reply: { text: reply.text }, runId: "run_1", stateSequence: 0, replayed: true });
+    controller.submit({ kind: "message", input: "Hello" });
+    await vi.waitFor(() => expect(controller.getSnapshot().running).toBe(false));
+    expect(controller.getSnapshot()).toMatchObject({ feed: [opening, userMessage, reply], committedInput: null });
+    expect(controller.getSnapshot().outstanding?.phase).toBe("delivery-unknown");
+    controller.retry();
+    await vi.waitFor(() => expect(controller.getSnapshot().running).toBe(false));
+    expect(api.sendPlayMessage.mock.calls[1][0]).toBe(api.sendPlayMessage.mock.calls[0][0]);
+    expect(controller.getSnapshot()).toMatchObject({ outstanding: null, feed: [opening, userMessage, reply] });
+  });
+
+  it.each(["own success", "own failure", "foreign"])("uses a retained receipt after typed uncertainty: %s", async (outcome) => {
+    const { api, controller, setFeed } = fixture();
+    await controller.refresh();
+    const unavailable = new ApiError(500, { code: "outcome_unavailable", message: "Fenced", context: { runRef: { runId: "run_1" } } });
+    api.sendPlayMessage.mockRejectedValueOnce(unavailable);
+    api.getPlaySession.mockRejectedValueOnce(unavailable);
+    controller.submit({ kind: "message", input: "Hello" });
+    await vi.waitFor(() => expect(controller.getSnapshot().running).toBe(false));
+    expect(controller.getSnapshot().outstanding?.phase).toBe("fenced");
+    controller.retry();
+    expect(api.sendPlayMessage).toHaveBeenCalledTimes(1);
+    if (outcome !== "own failure") setFeed([opening, userMessage, reply]);
+    await controller.refresh();
+    expect(controller.getSnapshot().outstanding?.runId).toBeUndefined();
+    expect(controller.getSnapshot().committedInput).toBeNull();
+    if (outcome === "own success") api.sendPlayMessage.mockResolvedValueOnce({
+      reply: { text: reply.text }, runId: "run_1", stateSequence: 0, replayed: true,
+    });
+    else api.sendPlayMessage.mockRejectedValueOnce(outcome === "own failure"
+      ? new ApiError(500, { code: "model_failed", message: "Terminal" }) : unavailable);
+    controller.retry();
+    await vi.waitFor(() => expect(controller.getSnapshot().running).toBe(false));
+    expect(api.sendPlayMessage.mock.calls[1][0]).toBe(api.sendPlayMessage.mock.calls[0][0]);
+    if (outcome === "own success") {
+      expect(controller.getSnapshot().committedInput?.text).toBe("Hello");
+    } else {
+      expect(controller.getSnapshot().committedInput).toBeNull();
+      if (outcome === "foreign") {
+        expect(controller.getSnapshot().outstanding?.phase).toBe("fenced");
+        controller.continueWithoutReplay();
+      } else expect(controller.getSnapshot().error).toContain("model_failed");
+    }
+    expect(controller.getSnapshot().outstanding).toBeNull();
+  });
+
+  it("blocks stale state and concurrent refresh while waiting for the authoritative feed", async () => {
+    const { api, controller } = fixture();
+    await controller.refresh();
+    api.sendPlayMessage.mockRejectedValueOnce(new ApiError(409, { code: "stale_state", message: "State moved" }));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    api.getPlayFeed.mockImplementationOnce(async () => { await gate; return { entries: [opening] }; });
+    controller.submit({ kind: "message", input: "Hello" });
+    await vi.waitFor(() => expect(api.getPlayFeed).toHaveBeenCalledTimes(2));
+    await controller.refresh();
+    expect(api.getPlayFeed).toHaveBeenCalledTimes(2);
+    expect(controller.submit({ kind: "message", input: "Another" })).toBe(false);
+    release();
+    await vi.waitFor(() => expect(controller.getSnapshot().running).toBe(false));
+    expect(controller.getSnapshot()).toMatchObject({ outstanding: null, committedInput: null });
+    expect(controller.getSnapshot().error).toContain("stale_state");
+    controller.retry();
+    expect(api.sendPlayMessage).toHaveBeenCalledTimes(1);
+  });
+
   it("distinguishes a failed Run from an oversized committed reply by Run identity", async () => {
     const { api, controller, setFeed } = fixture();
     await controller.refresh();
@@ -110,6 +246,36 @@ describe("committed play", () => {
     api.getPlayTraces.mockResolvedValueOnce({ sessionId: "play_1", debugTraceEnabled: false, turns: [turn], requests: [] });
     await expect(controller.inspect()).resolves.toMatchObject({ turns: [turn], requests: [], debugTraceEnabled: false });
     expect(api.getPlayTraces).toHaveBeenNthCalledWith(2, "play_1", "2");
+  });
+
+  it("deduplicates turn metadata across debug request pages and retains unavailable entries", async () => {
+    const { api, controller } = fixture();
+    const turn = { runId: "run_1", sequence: 0, matchedIds: [], reasons: [], reasonTotal: 0 };
+    const entry = { runId: "run_1", invocation: 1, capturedAt: "2026-01-01T00:00:00Z", statusCode: 200, failed: false, unavailable: true };
+    api.getPlayTraces
+      .mockResolvedValueOnce({ sessionId: "play_1", debugTraceEnabled: true, turns: [turn], requests: [entry], nextCursor: "1" })
+      .mockResolvedValueOnce({ sessionId: "play_1", debugTraceEnabled: true, turns: [turn], requests: [
+        { ...entry, invocation: 2, unavailable: false, requestBody: { messages: [] } },
+      ] });
+    const trace = await controller.inspect();
+    expect(trace.turns).toEqual([turn]);
+    expect(trace.requests).toMatchObject([{ unavailable: true }, { unavailable: false, requestBody: { messages: [] } }]);
+  });
+
+  it("treats authoritative absence as cleanup success but keeps real errors", async () => {
+    const fetcher = vi.fn<typeof fetch>();
+    fetcher.mockRejectedValueOnce(new TypeError("DELETE committed, response lost"));
+    for (const code of ["session_not_found", "session_expired", "not_found", "session_closed", "cleanup_failed", "busy", "outcome_unavailable"]) {
+      fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ error: { code, message: code } }),
+        { status: code.includes("not_found") || code === "session_expired" ? 404 : 409 }));
+    }
+    const api = new LoreFrameClient(fetcher);
+    await expect(api.closePlaySession("play_1")).rejects.toBeInstanceOf(TransportError);
+    await expect(api.closePlaySession("play_1")).resolves.toBeUndefined();
+    await expect(api.closePlaySession("play_1")).resolves.toBeUndefined();
+    for (const code of ["not_found", "session_closed", "cleanup_failed", "busy", "outcome_unavailable"]) {
+      await expect(api.closePlaySession("play_1")).rejects.toMatchObject({ code });
+    }
   });
 
   it("routes frozen writes and opaque pagination through the shared client", async () => {

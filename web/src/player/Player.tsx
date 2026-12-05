@@ -78,6 +78,10 @@ export function Player({ client, initial }: { client: PlayerAPI; initial: PlaySt
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const [input, setInput] = useState("");
   useEffect(() => controller.start(), [controller]);
+  const committedInput = state.committedInput;
+  useEffect(() => {
+    if (committedInput) setInput((text) => text === committedInput.text ? "" : text);
+  }, [committedInput]);
 
   const blocked = state.running || state.syncRequired || state.serverBusy || state.closed || !!state.outstanding;
   const committed = state.display?.view;
@@ -93,13 +97,21 @@ export function Player({ client, initial }: { client: PlayerAPI; initial: PlaySt
     {state.running && <p role="status">Updating play session…</p>}
     {state.serverBusy && <p>The session is busy. Refresh after the active operation finishes.</p>}
     {state.closed && <p>This session is no longer available. Close this entry to start fresh.</p>}
-    {state.outstanding && <p>The previous operation is unresolved. No new actions or messages will be sent.</p>}
+    {state.outstanding && <p>
+      {state.outstanding.phase === "not-admitted"
+        ? "The server did not admit the previous request. Retry it explicitly or continue without replaying."
+        : state.outstanding.phase === "receipt"
+          ? "The request succeeded. Waiting to confirm it in the committed feed."
+          : "The previous outcome is unknown. Checking the same request may start it if it was never admitted."}
+    </p>}
     {(state.syncRequired || state.outstanding) && !state.closed && (
       <button type="button" className="ed-button" disabled={state.running} onClick={() => void controller.refresh()}>Refresh play session</button>
     )}
-    {state.outstanding?.retryable && !state.closed && (
+    {state.outstanding && state.outstanding.phase !== "receipt" && !state.closed && (
       <button type="button" className="ed-button" disabled={state.running || state.syncRequired || state.serverBusy}
-        onClick={() => controller.retry()}>Retry the same play operation</button>
+        onClick={() => controller.retry()}>
+        {state.outstanding.phase === "fenced" ? "Check the same play request" : "Retry the same play operation"}
+      </button>
     )}
     {state.outstanding && !state.closed && !state.syncRequired && !state.serverBusy && (
       <button type="button" className="ed-button" disabled={state.running}
@@ -112,10 +124,10 @@ export function Player({ client, initial }: { client: PlayerAPI; initial: PlaySt
       conversation={conversation}
       composer={<form className="lf-player-compose" onSubmit={(event) => {
         event.preventDefault();
-        if (controller.submit({ kind: "message", input })) setInput("");
+        controller.submit({ kind: "message", input });
       }}>
         <label>Message to character
-          <textarea rows={2} value={input} onChange={(event) => setInput(event.target.value)} />
+          <textarea rows={2} disabled={state.running || !!state.outstanding || state.closed} value={input} onChange={(event) => setInput(event.target.value)} />
         </label>
         <button className="ed-button" type="submit" disabled={blocked || !input.trim()}>Send to character</button>
       </form>}
