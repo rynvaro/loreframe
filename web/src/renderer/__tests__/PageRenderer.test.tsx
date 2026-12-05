@@ -715,6 +715,123 @@ describe("PageRenderer", () => {
     expect(screen.queryByRole("button", { name: "Leave parcel" })).toBeNull();
   });
 
+  it("stays pending when the background resolver goes missing and returns", () => {
+    const missingResolver = createMapResolver({
+      parcel_art: { src: "data:image/svg+xml,parcel", width: 300, height: 250 },
+    });
+    const { rerender } = render(
+      <PageRenderer view={shopFixture} assetResolver={demoResolver} />,
+    );
+    fireBackgroundLoad();
+    expect(screen.getByRole("button", { name: "Leave parcel" })).toBeInTheDocument();
+    // The resolver goes missing: the canvas unmounts and the
+    // background is unavailable.
+    rerender(<PageRenderer view={shopFixture} assetResolver={missingResolver} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(/background unavailable/);
+    expect(screen.queryByRole("button", { name: "Leave parcel" })).toBeNull();
+    // The resolver returns: the new mount must load again before
+    // activating anything; the old generation's success must not
+    // leak into it.
+    rerender(<PageRenderer view={shopFixture} assetResolver={demoResolver} />);
+    expect(screen.queryByRole("button", { name: "Leave parcel" })).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(/Loading scene/);
+    fireBackgroundLoad();
+    expect(screen.getByRole("button", { name: "Leave parcel" })).toBeInTheDocument();
+  });
+
+  it("retries a failed background when the resolver goes missing and returns", () => {
+    const missingResolver = createMapResolver({
+      parcel_art: { src: "data:image/svg+xml,parcel", width: 300, height: 250 },
+    });
+    const { rerender } = render(
+      <PageRenderer view={shopFixture} assetResolver={demoResolver} />,
+    );
+    fireEvent.error(
+      document.querySelector(".lf-scene-background") as HTMLImageElement,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(/failed to load/);
+    rerender(<PageRenderer view={shopFixture} assetResolver={missingResolver} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(/background unavailable/);
+    // The resolver returns: the stale failure must not pin the
+    // error; the new mount loads again and can recover.
+    rerender(<PageRenderer view={shopFixture} assetResolver={demoResolver} />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(/Loading scene/);
+    fireBackgroundLoad();
+    expect(screen.getByRole("button", { name: "Leave parcel" })).toBeInTheDocument();
+  });
+
+  it("hides positioned targets and their fallback when resolver dimensions change", () => {
+    // Phone width: the hotspot is small, so it also has a flow
+    // fallback button while loaded. Both must disappear when the
+    // resolver dimensions stop matching the approved metadata.
+    mockWidth = 360;
+    const tinyView = {
+      schemaVersion: 1,
+      revisionId: "rev_9",
+      stateSequence: 0,
+      page: {
+        id: "tiny",
+        title: "Tiny targets",
+        layout: { kind: "scene", backgroundAssetId: "shop_art", aspectRatio: 1.5 },
+        elements: [
+          {
+            id: "tiny",
+            kind: "hotspot",
+            label: "Tiny spot",
+            rect: { x: 0.05, y: 0.05, width: 0.1, height: 0.1 },
+            visible: true,
+            enabled: true,
+          },
+        ],
+      },
+      assets: {
+        shop_art: {
+          catalogId: "bookshop_v1",
+          kind: "image",
+          width: 1500,
+          height: 1000,
+          aspectRatio: 1.5,
+        },
+      },
+    };
+    const wrongDimsResolver = createMapResolver({
+      shop_art: { src: "data:image/svg+xml,shop", width: 800, height: 600 },
+    });
+    const { rerender } = render(
+      <PageRenderer view={tinyView} assetResolver={demoResolver} />,
+    );
+    fireBackgroundLoad();
+    expect(screen.getByRole("button", { name: "Tiny spot" })).toBeInTheDocument();
+    // Same src and approved dimensions, but the resolver now
+    // claims different dimensions: no positioned target and no
+    // fallback may stay actionable.
+    rerender(<PageRenderer view={tinyView} assetResolver={wrongDimsResolver} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(/failed to load/);
+    expect(screen.queryByRole("button", { name: "Tiny spot" })).toBeNull();
+  });
+
+  it("requires a new load when mismatched resolver dimensions are corrected", () => {
+    const wrongDimsResolver = createMapResolver({
+      shop_art: { src: "data:image/svg+xml,shop", width: 800, height: 600 },
+      parcel_art: { src: "data:image/svg+xml,parcel", width: 300, height: 250 },
+    });
+    const { rerender } = render(
+      <PageRenderer view={shopFixture} assetResolver={wrongDimsResolver} />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(/failed to load/);
+    expect(screen.queryByRole("button", { name: "Leave parcel" })).toBeNull();
+    // The resolver is corrected with the same src: the stale
+    // failure must not pin the error; the new mount must load
+    // before activating anything.
+    rerender(<PageRenderer view={shopFixture} assetResolver={demoResolver} />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(/Loading scene/);
+    expect(screen.queryByRole("button", { name: "Leave parcel" })).toBeNull();
+    fireBackgroundLoad();
+    expect(screen.getByRole("button", { name: "Leave parcel" })).toBeInTheDocument();
+  });
+
   it("retries an element image when navigating back to a previously failed source", () => {
     const parcelBResolver = createMapResolver({
       shop_art: { src: "data:image/svg+xml,shop", width: 1500, height: 1000 },
