@@ -161,6 +161,16 @@ func TestLoadRejects(t *testing.T) {
 			_ = os.Remove(filepath.Join(dir, "art.svg"))
 			_ = os.Mkdir(filepath.Join(dir, "art.svg"), 0o755)
 		}},
+		{"asset is a symlink to a directory", func(dir string) {
+			_ = os.Remove(filepath.Join(dir, "art.svg"))
+			_ = os.Mkdir(filepath.Join(dir, "other"), 0o755)
+			_ = os.Symlink(filepath.Join(dir, "other"), filepath.Join(dir, "art.svg"))
+		}},
+		{"oversized manifest", func(dir string) {
+			data, _ := os.ReadFile(filepath.Join(dir, "catalog.json"))
+			padded := append(data, make([]byte, MaxCatalogBytes)...)
+			_ = os.WriteFile(filepath.Join(dir, "catalog.json"), padded, 0o644)
+		}},
 	}
 	for _, tc := range cases {
 		path := writeTestCatalog(t, tc.mutate)
@@ -249,6 +259,60 @@ func TestLoadRejectsInconsistentGeometryWithValidDigest(t *testing.T) {
 	})
 	if _, err := Load(path); err != nil {
 		t.Errorf("Load(viewBox-only SVG agreeing with manifest): %v", err)
+	}
+}
+
+func TestLoadRejectsMultiRootSVGWithValidDigest(t *testing.T) {
+	cases := []struct {
+		name string
+		svg  string
+	}{
+		{"second root element", `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" viewBox="0 0 400 200"><rect width="400" height="200" fill="#fff"/></svg><svg/>`},
+		{"trailing junk after root", `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" viewBox="0 0 400 200"><rect width="400" height="200" fill="#fff"/></svg>junk`},
+	}
+	for _, tc := range cases {
+		path := writeTestCatalog(t, func(dir string) {
+			rewriteTestAsset(t, dir, tc.svg)
+		})
+		if _, err := Load(path); err == nil {
+			t.Errorf("Load(%s, valid digest) = nil error, want error", tc.name)
+		}
+	}
+	// Trailing whitespace after the root is still a single document.
+	path := writeTestCatalog(t, func(dir string) {
+		rewriteTestAsset(t, dir, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"200\" viewBox=\"0 0 400 200\"><rect width=\"400\" height=\"200\" fill=\"#fff\"/></svg>\n  \n")
+	})
+	if _, err := Load(path); err != nil {
+		t.Errorf("Load(trailing whitespace after root): %v", err)
+	}
+}
+
+func TestLoadRejectsPartialDimensionsWithValidDigest(t *testing.T) {
+	cases := []struct {
+		name string
+		svg  string
+	}{
+		{"width only with viewBox", `<svg xmlns="http://www.w3.org/2000/svg" width="400" viewBox="0 0 400 200"><rect width="400" height="200" fill="#fff"/></svg>`},
+		{"height only with viewBox", `<svg xmlns="http://www.w3.org/2000/svg" height="200" viewBox="0 0 400 200"><rect width="400" height="200" fill="#fff"/></svg>`},
+		{"width only without viewBox", `<svg xmlns="http://www.w3.org/2000/svg" width="400"><rect width="400" height="200" fill="#fff"/></svg>`},
+		{"viewBox with NaN width", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 NaN 200"><rect width="400" height="200" fill="#fff"/></svg>`},
+		{"viewBox with Inf width", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 Inf 200"><rect width="400" height="200" fill="#fff"/></svg>`},
+	}
+	for _, tc := range cases {
+		path := writeTestCatalog(t, func(dir string) {
+			rewriteTestAsset(t, dir, tc.svg)
+		})
+		if _, err := Load(path); err == nil {
+			t.Errorf("Load(%s, valid digest) = nil error, want error", tc.name)
+		}
+	}
+	// Width and height together without a viewBox still load when
+	// they agree with the manifest.
+	path := writeTestCatalog(t, func(dir string) {
+		rewriteTestAsset(t, dir, `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="400" height="200" fill="#fff"/></svg>`)
+	})
+	if _, err := Load(path); err != nil {
+		t.Errorf("Load(width+height without viewBox): %v", err)
 	}
 }
 

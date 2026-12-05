@@ -75,12 +75,9 @@ type Catalog struct {
 // Load reads and verifies the catalog manifest at path. The catalog
 // root is the manifest's directory; entry paths are relative to it.
 func Load(path string) (*Catalog, error) {
-	data, err := os.ReadFile(path)
+	data, err := readBoundedFile(path, MaxCatalogBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read catalog %s: %w", path, err)
-	}
-	if len(data) > MaxCatalogBytes {
-		return nil, fmt.Errorf("catalog is %d bytes, over the %d byte limit", len(data), MaxCatalogBytes)
 	}
 	if err := work.CheckDuplicateKeys(data); err != nil {
 		return nil, err
@@ -198,23 +195,30 @@ func (c *Catalog) verifyEntry(id string, e Entry) error {
 	return nil
 }
 
-// readBoundedFile reads a regular file through a bounded reader:
-// the size is checked before allocation, and files over the limit
-// are rejected without being read fully. Non-regular files
-// (directories, devices, pipes) are rejected.
+// readBoundedFile reads a regular file through a bounded reader.
+// The size is checked with os.Stat before opening, so a non-regular
+// path (for example a named pipe, which would block the open, or a
+// directory) is rejected without opening it, and files over the limit
+// are rejected without being read fully. The stat-then-open check is
+// under the trusted immutable local catalog policy: a TOCTOU swap
+// between the stat and the open is acceptable there, and the bounded
+// read below still caps what is allocated.
 func readBoundedFile(path string, limit int) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	info, err := f.Stat()
+	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("file %s is not a regular file", path)
 	}
+	if info.Size() > int64(limit) {
+		return nil, fmt.Errorf("file is over the %d byte limit", limit)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if err != nil {
 		return nil, err
@@ -226,16 +230,19 @@ func readBoundedFile(path string, limit int) ([]byte, error) {
 }
 
 // svgGeometry stream-decodes one SVG document and returns its
-// intrinsic dimensions in pixels. The document must be well-formed
-// XML whose root element is svg; the whole document is scanned, so
-// malformed XML anywhere is rejected. Width and height attributes
-// (or, when absent, the viewBox dimensions) establish the intrinsic
-// size; when both are present they must agree. Lengths accept plain
-// numbers with an optional px suffix; percentages and other units
-// are not part of the supported bundled subset.
+// intrinsic dimensions in pixels. The document must be a single
+// well-formed XML document whose root element is svg: extra root
+// elements and non-whitespace content outside the root are rejected,
+// and the whole document is scanned, so malformed XML anywhere is
+// rejected. Width and height attributes must be supplied both or
+// neither; when absent, the viewBox dimensions establish the
+// intrinsic size, and when both are present they must agree. Lengths
+// accept plain numbers with an optional px suffix; percentages and
+// other units are not part of the supported bundled subset.
 func svgGeometry(data []byte) (width, height int, err error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	var rootSeen bool
+	depth := 0
 	var w, h float64
 	var wSet, hSet bool
 	var vbW, vbH float64
@@ -248,38 +255,48 @@ func svgGeometry(data []byte) (width, height int, err error) {
 			}
 			return 0, 0, fmt.Errorf("malformed SVG: %v", err)
 		}
-		start, ok := tok.(xml.StartElement)
-		if !ok {
-			continue
-		}
-		if !rootSeen {
-			rootSeen = true
-			if start.Name.Local != "svg" {
-				return 0, 0, fmt.Errorf("root element is %q, not svg", start.Name.Local)
-			}
-			for _, attr := range start.Attr {
-				switch attr.Name.Local {
-				case "width":
-					v, err := svgLength(attr.Value)
-					if err != nil {
-						return 0, 0, fmt.Errorf("invalid width %q: %v", attr.Value, err)
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if depth == 0 {
+				if rootSeen {
+					return 0, 0, fmt.Errorf("multiple root elements in SVG")
+				}
+				rootSeen = true
+				if t.Name.Local != "svg" {
+					return 0, 0, fmt.Errorf("root element is %q, not svg", t.Name.Local)
+				}
+				for _, attr := range t.Attr {
+					switch attr.Name.Local {
+					case "width":
+						v, err := svgLength(attr.Value)
+						if err != nil {
+							return 0, 0, fmt.Errorf("invalid width %q: %v", attr.Value, err)
+						}
+						w, wSet = v, true
+					case "height":
+						v, err := svgLength(attr.Value)
+						if err != nil {
+							return 0, 0, fmt.Errorf("invalid height %q: %v", attr.Value, err)
+						}
+						h, hSet = v, true
+					case "viewBox":
+						_, _, vw, vh, err := svgViewBox(attr.Value)
+						if err != nil {
+							return 0, 0, fmt.Errorf("invalid viewBox %q: %v", attr.Value, err)
+						}
+						vbW, vbH, vbSet = vw, vh, true
 					}
-					w, wSet = v, true
-				case "height":
-					v, err := svgLength(attr.Value)
-					if err != nil {
-						return 0, 0, fmt.Errorf("invalid height %q: %v", attr.Value, err)
-					}
-					h, hSet = v, true
-				case "viewBox":
-					_, _, vw, vh, err := svgViewBox(attr.Value)
-					if err != nil {
-						return 0, 0, fmt.Errorf("invalid viewBox %q: %v", attr.Value, err)
-					}
-					vbW, vbH, vbSet = vw, vh, true
 				}
 			}
-			continue
+			depth++
+		case xml.EndElement:
+			depth--
+		case xml.CharData:
+			// Text is allowed inside the root; outside it only
+			// whitespace may appear.
+			if depth == 0 && strings.TrimSpace(string(t)) != "" {
+				return 0, 0, fmt.Errorf("non-whitespace content outside the SVG root element")
+			}
 		}
 		// Only the root's attributes matter; the rest of the
 		// document is still scanned so malformed XML anywhere is
@@ -287,6 +304,12 @@ func svgGeometry(data []byte) (width, height int, err error) {
 	}
 	if !rootSeen {
 		return 0, 0, fmt.Errorf("no root element")
+	}
+	// Exactly one of width/height is not a usable intrinsic size:
+	// the explicit value must not be silently discarded in favor
+	// of the viewBox.
+	if wSet != hSet {
+		return 0, 0, fmt.Errorf("SVG must supply both width and height or neither")
 	}
 	if wSet && hSet {
 		if vbSet && (vbW != w || vbH != h) {
@@ -312,7 +335,9 @@ func svgLength(s string) (float64, error) {
 }
 
 // svgViewBox parses a viewBox attribute ("min-x min-y width
-// height") and returns its four numbers.
+// height") and returns its four numbers. Every coordinate must be
+// finite: NaN and infinities are rejected here, not only by the
+// caller's final dimension check.
 func svgViewBox(s string) (x, y, w, h float64, err error) {
 	parts := strings.FieldsFunc(s, func(r rune) bool {
 		return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == ','
@@ -325,6 +350,9 @@ func svgViewBox(s string) (x, y, w, h float64, err error) {
 		v, err := strconv.ParseFloat(p, 64)
 		if err != nil {
 			return 0, 0, 0, 0, fmt.Errorf("viewBox is not numeric: %v", err)
+		}
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, 0, 0, 0, fmt.Errorf("viewBox coordinate %q is not finite", p)
 		}
 		nums[i] = v
 	}

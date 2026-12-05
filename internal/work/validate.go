@@ -91,6 +91,13 @@ type Catalog interface {
 // with a single size error before any other semantic validation runs,
 // so an over-limit candidate cannot be reported as a pile of
 // unrelated problems.
+//
+// Empty authored collections are {} / [], never null: Validate
+// rejects nil collections, and Decode rejects missing collection
+// fields, so a definition that validates always round-trips through
+// Marshal and Decode. Validate never normalizes a nil collection to
+// an empty one; constructors and operations (T03/T04) must
+// initialize collections explicitly.
 func Validate(def *WorkDefinition, catalog Catalog) error {
 	if def != nil {
 		data, err := json.Marshal(def)
@@ -173,6 +180,9 @@ func (v *validator) validate() {
 
 func (v *validator) validateCharacters() {
 	d := v.def
+	if d.Characters == nil {
+		v.add("characters", CodeInvalidInput, "characters must not be null")
+	}
 	if len(d.Characters) > MaxCharacters {
 		v.add("characters", CodeInvalidInput, "%d characters exceed the limit of %d", len(d.Characters), MaxCharacters)
 	}
@@ -216,6 +226,9 @@ func (v *validator) validateOpening() {
 
 func (v *validator) validateVariables() {
 	d := v.def
+	if d.Variables == nil {
+		v.add("variables", CodeInvalidInput, "variables must not be null")
+	}
 	if len(d.Variables) > MaxVariables {
 		v.add("variables", CodeInvalidInput, "%d variables exceed the limit of %d", len(d.Variables), MaxVariables)
 	}
@@ -241,6 +254,9 @@ func (v *validator) validateVariables() {
 
 func (v *validator) validatePages() {
 	d := v.def
+	if d.Pages == nil {
+		v.add("pages", CodeInvalidInput, "pages must not be null")
+	}
 	if len(d.Pages) > MaxPages {
 		v.add("pages", CodeInvalidInput, "%d pages exceed the limit of %d", len(d.Pages), MaxPages)
 	}
@@ -304,6 +320,9 @@ func (v *validator) validateLayout(path string, layout Layout) {
 }
 
 func (v *validator) validateElements(path string, layoutKind LayoutKind, elements []Element) {
+	if elements == nil {
+		v.add(path, CodeInvalidInput, "elements must not be null")
+	}
 	if len(elements) > MaxElementsPerPage {
 		v.add(path, CodeInvalidInput, "%d elements exceed the limit of %d per page", len(elements), MaxElementsPerPage)
 	}
@@ -384,6 +403,10 @@ func (v *validator) validateCondition(path string, cond *Condition) {
 	if cond == nil {
 		return
 	}
+	if cond.All == nil {
+		v.add(path, CodeInvalidInput, "all must not be null")
+		return
+	}
 	if len(cond.All) == 0 {
 		v.add(path, CodeInvalidInput, "condition must have a nonempty all list")
 		return
@@ -414,6 +437,9 @@ func (v *validator) validateCondition(path string, cond *Condition) {
 
 func (v *validator) validateActions() {
 	d := v.def
+	if d.Actions == nil {
+		v.add("actions", CodeInvalidInput, "actions must not be null")
+	}
 	if len(d.Actions) > MaxActions {
 		v.add("actions", CodeInvalidInput, "%d actions exceed the limit of %d", len(d.Actions), MaxActions)
 	}
@@ -424,6 +450,10 @@ func (v *validator) validateActions() {
 			v.add(path, CodeInvalidInput, "invalid action id %q", id)
 		}
 		v.validateCondition(path+".when", a.When)
+		if a.Effects == nil {
+			v.add(path+".effects", CodeInvalidInput, "effects must not be null")
+			continue
+		}
 		if len(a.Effects) == 0 {
 			v.add(path+".effects", CodeInvalidInput, "effects must be a nonempty list")
 			continue
@@ -499,6 +529,9 @@ func (v *validator) validateEffect(path string, eff Effect) {
 
 func (v *validator) validateWorldbook() {
 	d := v.def
+	if d.Worldbook == nil {
+		v.add("worldbook", CodeInvalidInput, "worldbook must not be null")
+	}
 	if len(d.Worldbook) > MaxWorldbookEntries {
 		v.add("worldbook", CodeInvalidInput, "%d entries exceed the limit of %d", len(d.Worldbook), MaxWorldbookEntries)
 	}
@@ -533,6 +566,9 @@ func (v *validator) validateWorldbook() {
 
 func (v *validator) validateAssets() {
 	d := v.def
+	if d.Assets == nil {
+		v.add("assets", CodeInvalidInput, "assets must not be null")
+	}
 	if len(d.Assets) > MaxAssets {
 		v.add("assets", CodeInvalidInput, "%d assets exceed the limit of %d", len(d.Assets), MaxAssets)
 	}

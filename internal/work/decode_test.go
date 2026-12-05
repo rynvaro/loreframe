@@ -126,7 +126,7 @@ func TestDecodeRejects(t *testing.T) {
 // known fields, non-null values, kind-specific compatibility at
 // decode time and complete rect coordinates.
 func TestDecodeStrictBoundary(t *testing.T) {
-	base := `{"schemaVersion":1,"title":"T","characters":{"keeper":{"name":"Keeper","persona":"P"}},"pages":{"chat":{"title":"Messages","layout":{"kind":"chat","characterId":"keeper"},"elements":[{"id":"visit","kind":"button","label":"Visit","actionId":"go"}]},"shop":{"title":"Shop","layout":{"kind":"scene","backgroundAssetId":"a1","aspectRatio":1.5},"elements":[{"id":"pic","kind":"image","assetId":"a1","rect":{"x":0,"y":0,"width":0.5,"height":0.5}}]}},"assets":{"a1":{"kind":"image","catalogId":"bookshop_v1"}},"actions":{"go":{"effects":[{"kind":"notify","text":"hi"}]},"back":{"effects":[{"kind":"navigate","pageId":"chat"}]}},"entryPageId":"chat","opening":{"characterId":"keeper","text":"hi"}}`
+	base := `{"schemaVersion":1,"title":"T","characters":{"keeper":{"name":"Keeper","persona":"P"}},"variables":{},"pages":{"chat":{"title":"Messages","layout":{"kind":"chat","characterId":"keeper"},"elements":[{"id":"visit","kind":"button","label":"Visit","actionId":"go"}]},"shop":{"title":"Shop","layout":{"kind":"scene","backgroundAssetId":"a1","aspectRatio":1.5},"elements":[{"id":"pic","kind":"image","assetId":"a1","rect":{"x":0,"y":0,"width":0.5,"height":0.5}}]}},"assets":{"a1":{"kind":"image","catalogId":"bookshop_v1"}},"actions":{"go":{"effects":[{"kind":"notify","text":"hi"}]},"back":{"effects":[{"kind":"navigate","pageId":"chat"}]}},"worldbook":{},"entryPageId":"chat","opening":{"characterId":"keeper","text":"hi"}}`
 	if _, err := Decode([]byte(base)); err != nil {
 		t.Fatalf("Decode(base): %v", err)
 	}

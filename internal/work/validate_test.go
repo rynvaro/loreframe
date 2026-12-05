@@ -322,7 +322,9 @@ func TestEncodeDecodeRoundTrip(t *testing.T) {
 
 // TestValidateGoConstructedDefinition covers definitions built in Go
 // code rather than decoded from JSON: value-based validation must
-// accept fields that are set in the struct.
+// accept fields that are set in the struct. Empty collections are
+// initialized explicitly: a nil map would marshal as null and fail
+// the canonical round trip, so it is rejected by Validate.
 func TestValidateGoConstructedDefinition(t *testing.T) {
 	def := &WorkDefinition{
 		SchemaVersion: 1,
@@ -330,6 +332,9 @@ func TestValidateGoConstructedDefinition(t *testing.T) {
 		Characters:    map[string]Character{"keeper": {Name: "Avery", Persona: "Keeper"}},
 		Opening:       Opening{CharacterID: "keeper", Text: "Hello"},
 		EntryPageID:   "chat",
+		Variables:     map[string]Variable{},
+		Worldbook:     map[string]WorldbookEntry{},
+		Assets:        map[string]AssetRef{},
 		Pages: map[string]Page{"chat": {
 			Title:  "Messages",
 			Layout: Layout{Kind: LayoutChat, CharacterID: "keeper"},

@@ -2,6 +2,7 @@ package work
 
 import (
 	"fmt"
+	"sort"
 )
 
 // Strict decoding is the decode boundary of the work contract: every
@@ -10,10 +11,14 @@ import (
 // Kind-specific field compatibility is enforced here, at decode time,
 // so a forbidden field is rejected even when it carries a zero value
 // (for example "aspectRatio": 0 on a chat layout or "actionId": "" on
-// an image element). Required-field presence and all other semantic
-// checks stay in Validate, which is purely value-based: decoded-and-
-// mutated, programmatically constructed and round-tripped objects
-// share one validator contract, with no presence tracking anywhere.
+// an image element). Collection fields are required on the wire: an
+// empty authored collection is {} or [], never null or absent, and
+// WorldbookEntry.enabled must be explicit, so a decoded definition
+// always marshals back to a document that decodes. Required-field
+// presence and all other semantic checks stay in Validate, which is
+// purely value-based: decoded-and-mutated, programmatically
+// constructed and round-tripped objects share one validator contract,
+// with no presence tracking anywhere.
 
 func (d *WorkDefinition) UnmarshalJSON(data []byte) error {
 	fields, err := strictObject(data,
@@ -21,6 +26,14 @@ func (d *WorkDefinition) UnmarshalJSON(data []byte) error {
 		"variables", "pages", "actions", "worldbook", "assets")
 	if err != nil {
 		return err
+	}
+	// Collection fields are required on the wire (see the package
+	// note above): an omitted or null collection must not decode
+	// into a nil map that later marshals as null.
+	for _, name := range []string{"characters", "variables", "pages", "actions", "worldbook", "assets"} {
+		if err := requireField(fields, name); err != nil {
+			return err
+		}
 	}
 	if _, err := decodeField(fields, "schemaVersion", &d.SchemaVersion); err != nil {
 		return err
@@ -89,6 +102,9 @@ func (o *Opening) UnmarshalJSON(data []byte) error {
 func (p *Page) UnmarshalJSON(data []byte) error {
 	fields, err := strictObject(data, "title", "layout", "elements")
 	if err != nil {
+		return err
+	}
+	if err := requireField(fields, "elements"); err != nil {
 		return err
 	}
 	if _, err := decodeField(fields, "title", &p.Title); err != nil {
@@ -165,7 +181,12 @@ func (e *Element) UnmarshalJSON(data []byte) error {
 	}
 	if desc, ok := FindComponent(e.Kind); ok {
 		allowed := desc.allowedFields()
+		names := make([]string, 0, len(fields))
 		for name := range fields {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
 			if !contains(allowed, name) {
 				return fmt.Errorf("field %q is not allowed for %s elements", name, string(e.Kind))
 			}
@@ -204,6 +225,9 @@ func (r *Rect) UnmarshalJSON(data []byte) error {
 func (c *Condition) UnmarshalJSON(data []byte) error {
 	fields, err := strictObject(data, "all")
 	if err != nil {
+		return err
+	}
+	if err := requireField(fields, "all"); err != nil {
 		return err
 	}
 	if _, err := decodeField(fields, "all", &c.All); err != nil {
@@ -261,6 +285,9 @@ func (a *Action) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
+	if err := requireField(fields, "effects"); err != nil {
+		return err
+	}
 	if _, err := decodeField(fields, "when", &a.When); err != nil {
 		return err
 	}
@@ -273,6 +300,11 @@ func (a *Action) UnmarshalJSON(data []byte) error {
 func (w *WorldbookEntry) UnmarshalJSON(data []byte) error {
 	fields, err := strictObject(data, "enabled", "keywords", "when", "content")
 	if err != nil {
+		return err
+	}
+	// enabled must be explicit: false is a valid authored value,
+	// and a missing key must not be equivalent to an authored false.
+	if err := requireField(fields, "enabled"); err != nil {
 		return err
 	}
 	if _, err := decodeField(fields, "enabled", &w.Enabled); err != nil {

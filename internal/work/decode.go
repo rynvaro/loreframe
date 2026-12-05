@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 )
 
 // Decode strictly decodes one WorkDefinition document: it rejects
@@ -82,6 +83,12 @@ func DecodeAndValidate(data []byte, catalog Catalog) (*WorkDefinition, error) {
 // carry a non-null value; absence is expressed by omitting the key.
 // Duplicate keys are rejected earlier by CheckDuplicateKeys, which
 // runs over the whole document before any UnmarshalJSON.
+//
+// Note for T03: strictObject uses map unmarshaling and cannot detect
+// duplicate keys on its own, so any complete operation batch must go
+// through CheckDuplicateKeys over the whole document before per-type
+// UnmarshalJSON is called on it. Decode does this; direct callers of
+// the per-type UnmarshalJSON methods must do the same.
 func strictObject(data []byte, allowed ...string) (map[string]json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
@@ -94,7 +101,15 @@ func strictObject(data []byte, allowed ...string) (map[string]json.RawMessage, e
 	for _, name := range allowed {
 		known[name] = true
 	}
-	for name, raw := range fields {
+	// Check field names in sorted order so the first reported error
+	// is deterministic; map iteration order is not.
+	names := make([]string, 0, len(fields))
+	for name := range fields {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		raw := fields[name]
 		if !known[name] {
 			return nil, fmt.Errorf("unknown field %q", name)
 		}
@@ -125,8 +140,11 @@ func decodeField(fields map[string]json.RawMessage, name string, target any) (bo
 }
 
 // requireField reports an error when a named field is absent. Use it
-// only where a zero value is indistinguishable from absence and the
-// missing field matters at decode time (Rect coordinates); other
+// where a zero value is indistinguishable from absence and the
+// missing field matters at decode time: complete rect coordinates,
+// required collection fields (an empty authored collection is {}
+// or [], never null or absent), and WorldbookEntry.enabled, where a
+// missing key must not be equivalent to an authored false. Other
 // required fields are reported by Validate.
 func requireField(fields map[string]json.RawMessage, name string) error {
 	if _, ok := fields[name]; !ok {
