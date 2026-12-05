@@ -1,0 +1,554 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rynvaro/axiom/domain"
+)
+
+// ContextTrace is one captured provider attempt for local debug
+// inspection (docs/design/ai-integration.md §6). It records the
+// serialized outgoing Chat Completions request body only: never the
+// SSE response body, never Authorization headers or credentials, and
+// never an unrestricted body. Traces are process-local, bounded and
+// removed with the conversation.
+type ContextTrace struct {
+	// SessionID and RunID identify the conversation and Run.
+	SessionID string
+	RunID     string
+	// Invocation is the one-based ordinal of the model invocation
+	// within its Run.
+	Invocation int
+	// CapturedAt is when the provider attempt was made.
+	CapturedAt time.Time
+	// RequestBody is the sanitized outgoing request body: configured
+	// secrets are redacted from this inspection-only copy. Nil when
+	// the trace is unavailable.
+	RequestBody []byte
+	// Unavailable reports that the request body could not be captured
+	// (for example it exceeded the trace bound, or reading it
+	// failed). The provider request itself was still sent unchanged,
+	// unless the attempt failed before sending.
+	Unavailable bool
+	// StatusCode is the provider HTTP status, or 0 when the attempt
+	// never reached the provider.
+	StatusCode int
+	// Failed reports that the transport attempt itself failed. The
+	// value is a fixed string, never a raw transport error (which may
+	// carry URL details).
+	Failed bool
+}
+
+// TraceStore retains bounded debug traces per conversation. It is
+// process-local; nothing here is durable and nothing is served to the
+// browser by this package.
+type TraceStore struct {
+	mu     sync.Mutex
+	traces map[string][]ContextTrace
+}
+
+// NewTraceStore returns an empty trace store.
+func NewTraceStore() *TraceStore {
+	return &TraceStore{traces: make(map[string][]ContextTrace)}
+}
+
+// Record appends one trace for a session, dropping the oldest traces
+// when the per-session count or byte bound is exceeded. The stored
+// trace owns a copy of the body: later caller mutation cannot affect
+// it. A single record over the per-record cap keeps its metadata but
+// drops the body. Dropped traces are released: the retained list is
+// copied into a fresh slice when trimming, so evicted traces'
+// backing arrays and bodies cannot stay reachable through the
+// retained slice.
+func (s *TraceStore) Record(sessionID string, trace ContextTrace) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(trace.RequestBody) > MaxTraceBytes {
+		trace.RequestBody = nil
+		trace.Unavailable = true
+	} else {
+		trace.RequestBody = bytes.Clone(trace.RequestBody)
+	}
+	list := append(s.traces[sessionID], trace)
+	bytes := 0
+	for i := range list {
+		bytes += len(list[i].RequestBody)
+	}
+	trimmed := false
+	for len(list) > MaxTracesPerSession || bytes > MaxTraceBytesPerSession {
+		bytes -= len(list[0].RequestBody)
+		list = list[1:]
+		trimmed = true
+	}
+	if len(list) == 0 {
+		delete(s.traces, sessionID)
+		return
+	}
+	if trimmed {
+		fresh := make([]ContextTrace, len(list))
+		copy(fresh, list)
+		list = fresh
+	}
+	s.traces[sessionID] = list
+}
+
+// List returns the retained traces of a session in capture order.
+// The returned slice and bodies are copies; the caller owns them.
+func (s *TraceStore) List(sessionID string) []ContextTrace {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list := s.traces[sessionID]
+	out := make([]ContextTrace, len(list))
+	for i := range list {
+		out[i] = list[i]
+		if list[i].RequestBody != nil {
+			out[i].RequestBody = bytes.Clone(list[i].RequestBody)
+		}
+	}
+	return out
+}
+
+// Clear removes all traces of a session, for example after the
+// conversation is closed and cleaned up.
+func (s *TraceStore) Clear(sessionID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.traces, sessionID)
+}
+
+// trace context keys correlate a provider attempt with its Run and
+// invocation ordinal. The values travel on the request context only;
+// they never reach the provider payload.
+type traceContextKey string
+
+const (
+	runRefContextKey  traceContextKey = "loreframe-run-ref"
+	ordinalContextKey traceContextKey = "loreframe-invocation"
+)
+
+// WithTraceContext attaches the Run identity and invocation ordinal
+// to ctx for the trace transport.
+func WithTraceContext(ctx context.Context, ref domain.RunRef, ordinal int) context.Context {
+	ctx = context.WithValue(ctx, runRefContextKey, ref)
+	return context.WithValue(ctx, ordinalContextKey, ordinal)
+}
+
+func traceContextFrom(ctx context.Context) (domain.RunRef, int, bool) {
+	ref, ok := ctx.Value(runRefContextKey).(domain.RunRef)
+	if !ok {
+		return domain.RunRef{}, 0, false
+	}
+	ordinal, ok := ctx.Value(ordinalContextKey).(int)
+	if !ok {
+		return domain.RunRef{}, 0, false
+	}
+	return ref, ordinal, true
+}
+
+// rejectionSink records, per invocation, whether the transport
+// rejected the provider request before sending it. The ContextModel
+// creates one per Stream call and carries it on the request context;
+// the transport marks it on rejection. Only pre-send rejections are
+// recorded, so a marked rejection means nothing was sent and the
+// outcome is certain. The sink is independent of DebugTrace: it
+// travels on the request context even when no trace is captured.
+type rejectionSink struct {
+	mu       sync.Mutex
+	rejected bool
+}
+
+func (s *rejectionSink) mark() {
+	s.mu.Lock()
+	s.rejected = true
+	s.mu.Unlock()
+}
+
+func (s *rejectionSink) wasRejected() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rejected
+}
+
+const rejectionSinkContextKey traceContextKey = "loreframe-rejection-sink"
+
+// WithRejectionSink attaches the per-invocation rejection sink to
+// ctx for the trace transport.
+func WithRejectionSink(ctx context.Context, sink *rejectionSink) context.Context {
+	return context.WithValue(ctx, rejectionSinkContextKey, sink)
+}
+
+func rejectionSinkFrom(ctx context.Context) (*rejectionSink, bool) {
+	sink, ok := ctx.Value(rejectionSinkContextKey).(*rejectionSink)
+	return sink, ok
+}
+
+// traceTransport is an http.RoundTripper that enforces the hard
+// serialized provider-request bound and, when a trace store is
+// attached, captures a bounded, redacted copy of the outgoing
+// provider request body for local debug inspection. It never consumes
+// or alters the provider request: the body is inspected through an
+// independent GetBody copy when one is available, otherwise through
+// a bounded read that restores every consumed byte before delegating,
+// preserving request body, length and close semantics. The response
+// body is never read.
+//
+// The bound fails closed: a body whose size cannot be established —
+// unknown length with a failing GetBody copy, or a bounded read that
+// fails before the bound is reached — is rejected before sending,
+// never passed through as an unverified stream. A positive
+// ContentLength from the pinned SDK is trustworthy (it is set from
+// the serialized bytes), so a trace-only inspection failure is
+// nonfatal only when the hard size bound is already established by
+// it. When capture exceeds the trace bound, or redaction fails, the
+// trace is marked unavailable and the original request is still sent
+// unchanged. No Authorization header or credential is captured: only
+// the request body is stored, and configured secrets are redacted
+// from that inspection-only copy. The serialized bound applies
+// whether or not a trace store is attached, so it is independent of
+// DebugTrace: a request over it is rejected before it is sent.
+type traceTransport struct {
+	base     http.RoundTripper
+	store    *TraceStore
+	maxBytes int
+	// maxRequestBytes bounds the serialized provider request body.
+	// Zero selects MaxSerializedRequestBytes.
+	maxRequestBytes int
+	// secrets are the configured credentials redacted from the
+	// inspection-only copy. They are never written to the provider
+	// request, which always carries the original bytes.
+	secrets []string
+}
+
+// NewTraceTransport wraps base with bounded request capture into
+// store and the hard serialized-request bound. A nil base uses
+// http.DefaultTransport. A nil store disables capture: requests
+// still pass through the serialized bound unchanged. secrets are
+// redacted from captured bodies only; empty secrets are ignored.
+func NewTraceTransport(base http.RoundTripper, store *TraceStore, secrets ...string) http.RoundTripper {
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return &traceTransport{base: base, store: store, maxBytes: MaxTraceBytes, secrets: secrets}
+}
+
+// serializedLimit returns the enforced serialized-request bound.
+func (t *traceTransport) serializedLimit() int {
+	if t.maxRequestBytes > 0 {
+		return t.maxRequestBytes
+	}
+	return MaxSerializedRequestBytes
+}
+
+// redact returns a sanitized copy of body with every configured
+// secret removed from decoded JSON string values, and whether the
+// sanitized copy is safe to retain. It parses the captured body as
+// JSON, replaces each secret occurrence inside string values with
+// "[redacted]", and re-encodes with bounded output. When there are
+// no configured secrets it returns a plain copy. If parsing fails,
+// or the sanitized result exceeds the trace cap, it reports false
+// and the caller must retain no body. The provider bytes are never
+// redacted: only the inspection-only copy passes through here.
+//
+// Raw byte replacement cannot do this: Go's JSON encoder escapes
+// <, > and & inside strings, so a secret containing one of them
+// never appears literally in the serialized body, and a replacement
+// could expand the stored body past the cap or break the JSON when
+// a key matches syntax. This stays a small known-JSON-payload path,
+// not a general sanitization service.
+func (t *traceTransport) redact(body []byte) ([]byte, bool) {
+	if len(t.secrets) == 0 {
+		return bytes.Clone(body), true
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return nil, false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, false
+	}
+	out, err := json.Marshal(redactJSONValue(value, t.secrets))
+	if err != nil {
+		return nil, false
+	}
+	if len(out) > t.maxBytes {
+		return nil, false
+	}
+	return out, true
+}
+
+// redactJSONValue replaces every configured secret inside the string
+// values of a decoded JSON value with "[redacted]". Object keys are
+// left alone: they are fixed SDK field names in this payload, never
+// credentials.
+func redactJSONValue(value any, secrets []string) any {
+	switch v := value.(type) {
+	case string:
+		for _, secret := range secrets {
+			if secret == "" {
+				continue
+			}
+			v = strings.ReplaceAll(v, secret, "[redacted]")
+		}
+		return v
+	case map[string]any:
+		for key, val := range v {
+			v[key] = redactJSONValue(val, secrets)
+		}
+		return v
+	case []any:
+		for i, val := range v {
+			v[i] = redactJSONValue(val, secrets)
+		}
+		return v
+	default:
+		return value
+	}
+}
+
+func (t *traceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	ref, ordinal, ok := traceContextFrom(req.Context())
+	record := ok && t.store != nil
+	trace := ContextTrace{
+		SessionID:  ref.SessionID,
+		RunID:      ref.RunID,
+		Invocation: ordinal,
+		CapturedAt: time.Now(),
+	}
+	// Work on a clone: the caller's request is never mutated. The
+	// clone shares the body reader until it is replaced below, so
+	// inspection reads the original stream exactly once.
+	out := req.Clone(req.Context())
+	if req.Body != nil {
+		if err := t.inspect(out, &trace, record); err != nil {
+			// The request is rejected before sending. Close the
+			// body unconditionally: a RoundTripper owns closing
+			// the request body on error too, even when inspection
+			// made no replacement.
+			_ = out.Body.Close()
+			// Record the pre-send rejection in the
+			// invocation-local sink, so the wrapper can report
+			// the typed failure after terminal reconciliation.
+			// Nothing was sent, so the outcome is certain.
+			if sink, ok := rejectionSinkFrom(req.Context()); ok {
+				sink.mark()
+			}
+			if record {
+				trace.Failed = true
+				trace.Unavailable = true
+				t.store.Record(ref.SessionID, trace)
+			}
+			return nil, err
+		}
+	}
+	resp, err := t.base.RoundTrip(out)
+	if err != nil {
+		trace.Failed = true
+	} else if resp != nil {
+		trace.StatusCode = resp.StatusCode
+	}
+	if record {
+		t.store.Record(ref.SessionID, trace)
+	}
+	return resp, err
+}
+
+// inspect measures and optionally captures the outgoing request body
+// of out, which is the clone RoundTrip delegates with. It returns
+// ErrRequestTooLarge without sending when the body exceeds the
+// serialized bound; any other outcome leaves out.Body usable for the
+// provider, with the trace fields filled in. When the body is known
+// from ContentLength to exceed the trace bound, capture is marked
+// unavailable without reading it.
+//
+// The guard fails closed: when the size is unknown and cannot be
+// established — a GetBody copy that cannot be read, or a bounded
+// read that fails before the bound is reached — the request is
+// rejected instead of passing an unverified stream through. A
+// trace-only inspection failure is nonfatal only when the hard size
+// bound is already established, by a positive ContentLength within
+// the bound or by a completed bounded read within the bound: then
+// the trace is marked unavailable and the original request is sent
+// unchanged.
+func (t *traceTransport) inspect(out *http.Request, trace *ContextTrace, record bool) error {
+	// A body already known to exceed the serialized bound is
+	// rejected without reading it.
+	if out.ContentLength > int64(t.serializedLimit()) {
+		trace.Unavailable = true
+		return ErrRequestTooLarge
+	}
+	if out.ContentLength > 0 {
+		// The length is known and within the serialized bound,
+		// so the size is settled. When nothing is recorded there
+		// is nothing to read; when the body also exceeds the
+		// trace bound, capture is unavailable without reading it.
+		if !record {
+			return nil
+		}
+		if out.ContentLength > int64(t.maxBytes) {
+			trace.Unavailable = true
+			return nil
+		}
+	}
+	// The length is unknown (or a small known body is being
+	// captured): read up to the serialized bound plus one byte.
+	// That single read serves both the size enforcement and, when
+	// the body fits the trace bound, the capture. Reaching here
+	// with a positive ContentLength means the size is already
+	// established within the bound.
+	sizeEstablished := out.ContentLength > 0
+	body, overflow, readErr := readForInspection(out, t.serializedLimit())
+	if overflow {
+		trace.Unavailable = true
+		return ErrRequestTooLarge
+	}
+	if readErr != nil {
+		// Without an established size the stream is unverified:
+		// fail closed instead of delegating it. With the size
+		// established, only the capture failed: the body was
+		// restored with the error replayed, so the provider
+		// attempt fails loudly instead of sending a shortened
+		// request.
+		trace.Unavailable = true
+		if !sizeEstablished {
+			return ErrRequestTooLarge
+		}
+		return nil
+	}
+	if record && len(body) <= t.maxBytes {
+		sanitized, ok := t.redact(body)
+		if !ok {
+			trace.Unavailable = true
+		} else {
+			trace.RequestBody = sanitized
+		}
+	} else if record {
+		trace.Unavailable = true
+	}
+	return nil
+}
+
+// readForInspection returns the request body bytes of out, read up to
+// limit+1 bytes, and reports whether more than limit bytes were
+// available and whether reading failed. It leaves out.Body usable for
+// the provider:
+//
+//   - When GetBody is available, an independent copy is read and the
+//     original body is never touched. When GetBody itself errors,
+//     the original is left untouched and the error is reported with
+//     no bytes: the size is unestablished and the caller must fail
+//     closed.
+//   - Otherwise the original body is read and restored: on a clean
+//     read the exhausted original is closed and out.Body is replaced
+//     with the captured bytes (with matching GetBody and
+//     ContentLength); on overflow or a read error the consumed bytes
+//     are replayed in front of the unread remainder through a
+//     ReadCloser that closes the original body, and GetBody and
+//     ContentLength are left alone. A read error is replayed after
+//     the consumed bytes, so the attempt fails instead of sending a
+//     truncated body.
+func readForInspection(out *http.Request, limit int) (body []byte, overflow bool, readErr error) {
+	if out.GetBody != nil {
+		rc, err := out.GetBody()
+		if err != nil {
+			return nil, false, err
+		}
+		defer rc.Close()
+		return readBounded(rc, limit)
+	}
+	consumed, overflow, readErr := readBounded(out.Body, limit)
+	if readErr == nil && !overflow {
+		// Fully read: the original is exhausted and can be closed
+		// now; the replacement carries the exact bytes.
+		_ = out.Body.Close()
+		out.Body = io.NopCloser(bytes.NewReader(consumed))
+		out.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(consumed)), nil
+		}
+		out.ContentLength = int64(len(consumed))
+		return consumed, false, nil
+	}
+	// Overflow or read error: replay the consumed bytes in front of
+	// the unread remainder. The recorded read error, if any, is
+	// replayed after the consumed bytes so the provider attempt
+	// fails loudly instead of sending a shortened body. Closing the
+	// replacement closes the original body.
+	out.Body = &restoreReadCloser{replay: consumed, rest: out.Body, err: readErr}
+	return consumed, overflow, readErr
+}
+
+// restoreReadCloser replays already-consumed bytes in front of the
+// unread remainder of a request body. When the consumed bytes are
+// exhausted it either returns the recorded read error, so a broken
+// body fails the provider attempt instead of being silently
+// truncated, or delegates to the original body. Closing it closes
+// the original body, so replacing a request body never leaks the
+// original's Close.
+type restoreReadCloser struct {
+	replay []byte
+	rest   io.ReadCloser
+	err    error
+}
+
+func (c *restoreReadCloser) Read(p []byte) (int, error) {
+	if len(c.replay) > 0 {
+		n := copy(p, c.replay)
+		c.replay = c.replay[n:]
+		return n, nil
+	}
+	if c.err != nil {
+		return 0, c.err
+	}
+	return c.rest.Read(p)
+}
+
+func (c *restoreReadCloser) Close() error {
+	return c.rest.Close()
+}
+
+// readBounded reads r up to limit+1 bytes and reports whether more
+// than limit bytes were available, and any non-EOF read error. The
+// returned slice is a copy owned by the caller. When the input
+// exceeds the limit all bytes read are returned, so the caller can
+// restore them together with the unread remainder. When reading
+// fails, the bytes read before the error are returned with the error,
+// so the caller can restore them and replay the error instead of
+// silently truncating. A read that delivers more than limit bytes
+// together with a non-EOF error reports overflow as well as the
+// error: the caller must treat it as over the bound, not as a mere
+// read failure.
+func readBounded(r io.Reader, limit int) ([]byte, bool, error) {
+	buf := make([]byte, 0, min(limit+1, 4096))
+	tmp := make([]byte, 4096)
+	for len(buf) <= limit {
+		want := min(len(tmp), limit+1-len(buf))
+		n, err := r.Read(tmp[:want])
+		if n > 0 {
+			buf = append(buf, tmp[:n]...)
+		}
+		if err != nil {
+			if err == io.EOF {
+				// A reader may return its last bytes together
+				// with EOF: more than limit bytes is still an
+				// overflow, even though the read itself ended
+				// cleanly.
+				return buf, len(buf) > limit, nil
+			}
+			return buf, len(buf) > limit, err
+		}
+		if n == 0 {
+			return buf, false, errors.New("agent: trace body read made no progress")
+		}
+	}
+	return buf, true, nil
+}

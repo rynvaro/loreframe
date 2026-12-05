@@ -1,0 +1,233 @@
+package agent
+
+import (
+	"context"
+	"errors"
+
+	"github.com/rynvaro/axiom"
+	openai "github.com/rynvaro/axiom/adapters/openai"
+	"github.com/rynvaro/axiom/domain"
+	"github.com/rynvaro/axiom/model"
+	"github.com/rynvaro/axiom/store"
+	"github.com/rynvaro/axiom/store/memory"
+	"github.com/rynvaro/axiom/tool"
+)
+
+// Runtime is the Loreframe-side composition of one Axiom integration:
+// one shared memory Store, one provider model, one bounded trace
+// store and the agent definitions. It owns no Run state: every Run
+// gets a fresh Kernel bound at construction time, and the Store
+// serializes admission per Session. A Runtime is safe for concurrent
+// use.
+type Runtime struct {
+	cfg     ProviderConfig
+	store   store.Store
+	deleter store.SessionDeleter
+	model   *openai.Model
+	traces  *TraceStore
+	empty   *tool.StaticRegistry
+}
+
+// NewRuntime builds the integration from cfg and fails configuration
+// clearly when the provider is not configured or the shared Store
+// does not support the required session-deletion lifecycle. The
+// provider model is built once and reused by every Run; the HTTP
+// client always carries the size-bound transport, and the bounded
+// trace transport captures outgoing bodies only when DebugTrace is
+// enabled.
+func NewRuntime(cfg ProviderConfig) (*Runtime, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	s := memory.New()
+	deleter, ok := s.(store.SessionDeleter)
+	if !ok {
+		return nil, errors.New("agent: shared store does not support session deletion")
+	}
+	traces := NewTraceStore()
+	var capture *TraceStore
+	if cfg.DebugTrace {
+		capture = traces
+	}
+	m, err := buildProviderModel(cfg, capture)
+	if err != nil {
+		return nil, err
+	}
+	return &Runtime{
+		cfg:     cfg,
+		store:   s,
+		deleter: deleter,
+		model:   m,
+		traces:  traces,
+		empty:   tool.NewStaticRegistry(),
+	}, nil
+}
+
+// Store returns the shared memory Store. It is the canonical
+// active-session history for all Runs of this Runtime.
+func (r *Runtime) Store() store.Store { return r.store }
+
+// Traces returns the bounded local debug trace store.
+func (r *Runtime) Traces() *TraceStore { return r.traces }
+
+// Config returns the provider configuration this Runtime was built
+// with. The API key is never copied into logs or traces by this
+// package.
+func (r *Runtime) Config() ProviderConfig { return r.cfg }
+
+// EmptyRegistry returns the shared non-nil empty registry used by
+// character Runs (AllowedTools=[]). It is immutable: no tool is ever
+// registered into it, so sharing it across Runs is safe.
+func (r *Runtime) EmptyRegistry() *tool.StaticRegistry { return r.empty }
+
+// CharacterModel returns a fresh per-Run ContextModel wrapping the
+// provider model. enrich derives the invocation request; nil means
+// transparent pass-through. The wrapper is never shared across Runs.
+func (r *Runtime) CharacterModel(enrich Enricher) *ContextModel {
+	return &ContextModel{Inner: r.model, Enrich: enrich}
+}
+
+// CharacterAgent returns the agent definition for one character
+// dialogue Run: text only, one model invocation, Isolate failure
+// history. instructions are host-authored; the character persona and
+// opening come from the admitted work (T07) and are passed in here.
+func CharacterAgent(modelRef, instructions string) domain.AgentDefinition {
+	return domain.AgentDefinition{
+		ID:           "loreframe-character",
+		Instructions: instructions,
+		ModelRef:     modelRef,
+		AllowedTools: []string{},
+		DefaultLimits: domain.RunLimits{
+			MaxSteps:          CharacterMaxSteps,
+			Timeout:           RunTimeout,
+			InvocationTimeout: InvocationTimeout,
+		},
+		FailureHistoryPolicy: domain.FailureHistoryIsolate,
+	}
+}
+
+// CreatorAgent returns the agent definition for one creator Run:
+// scoped tools (registered by T08), up to CreatorMaxSteps
+// invocations, Isolate failure history. instructions are
+// host-authored; scoped capability and selection data are supplied
+// per Run by the caller.
+func CreatorAgent(modelRef, instructions string, allowedTools []string) domain.AgentDefinition {
+	return domain.AgentDefinition{
+		ID:           "loreframe-creator",
+		Instructions: instructions,
+		ModelRef:     modelRef,
+		AllowedTools: allowedTools,
+		DefaultLimits: domain.RunLimits{
+			MaxSteps:          CreatorMaxSteps,
+			Timeout:           RunTimeout,
+			InvocationTimeout: InvocationTimeout,
+		},
+		FailureHistoryPolicy: domain.FailureHistoryIsolate,
+	}
+}
+
+// StartRun admits one Run with a fresh Kernel bound to the given
+// model wrapper, registry and the shared Store. The input is checked
+// against the host byte bound before admission, so an oversized input
+// never reaches the provider. The returned handle is bound to exactly
+// that Run; Wait on it is authoritative for the terminal outcome.
+func (r *Runtime) StartRun(ctx context.Context, m model.Model, registry tool.Registry, req domain.RunRequest) (axiom.RunHandle, error) {
+	if err := ValidateInput(req.Input); err != nil {
+		return nil, err
+	}
+	kernel, err := axiom.NewKernel(m, registry, r.store)
+	if err != nil {
+		return nil, err
+	}
+	return kernel.Start(ctx, req)
+}
+
+// StartCharacterRun admits one text-only character dialogue Run in
+// sessionID with a fresh per-Run ContextModel and the shared empty
+// registry. enrich derives the invocation request; nil means
+// transparent pass-through. The returned ContextModel is the Run's
+// wrapper: the caller owns it and reads its diagnostic with
+// LastDiagnostic after terminal reconciliation. The wrapper is never
+// shared across Runs.
+func (r *Runtime) StartCharacterRun(ctx context.Context, sessionID, input, instructions string, enrich Enricher) (axiom.RunHandle, *ContextModel, error) {
+	wrapper := r.CharacterModel(enrich)
+	handle, err := r.StartRun(ctx,
+		wrapper,
+		r.empty,
+		domain.RunRequest{
+			SessionID: sessionID,
+			Agent:     CharacterAgent(r.cfg.ModelRef, instructions),
+			Input:     input,
+		})
+	if err != nil {
+		return nil, nil, err
+	}
+	return handle, wrapper, nil
+}
+
+// GetRun returns the stored snapshot of a Run. It is a straight
+// Store lookup; a missing Run reports not_found.
+func (r *Runtime) GetRun(ctx context.Context, ref domain.RunRef) (domain.RunSnapshot, error) {
+	return r.store.LoadRun(ctx, ref)
+}
+
+// LoadSession returns the stored snapshot of a Session, including
+// its published history and active Run reservation.
+func (r *Runtime) LoadSession(ctx context.Context, sessionID string) (domain.SessionSnapshot, error) {
+	return r.store.LoadSession(ctx, sessionID)
+}
+
+// DeleteIdleSession removes one idle Session aggregate: its Session
+// record, published history, failure notices and all Run records.
+// A missing Session is idempotent success. A Session with an active
+// Run reports session_busy and mutates nothing; the caller must keep
+// admission fenced and retry after terminal reconciliation, never
+// force-abort the Run. Deletion is not secure erasure, and it does
+// not reserve the ID: a fresh conversation must use a fresh Session
+// ID, and host admission fencing must prevent late requests from
+// targeting the deleted conversation. The session's debug traces are
+// released only when the store deletion succeeds: on failure (for
+// example session_busy) the traces are retained with the session,
+// under the host fence.
+func (r *Runtime) DeleteIdleSession(ctx context.Context, sessionID string) error {
+	if err := r.deleter.DeleteSession(ctx, sessionID); err != nil {
+		return err
+	}
+	r.traces.Clear(sessionID)
+	return nil
+}
+
+// IsSessionBusy reports whether err is a session_busy outcome: the
+// Session has an active Run and cannot be deleted or admitted to
+// another Run right now.
+func IsSessionBusy(err error) bool {
+	var runErr *domain.RunError
+	return errors.As(err, &runErr) && runErr.Code == domain.ErrorSessionBusy
+}
+
+// WaitTerminal waits for the terminal result of handle. ctx governs
+// only the wait: cancelling it returns a context error for the
+// interrupted wait and does not cancel the Run. The returned result
+// is authoritative, including Failed and Cancelled outcomes.
+func WaitTerminal(ctx context.Context, handle axiom.RunHandle) (domain.RunResult, error) {
+	return handle.Wait(ctx)
+}
+
+// Reconcile inspects the stored Run snapshot and Session snapshot
+// after an interrupted wait or an uncertain outcome. It reports the
+// actual stored state: callers must check snap.Status (and the
+// Session ActiveRunID) rather than inferring an outcome from the
+// Wait error. A nonterminal stored snapshot means the Run is still
+// in flight or its terminal commit failed; do not admit another Run
+// on that Session until the state is terminal.
+func (r *Runtime) Reconcile(ctx context.Context, ref domain.RunRef) (domain.RunSnapshot, domain.SessionSnapshot, error) {
+	snap, err := r.store.LoadRun(ctx, ref)
+	if err != nil {
+		return domain.RunSnapshot{}, domain.SessionSnapshot{}, err
+	}
+	session, err := r.store.LoadSession(ctx, ref.SessionID)
+	if err != nil {
+		return domain.RunSnapshot{}, domain.SessionSnapshot{}, err
+	}
+	return snap, session, nil
+}
