@@ -128,6 +128,16 @@ class FakeBackend {
     | "capacity_rejected" = "none";
   /** Per-work artificial delay (ms) for work/revision reads. */
   delaysByWork = new Map<string, number>();
+  /**
+   * Artificial delays (ms) by "METHOD path" pattern, for
+   * interleaving tests. A pattern path ending in "/" is a prefix
+   * match; otherwise it is an exact match.
+   */
+  delaysByUrl = new Map<string, number>();
+  /** Number of upcoming proposal apply/reject attempts that fail at transport level. */
+  applyTransportFailures = 0;
+  /** Number of upcoming creator session closes that fail with a 500. */
+  closeCreatorFailures = 0;
   /** Creator/play session ids closed by the client. */
   closedCreatorSessions: string[] = [];
   closedPlaySessions: string[] = [];
@@ -150,6 +160,20 @@ class FakeBackend {
         : undefined;
     const parsed = new URL(url, "http://127.0.0.1");
     const path = parsed.pathname;
+
+    // Artificial per-pattern delays for interleaving tests.
+    for (const [pattern, ms] of this.delaysByUrl) {
+      const space = pattern.indexOf(" ");
+      const patternMethod = space >= 0 ? pattern.slice(0, space) : "";
+      const patternPath = space >= 0 ? pattern.slice(space + 1) : pattern;
+      const methodMatches = patternMethod === "" || patternMethod === method;
+      const pathMatches = patternPath.endsWith("/")
+        ? path.startsWith(patternPath)
+        : path === patternPath;
+      if (methodMatches && pathMatches && ms > 0) {
+        await new Promise((resolve) => setTimeout(resolve, ms));
+      }
+    }
 
     if (path === "/api/capabilities" && method === "GET") {
       return jsonResponse(200, {
@@ -549,6 +573,10 @@ class FakeBackend {
 
     const creatorDelete = path.match(/^\/api\/creator-sessions\/([^/]+)$/);
     if (creatorDelete && method === "DELETE") {
+      if (this.closeCreatorFailures > 0) {
+        this.closeCreatorFailures -= 1;
+        return errorResponse(500, "execution_failed", "close failed");
+      }
       this.closedCreatorSessions.push(decodeURIComponent(creatorDelete[1]));
       return new Response(null, { status: 204 });
     }
@@ -576,6 +604,10 @@ class FakeBackend {
     }
     const applyMatch = path.match(/^\/api\/proposals\/([^/]+)\/(apply|reject)$/);
     if (applyMatch && method === "POST") {
+      if (this.applyTransportFailures > 0) {
+        this.applyTransportFailures -= 1;
+        throw new TypeError("network down");
+      }
       const proposal = [...this.works.values()]
         .flatMap((w) => w.proposals)
         .find((p) => p.id === decodeURIComponent(applyMatch[1]));
@@ -1049,6 +1081,97 @@ describe("workbench", () => {
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
   });
 
+  it("removing an invalid rectangle unblocks the save instead of leaving it blocked", async () => {
+    const user = userEvent.setup();
+    setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // A scene page with a button element carrying a rectangle.
+    await user.click(screen.getByRole("button", { name: "Add page" }));
+    await user.selectOptions(screen.getByLabelText("Layout kind"), "scene");
+    const pageNav = screen.getByRole("button", { name: /\(page_/ });
+    const pageId = (pageNav.textContent ?? "").match(/\(page_[0-9a-f]+\)/)?.[0].slice(1, -1) ?? "";
+    await user.click(screen.getByRole("button", { name: `Add element to ${pageId}` }));
+    await user.selectOptions(screen.getByLabelText("Element kind"), "button");
+    await user.click(screen.getByRole("button", { name: "Add rectangle" }));
+    // An invalid rectangle coordinate blocks the save.
+    const xInput = screen.getByLabelText("x") as HTMLInputElement;
+    await user.clear(xInput);
+    await user.type(xInput, "not-a-number");
+    expect(screen.getByText(/not a JSON number/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    // Removing the rectangle removes the invalid field with it:
+    // the validity key must unregister, not keep the save blocked
+    // forever. The buffer is still dirty from the element addition.
+    await user.click(screen.getByRole("button", { name: "Remove rectangle" }));
+    expect(screen.queryByRole("button", { name: "Remove rectangle" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+
+  it("blocks adding a resource while a field is invalid instead of losing the invalid text", async () => {
+    const user = userEvent.setup();
+    setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // Select the shop page via a proposal so the aspect-ratio
+    // field is present, then make it invalid.
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "please make a proposal to add a new page",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText("Proposal review")).toBeInTheDocument(),
+    );
+    await user.click(screen.getByRole("button", { name: "Apply proposal" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Proposal applied as revision/)).toBeInTheDocument(),
+    );
+    await user.click(screen.getByRole("button", { name: "The Shop (shop)" }));
+    const ratioInput = screen.getByLabelText("Aspect ratio (width / height)") as HTMLInputElement;
+    await user.clear(ratioInput);
+    await user.type(ratioInput, "not-a-number");
+    expect(screen.getByText(/not a JSON number/)).toBeInTheDocument();
+    // Adding a resource would unmount the invalid form and lose
+    // the text: the draft guard blocks it instead, with an error.
+    await user.click(screen.getByRole("button", { name: "Add variable" }));
+    expect(ratioInput.value).toBe("not-a-number");
+    expect(screen.getByText(/not a JSON number/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /variable_/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/Fix the invalid field value/)).toBeInTheDocument();
+    // Correcting the value unblocks the add.
+    await user.clear(ratioInput);
+    await user.type(ratioInput, "1.5");
+    await user.click(screen.getByRole("button", { name: "Add variable" }));
+    expect(screen.getByRole("button", { name: /variable_/ })).toBeInTheDocument();
+  });
+
+  it("disables manual preview while a field is invalid instead of previewing without the invalid text", async () => {
+    const user = userEvent.setup();
+    setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // A variable with a numeric literal default, then a type
+    // change that makes the same text invalid: the buffered
+    // operations omit the visible invalid text, so a manual
+    // preview would show a candidate that disagrees with what
+    // the author sees.
+    await user.click(screen.getByRole("button", { name: "Add variable" }));
+    await user.selectOptions(screen.getByLabelText("Type"), "number");
+    const defaultInput = screen.getByLabelText("Default (JSON literal)") as HTMLInputElement;
+    await user.clear(defaultInput);
+    await user.type(defaultInput, "1e-2");
+    await user.selectOptions(screen.getByLabelText("Type"), "integer");
+    expect(screen.getByText(/expected a safe integer/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Unsaved edits" })).toBeDisabled();
+    // Correcting the type re-enables the manual preview.
+    await user.selectOptions(screen.getByLabelText("Type"), "number");
+    expect(screen.getByRole("button", { name: "Unsaved edits" })).toBeEnabled();
+  });
+
   it("preserves a typed numeric literal across edits to another field of the same resource", async () => {
     const user = userEvent.setup();
     const { calls } = setupBackend();
@@ -1352,7 +1475,7 @@ describe("workbench", () => {
     );
     render(
       <StrictMode>
-        <PlayEntry client={client} workId={workId} revisionId="rev_1" onClose={() => undefined} />
+        <PlayEntry client={client} workId={workId} revisionId="rev_1" onClose={() => undefined} onCleanupFailed={() => undefined} />
       </StrictMode>,
     );
     await waitFor(() =>
@@ -1514,5 +1637,503 @@ describe("workbench", () => {
       expect(screen.getByText(/Play session play_/)).toBeInTheDocument(),
     );
     expect(screen.getByText(/Interactive play/)).toBeInTheDocument();
+  });
+
+  it("freezes editing while an apply is pending instead of letting edits land on the old head", async () => {
+    const user = userEvent.setup();
+    const { backend } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // Select the chat page so the title form is shown, then get a
+    // proposal to apply.
+    await user.click(screen.getByRole("button", { name: "Title" }));
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "please make a proposal to add a new page",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText("Proposal review")).toBeInTheDocument(),
+    );
+    // Delay the apply: while it is pending, the edit form and the
+    // save must be frozen, so no edit can be authored against the
+    // old head that the apply is about to replace.
+    backend.delaysByUrl.set("POST /api/proposals/", 300);
+    await user.click(screen.getByRole("button", { name: "Apply proposal" }));
+    expect(screen.getByLabelText("Title")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    await waitFor(() =>
+      expect(screen.getByText(/Proposal applied as revision/)).toBeInTheDocument(),
+    );
+    // The gate clears with the mutation: editing works again and
+    // the buffer is still clean (nothing was authored mid-apply).
+    expect(screen.getByLabelText("Title")).toBeEnabled();
+    expect(screen.queryByText("● Unsaved edits")).not.toBeInTheDocument();
+  });
+
+  it("does not run the dirty continuation when the head advanced during the save", async () => {
+    const user = userEvent.setup();
+    const { backend, calls } = setupBackend();
+    const workBId = "work_2";
+    backend.works.set(workBId, {
+      id: workBId,
+      headRevisionId: "rev_b1",
+      revisions: [
+        { id: "rev_b1", parentId: null, source: "create", title: "Second Work", createdAt: "2026-12-05T00:00:00Z", definition: chatDefinition("Second Work", "Mira", "A patient shopkeeper.", "Welcome.") },
+      ],
+      proposals: [],
+    });
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // A dirty buffer, then a work switch guarded by save-and-continue.
+    await user.click(screen.getByRole("button", { name: "Title" }));
+    const titleInput = screen.getByLabelText("Title") as HTMLInputElement;
+    await user.clear(titleInput);
+    await user.type(titleInput, "The Quiet Bookshop, Revised");
+    // Delay the head refresh so another client can advance the
+    // head between the commit and the read.
+    backend.delaysByUrl.set("GET /api/works/work_1", 300);
+    await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
+    await waitFor(() =>
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument(),
+    );
+    await user.click(screen.getByRole("button", { name: "Save and continue" }));
+    // Wait for the save commit to land, then advance the head
+    // before the delayed refresh reads it.
+    await waitFor(() =>
+      expect(
+        calls.some((c) => c.url.endsWith("/revisions") && c.method === "POST"),
+      ).toBe(true),
+    );
+    const work = backend.works.get("work_1");
+    const head = work?.revisions.find((r) => r.id === work.headRevisionId);
+    if (work && head) {
+      work.revisions.push({
+        id: "rev_adv",
+        parentId: head.id,
+        source: "create",
+        title: head.title,
+        createdAt: "2026-12-05T00:00:00Z",
+        definition: head.definition,
+      });
+      work.headRevisionId = "rev_adv";
+    }
+    await waitFor(() =>
+      expect(screen.getByText(/did not run/)).toBeInTheDocument(),
+    );
+    // The switch never ran: the author is still on the first work
+    // (with the saved, revised title), and can reload the head
+    // and retry the switch explicitly.
+    expect(screen.getByText("The Quiet Bookshop, Revised", { selector: "h2" })).toBeInTheDocument();
+    expect(
+      (screen.getByLabelText(/Work:/) as HTMLSelectElement).value,
+    ).toBe("work_1");
+  });
+
+  it("closes the guard dialog when save-and-continue starts, so the continuation runs exactly once", async () => {
+    const user = userEvent.setup();
+    const { backend, calls } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // A dirty buffer, then a creator send guarded by save-and-continue.
+    await user.click(screen.getByRole("button", { name: "Title" }));
+    const titleInput = screen.getByLabelText("Title") as HTMLInputElement;
+    await user.clear(titleInput);
+    await user.type(titleInput, "The Quiet Bookshop, Revised");
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "please make a proposal to add a new page",
+    );
+    // Delay the save so the dialog would still be open if it were
+    // not closed when the save starts.
+    backend.delaysByUrl.set("POST /api/works/work_1/revisions", 300);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument(),
+    );
+    await user.click(screen.getByRole("button", { name: "Save and continue" }));
+    // The dialog is gone while the save is still in flight: no
+    // second guard action can run the continuation again.
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByText("Proposal review")).toBeInTheDocument(),
+    );
+    const messageCalls = calls.filter(
+      (c) => c.url.includes("/creator-sessions/") && c.url.endsWith("/messages"),
+    );
+    expect(messageCalls).toHaveLength(1);
+  });
+
+  it("freezes editing while a head reload is pending", async () => {
+    const user = userEvent.setup();
+    const { backend } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // An edit, then another client advances the head, then a save
+    // that fails as stale: the reload button appears.
+    await user.click(screen.getByRole("button", { name: "Title" }));
+    const titleInput = screen.getByLabelText("Title") as HTMLInputElement;
+    await user.clear(titleInput);
+    await user.type(titleInput, "The Quiet Bookshop, Revised");
+    const work = backend.works.get("work_1");
+    const head = work?.revisions.find((r) => r.id === work.headRevisionId);
+    if (work && head) {
+      work.revisions.push({
+        id: "rev_adv",
+        parentId: head.id,
+        source: "create",
+        title: head.title,
+        createdAt: "2026-12-05T00:00:00Z",
+        definition: head.definition,
+      });
+      work.headRevisionId = "rev_adv";
+    }
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Reload head/ })).toBeInTheDocument(),
+    );
+    // Delay the reload read: while it is pending, the edit form
+    // must be frozen, so no edit can start against the head being
+    // read.
+    backend.delaysByUrl.set("GET /api/works/work_1", 300);
+    await user.click(screen.getByRole("button", { name: /Reload head/ }));
+    expect(screen.getByLabelText("Title")).toBeDisabled();
+    await waitFor(() =>
+      expect(screen.getByText(/The current head is rev_adv/)).toBeInTheDocument(),
+    );
+    expect(screen.getByLabelText("Title")).toBeEnabled();
+  });
+
+  it("does not reopen a proposal in a new session from a delayed creator send (A-B-A)", async () => {
+    const user = userEvent.setup();
+    const { backend } = setupBackend();
+    const workBId = "work_2";
+    backend.works.set(workBId, {
+      id: workBId,
+      headRevisionId: "rev_b1",
+      revisions: [
+        { id: "rev_b1", parentId: null, source: "create", title: "Second Work", createdAt: "2026-12-05T00:00:00Z", definition: chatDefinition("Second Work", "Mira", "A patient shopkeeper.", "Welcome.") },
+      ],
+      proposals: [],
+    });
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // Delay the creator message: switch A -> B -> A while it is
+    // in flight. The late proposal-saved callback belongs to the
+    // superseded A session and must be ignored by the new one.
+    backend.delaysByUrl.set("POST /api/creator-sessions/", 300);
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "please make a proposal to add a new page",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
+    await waitFor(() =>
+      expect(screen.getByText("Second Work", { selector: "h2" })).toBeInTheDocument(),
+    );
+    await user.selectOptions(screen.getByLabelText(/Work:/), "work_1");
+    await waitFor(() =>
+      expect(screen.getByText("The Quiet Bookshop", { selector: "h2" })).toBeInTheDocument(),
+    );
+    // Wait out the delayed message response: no proposal review
+    // may open in the new A session.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(screen.queryByText("Proposal review")).not.toBeInTheDocument();
+    expect(screen.queryByText(/prop_1.*pending/)).not.toBeInTheDocument();
+  });
+
+  it("does not let a work switch start while a restore is pending", async () => {
+    const user = userEvent.setup();
+    const { backend } = setupBackend();
+    const workBId = "work_2";
+    backend.works.set(workBId, {
+      id: workBId,
+      headRevisionId: "rev_b1",
+      revisions: [
+        { id: "rev_b1", parentId: null, source: "create", title: "Second Work", createdAt: "2026-12-05T00:00:00Z", definition: chatDefinition("Second Work", "Mira", "A patient shopkeeper.", "Welcome.") },
+      ],
+      proposals: [],
+    });
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // A second revision, so the first one is historical.
+    await user.click(screen.getByRole("button", { name: "Title" }));
+    const titleInput = screen.getByLabelText("Title") as HTMLInputElement;
+    await user.clear(titleInput);
+    await user.type(titleInput, "The Quiet Bookshop, Revised");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Saved as revision rev_/)).toBeInTheDocument(),
+    );
+    await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Restore as new head" }),
+      ).toBeInTheDocument(),
+    );
+    // Delay the restore: while it is pending, the work switch
+    // that would let a late restored callback land in a new
+    // session is frozen by the mutation gate, so the A -> B -> A
+    // interleaving cannot start at all.
+    backend.delaysByUrl.set("POST /api/works/work_1/restore", 300);
+    await user.click(screen.getByRole("button", { name: "Restore as new head" }));
+    expect(screen.getByLabelText(/Work:/)).toBeDisabled();
+    expect(screen.getByRole("button", { name: "New work" })).toBeDisabled();
+    await waitFor(() =>
+      expect(screen.getByText(/Restored as new head revision/)).toBeInTheDocument(),
+    );
+    // The gate clears with the mutation: switching works again.
+    expect(screen.getByLabelText(/Work:/)).toBeEnabled();
+    await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
+    await waitFor(() =>
+      expect(screen.getByText("Second Work", { selector: "h2" })).toBeInTheDocument(),
+    );
+  });
+
+  it("keeps a lost apply bound to its proposal: opening another proposal does not carry the retry", async () => {
+    const user = userEvent.setup();
+    const { backend } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // Two proposals: prop_1 and prop_2.
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "please make a proposal to add a new page",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText("Proposal review")).toBeInTheDocument(),
+    );
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "please make a proposal to add a new page",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText(/prop_2 — base .* — pending/)).toBeInTheDocument(),
+    );
+    // Open prop_1 and lose its apply response.
+    await user.click(screen.getByRole("button", { name: "Review prop_1" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument(),
+    );
+    backend.applyTransportFailures = 1;
+    await user.click(screen.getByRole("button", { name: "Apply proposal" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: /Retry the same apply/ }),
+      ).toBeInTheDocument(),
+    );
+    // Opening prop_2 remounts the panel: the lost prop_1 action
+    // does not travel with it, and prop_2 can be applied normally.
+    await user.click(screen.getByRole("button", { name: "Review prop_2" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Proposal prop_2 — status/)).toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByRole("button", { name: /Retry the same apply/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Apply proposal" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Apply proposal" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Proposal applied as revision/)).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/prop_2 — base .* — applied/)).toBeInTheDocument();
+  });
+
+  it("retries a lost reject with the same frozen request", async () => {
+    const user = userEvent.setup();
+    const { backend } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "please make a proposal to add a new page",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText("Proposal review")).toBeInTheDocument(),
+    );
+    // Lose the reject response: the panel reconciles against the
+    // authoritative proposal (still pending) and keeps the exact
+    // frozen request for an explicit retry.
+    backend.applyTransportFailures = 1;
+    await user.click(screen.getByRole("button", { name: "Reject proposal" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: /Retry the same reject/ }),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: "Reject proposal" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: /Retry the same reject/ }));
+    await waitFor(() =>
+      expect(screen.getByText(/Proposal rejected/)).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/prop_1 — base .* — rejected/)).toBeInTheDocument();
+  });
+
+  it("does not reopen a created work after navigating away during creation", async () => {
+    const user = userEvent.setup();
+    const { backend } = setupBackend();
+    const workBId = "work_2";
+    backend.works.set(workBId, {
+      id: workBId,
+      headRevisionId: "rev_b1",
+      revisions: [
+        { id: "rev_b1", parentId: null, source: "create", title: "Second Work", createdAt: "2026-12-05T00:00:00Z", definition: chatDefinition("Second Work", "Mira", "A patient shopkeeper.", "Welcome.") },
+      ],
+      proposals: [],
+    });
+    render(<Workbench />);
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: "Open" })).toHaveLength(1),
+    );
+
+    // Delay the create, then navigate to the existing work while
+    // it is in flight: the late create must not reopen its work.
+    backend.delaysByUrl.set("POST /api/works", 300);
+    await user.click(screen.getByRole("button", { name: "New work" }));
+    await user.type(screen.getByLabelText("Title"), "The Quiet Bookshop");
+    await user.type(screen.getByLabelText("Character name"), "Mira");
+    await user.type(
+      screen.getByLabelText("Character persona"),
+      "A patient shopkeeper.",
+    );
+    await user.type(screen.getByLabelText("Opening text"), "Welcome.");
+    await user.click(screen.getByRole("button", { name: "Create work" }));
+    await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
+    await waitFor(() =>
+      expect(screen.getByText("Second Work", { selector: "h2" })).toBeInTheDocument(),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(screen.getByText("Second Work", { selector: "h2" })).toBeInTheDocument();
+    expect(screen.queryByText("The Quiet Bookshop", { selector: "h2" })).not.toBeInTheDocument();
+  });
+
+  it("does not dispatch a creator message after a delayed creation resolves on a switched-away panel", async () => {
+    const user = userEvent.setup();
+    const { backend, calls } = setupBackend();
+    const workBId = "work_2";
+    backend.works.set(workBId, {
+      id: workBId,
+      headRevisionId: "rev_b1",
+      revisions: [
+        { id: "rev_b1", parentId: null, source: "create", title: "Second Work", createdAt: "2026-12-05T00:00:00Z", definition: chatDefinition("Second Work", "Mira", "A patient shopkeeper.", "Welcome.") },
+      ],
+      proposals: [],
+    });
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // Delay the creator session creation: switch works while it
+    // is in flight. The creation resolves on an unmounted panel,
+    // so it must not proceed to dispatch its message; the
+    // unmount cleanup closes the just-created session instead.
+    backend.delaysByUrl.set("POST /api/works/work_1/creator-sessions", 300);
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "please make a proposal to add a new page",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
+    await waitFor(() =>
+      expect(screen.getByText("Second Work", { selector: "h2" })).toBeInTheDocument(),
+    );
+    await waitFor(() =>
+      expect(backend.closedCreatorSessions).toHaveLength(1),
+    );
+    const messageCalls = calls.filter(
+      (c) => c.url.includes("/creator-sessions/") && c.url.endsWith("/messages"),
+    );
+    expect(messageCalls).toHaveLength(0);
+    expect(screen.queryByText("Proposal review")).not.toBeInTheDocument();
+  });
+
+  it("surfaces a failed session close on work switch with a retry handle", async () => {
+    const user = userEvent.setup();
+    const { backend } = setupBackend();
+    const workBId = "work_2";
+    backend.works.set(workBId, {
+      id: workBId,
+      headRevisionId: "rev_b1",
+      revisions: [
+        { id: "rev_b1", parentId: null, source: "create", title: "Second Work", createdAt: "2026-12-05T00:00:00Z", definition: chatDefinition("Second Work", "Mira", "A patient shopkeeper.", "Welcome.") },
+      ],
+      proposals: [],
+    });
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "hello creator",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText("Sure, here is a thought.")).toBeInTheDocument(),
+    );
+    // The unmount close fails: the failure must surface with the
+    // session id and a retry, not be swallowed.
+    backend.closeCreatorFailures = 1;
+    await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
+    await waitFor(() =>
+      expect(screen.getByText("Second Work", { selector: "h2" })).toBeInTheDocument(),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByText(/Could not close the creator session creator_1/),
+      ).toBeInTheDocument(),
+    );
+    expect(
+      screen.getByRole("button", { name: "Retry close" }),
+    ).toBeInTheDocument();
+    // The bounded retry succeeds and clears the notice.
+    await user.click(screen.getByRole("button", { name: "Retry close" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByText(/Could not close the creator session/),
+      ).not.toBeInTheDocument(),
+    );
+    expect(backend.closedCreatorSessions).toEqual(["creator_1"]);
+  });
+
+  it("disables Send while a new conversation is closing the old session", async () => {
+    const user = userEvent.setup();
+    const { backend } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "hello creator",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText("Sure, here is a thought.")).toBeInTheDocument(),
+    );
+    // A second message is typed but not sent; the close of the
+    // old session is delayed, so Send must stay disabled until
+    // the new conversation is ready.
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "a second thought",
+    );
+    backend.delaysByUrl.set("DELETE /api/creator-sessions/", 300);
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    expect(
+      screen.getByRole("button", { name: "Waiting for the creator…" }),
+    ).toBeDisabled();
+    await waitFor(() =>
+      expect(screen.getByText(/Starting a new creator conversation/)).toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
   });
 });

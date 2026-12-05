@@ -148,6 +148,15 @@ function useReportValidity(
 ) {
   useEffect(() => {
     report?.(key, valid);
+    // Unregister on unmount: a removed field (a deleted predicate
+    // row, a removed rectangle) must not keep its invalid key in
+    // the form's set forever and block the save permanently. The
+    // cleanup also runs before the effect re-reports a changed key
+    // or validity, so a key that moves (a predicate index shifting
+    // after a removal) is re-registered under its new key.
+    return () => {
+      report?.(key, true);
+    };
   }, [key, valid, report]);
 }
 

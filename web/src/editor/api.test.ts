@@ -14,6 +14,7 @@ import {
   ApiError,
   freezeCreatePlaySession,
   freezeCreatorMessage,
+  freezeProposalAction,
   freezeRaw,
   LoreFrameClient,
   TransportError,
@@ -231,8 +232,8 @@ describe("frozen requests and uncertain retries", () => {
       jsonResponse(200, { proposalId: "prop_1", status: "applied" }),
     );
     const client = new LoreFrameClient(fetchFn as typeof fetch);
-    await client.applyProposal("prop_1");
-    await client.rejectProposal("prop_1");
+    await client.applyProposal(freezeProposalAction("prop_1", "apply"));
+    await client.rejectProposal(freezeProposalAction("prop_1", "reject"));
     expect(calls[0].url).toBe("/api/proposals/prop_1/apply");
     expect(calls[0].body).toBe("");
     expect(calls[1].url).toBe("/api/proposals/prop_1/reject");
@@ -282,7 +283,11 @@ describe("frozen requests and uncertain retries", () => {
     expect(sent.revisionId).toBe("rev_1");
   });
 
-  it("reports an untyped HTTP failure without inventing a code", async () => {
+  it("reports an untyped HTTP failure for a read without inventing a code", async () => {
+    // A read has no side effects, so an untyped failure stays an
+    // ordinary unknown_error diagnostic. A mutation with the same
+    // response is uncertain instead (see the mutation test above):
+    // reads and mutations are deliberately distinguished here.
     const { fetchFn } = recordingFetch(
       () => new Response("gateway down", { status: 502 }),
     );
@@ -309,6 +314,151 @@ describe("frozen requests and uncertain retries", () => {
     let caught: unknown;
     try {
       await client.sendCreatorMessage("sess_1", frozen);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(TransportError);
+    expect((caught as TransportError).frozen).toBe(frozen);
+  });
+
+  it("treats an untyped non-2xx mutation response as uncertain, keeping the frozen request", async () => {
+    // A proxy 502 (or any unreadable error body) after a committed
+    // mutation must not discard the frozen identity as
+    // unknown_error: the outcome is unknown, so the caller gets a
+    // TransportError carrying the frozen request.
+    const frozen = freezeRaw(
+      "POST",
+      "/api/works/work_1/revisions",
+      "req_save_1",
+      `{"requestId":"req_save_1","baseRevisionId":"rev_1","operations":[]}`,
+    );
+    const { fetchFn } = recordingFetch(
+      () => new Response("gateway down", { status: 502 }),
+    );
+    const client = new LoreFrameClient(fetchFn as typeof fetch);
+    let caught: unknown;
+    try {
+      await client.saveRevision("work_1", frozen);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(TransportError);
+    expect((caught as TransportError).frozen).toBe(frozen);
+  });
+
+  it("keeps a typed non-2xx mutation error definitive", async () => {
+    // A typed envelope came from the server itself, so the mutation
+    // did not commit: the caller gets the definitive ApiError, not
+    // an uncertain TransportError.
+    const frozen = freezeRaw(
+      "POST",
+      "/api/works/work_1/revisions",
+      "req_save_1",
+      `{"requestId":"req_save_1","baseRevisionId":"rev_1","operations":[]}`,
+    );
+    const { fetchFn } = recordingFetch(() =>
+      jsonResponse(409, {
+        error: {
+          code: "stale_revision",
+          message: "the head has advanced",
+        },
+      }),
+    );
+    const client = new LoreFrameClient(fetchFn as typeof fetch);
+    let caught: unknown;
+    try {
+      await client.saveRevision("work_1", frozen);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ApiError);
+    expect(caught).not.toBeInstanceOf(TransportError);
+    expect((caught as ApiError).code).toBe("stale_revision");
+  });
+
+  it("treats a valid JSON mutation response missing its result identity as uncertain", async () => {
+    // A syntactically valid {} or null is not a success: the
+    // required outcome/identity is missing, so the outcome is
+    // unknown and the frozen request is kept for reconciliation.
+    const frozen = freezeRaw(
+      "POST",
+      "/api/works/work_1/revisions",
+      "req_save_1",
+      `{"requestId":"req_save_1","baseRevisionId":"rev_1","operations":[]}`,
+    );
+    const client = new LoreFrameClient(
+      recordingFetch(() => jsonResponse(201, {})).fetchFn as typeof fetch,
+    );
+    let caughtEmpty: unknown;
+    try {
+      await client.saveRevision("work_1", frozen);
+    } catch (error) {
+      caughtEmpty = error;
+    }
+    expect(caughtEmpty).toBeInstanceOf(TransportError);
+    expect((caughtEmpty as TransportError).frozen).toBe(frozen);
+
+    const clientNull = new LoreFrameClient(
+      recordingFetch(() => jsonResponse(201, null)).fetchFn as typeof fetch,
+    );
+    let caughtNull: unknown;
+    try {
+      await clientNull.saveRevision("work_1", frozen);
+    } catch (error) {
+      caughtNull = error;
+    }
+    expect(caughtNull).toBeInstanceOf(TransportError);
+    expect((caughtNull as TransportError).frozen).toBe(frozen);
+  });
+
+  it("treats an unexpected 204 for a mutation as uncertain, but accepts it for a close", async () => {
+    // A mutation requires a result body: a 204 means the outcome
+    // is unknown. A close returns no body by contract, so 204 is
+    // its expected success.
+    const frozen = freezeRaw(
+      "POST",
+      "/api/works/work_1/revisions",
+      "req_save_1",
+      `{"requestId":"req_save_1","baseRevisionId":"rev_1","operations":[]}`,
+    );
+    const client = new LoreFrameClient(
+      recordingFetch(() => new Response(null, { status: 204 }))
+        .fetchFn as typeof fetch,
+    );
+    let caught: unknown;
+    try {
+      await client.saveRevision("work_1", frozen);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(TransportError);
+    expect((caught as TransportError).frozen).toBe(frozen);
+
+    const closer = new LoreFrameClient(
+      recordingFetch(() => new Response(null, { status: 204 }))
+        .fetchFn as typeof fetch,
+    );
+    await expect(closer.closeCreatorSession("sess_1")).resolves.toBeUndefined();
+  });
+
+  it("treats a malformed proposal outcome as uncertain", async () => {
+    // A 200 apply response missing the outcome status is not a
+    // success: the proposal may have been applied, so the frozen
+    // request is kept instead of reporting a success with no
+    // status.
+    const frozen = freezeRaw(
+      "POST",
+      "/api/proposals/prop_1/apply",
+      "req_apply_1",
+      "",
+    );
+    const client = new LoreFrameClient(
+      recordingFetch(() => jsonResponse(200, { proposalId: "prop_1" }))
+        .fetchFn as typeof fetch,
+    );
+    let caught: unknown;
+    try {
+      await client.applyProposal(frozen);
     } catch (error) {
       caught = error;
     }

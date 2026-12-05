@@ -175,6 +175,12 @@ export function Workbench() {
   // buffer's base, and the buffer stays tied to its original base
   // until the author discards or reconciles it.
   const [bufferBase, setBufferBase] = useState<string | null>(null);
+  // The definition the buffer's operations are authored against:
+  // the head's definition at the moment the buffer was first
+  // pinned. The working definition is always computed from this
+  // base, never from a newer head, so old-base operations are
+  // never displayed or previewed over a new head.
+  const [baseDefinition, setBaseDefinition] = useState<WorkDefinition | null>(null);
   const [selection, setSelection] = useState<ResourceSelection | null>(null);
   const [previewChoice, setPreviewChoice] = useState<PreviewChoice | null>(null);
   const [proposals, setProposals] = useState<ProposalSummary[]>([]);
@@ -191,6 +197,15 @@ export function Workbench() {
   const [staleHead, setStaleHead] = useState<string | null>(null);
   const [committedRevisionId, setCommittedRevisionId] = useState<string | null>(null);
   const [inspectedHead, setInspectedHead] = useState<string | null>(null);
+  // A session close that failed while its panel was unmounting
+  // (a work switch): the session id and a bounded manual retry
+  // live here, where the author still is, instead of being
+  // swallowed by the unmounting panel.
+  const [cleanupFailure, setCleanupFailure] = useState<{
+    kind: "creator" | "play";
+    sessionId: string;
+    message: string;
+  } | null>(null);
   // Invalid draft input in the property forms: it blocks save,
   // preview and navigation until corrected or discarded, so a save
   // can never silently submit the previous value while invalid
@@ -200,15 +215,52 @@ export function Workbench() {
 
   // One work-scoped generation: incremented on every openWork, so
   // async completions can check they still belong to the open work.
+  // The state mirrors the ref for rendering: children receive the
+  // generation as a prop and capture it when an action starts, so
+  // a late callback carries the generation of the operation that
+  // started it, not the workbench's current one.
+  const [workGen, setWorkGen] = useState(0);
   const workGenRef = useRef(0);
   const openWorkIdRef = useRef<string | null>(null);
-  const savingRef = useRef(false);
   useEffect(() => {
     openWorkIdRef.current = openWorkId;
   }, [openWorkId]);
+
+  // One workbench-level mutation/transition gate for save, apply,
+  // restore and their follow-up head synchronization, including
+  // guard actions. A counter, not a boolean: a child engages it
+  // when its head mutation starts and the parent engages it again
+  // for the follow-up head refresh, so the gate never clears
+  // between the two. While any count is held, editing, saving,
+  // navigation and guard actions are frozen.
+  const [mutationCount, setMutationCount] = useState(0);
+  const mutationCountRef = useRef(0);
+  const busy = mutationCount > 0;
+  const beginMutation = useCallback(() => {
+    mutationCountRef.current += 1;
+    setMutationCount(mutationCountRef.current);
+  }, []);
+  const endMutation = useCallback(() => {
+    mutationCountRef.current = Math.max(0, mutationCountRef.current - 1);
+    setMutationCount(mutationCountRef.current);
+  }, []);
+  // A ref mirror of the buffer for reads that complete after an
+  // await: decisions about the buffer must use its state at
+  // completion time, never the length captured at invocation.
+  const bufferRef = useRef<Operation[]>([]);
   useEffect(() => {
-    savingRef.current = saving;
-  }, [saving]);
+    bufferRef.current = buffer;
+  }, [buffer]);
+  // A ref mirror of the lost save: a work switch must never
+  // silently clear it, so openWork checks this before switching.
+  const lostSaveRef = useRef<FrozenRequest | null>(null);
+  useEffect(() => {
+    lostSaveRef.current = lostSave;
+  }, [lostSave]);
+  // Sequence for proposal detail loads: two openProposal requests
+  // in the same work can resolve backwards, so only the latest
+  // may write.
+  const proposalSeqRef = useRef(0);
   const isCurrent = useCallback(
     (gen: number, workId: string) =>
       workGenRef.current === gen && openWorkIdRef.current === workId,
@@ -303,8 +355,19 @@ export function Workbench() {
 
   const openWork = useCallback(
     (workId: string) => {
+      // A lost save is never silently cleared by a work switch:
+      // the author must retry or explicitly discard it first (the
+      // dirty guard routes there). Refusing the switch is the
+      // backstop; the guard dialog normally prevents reaching it.
+      if (lostSaveRef.current) {
+        setError(
+          "The save response was lost. Retry the same save or discard it before switching works.",
+        );
+        return;
+      }
       workGenRef.current += 1;
       const gen = workGenRef.current;
+      setWorkGen(gen);
       openWorkIdRef.current = workId;
       setOpenWorkId(workId);
       setShowCreate(false);
@@ -316,13 +379,13 @@ export function Workbench() {
       setHeadError(null);
       setBuffer([]);
       setBufferBase(null);
+      setBaseDefinition(null);
       setSelection(null);
       setSelectedProposal(null);
       setPlayRevisionId(null);
       setNotice(null);
       setError(null);
       setConfirm(null);
-      setLostSave(null);
       setStaleHead(null);
       setCommittedRevisionId(null);
       setInspectedHead(null);
@@ -339,20 +402,38 @@ export function Workbench() {
 
   const workingDefinition: WorkDefinition | null = useMemo(() => {
     if (!head) return null;
+    // The buffer is applied to its pinned base definition, never
+    // to a newer head: after another client's advance the head can
+    // move past the buffer's base, and applying old-base operations
+    // over the new head would display (and preview) edits the
+    // author never made against that head. While the buffer is
+    // empty the base follows the head.
+    const base =
+      buffer.length > 0 ? (baseDefinition ?? head.definition) : head.definition;
     try {
-      return applyOperations(head.definition, buffer);
+      return applyOperations(base, buffer);
     } catch (err) {
       setError(
         `Edit buffer is inconsistent: ${err instanceof Error ? err.message : String(err)}`,
       );
       return head.definition;
     }
-  }, [head, buffer]);
+  }, [head, buffer, baseDefinition]);
 
   const operationsText = useMemo(() => serializeOperations(buffer), [buffer]);
 
   const requireClean = useCallback(
     (proceed: GuardProceed, message: string, opts?: { allowSave?: boolean }) => {
+      // The mutation gate: while a save, apply, restore or head
+      // refresh is pending, no new head-dependent action may start
+      // (and no guard dialog may open on top of one). The author
+      // waits for the in-flight mutation to resolve.
+      if (mutationCountRef.current > 0) {
+        setError(
+          "A save, apply or restore is still in progress; wait for it to finish before starting another action.",
+        );
+        return;
+      }
       if (!dirty) {
         proceed(bufferBase ?? head?.revisionId ?? "");
         return;
@@ -365,9 +446,21 @@ export function Workbench() {
   const save = useCallback(
     async (after?: (savedRevisionId: string) => void, frozen?: FrozenRequest) => {
       if (!head || !openWorkId) return;
+      // A fresh save while a previous save's outcome is unknown
+      // would risk a duplicate revision if the lost one committed:
+      // only a retry with the frozen request may run. The toolbar
+      // and guard dialog disable the fresh path; this is the
+      // backstop.
+      if (lostSaveRef.current && !frozen) {
+        setError(
+          "The save response was lost. Retry the same save or discard it before saving again.",
+        );
+        return;
+      }
       const gen = workGenRef.current;
       const workId = openWorkId;
       setSaving(true);
+      beginMutation();
       setError(null);
       setLostSave(null);
       setStaleHead(null);
@@ -398,31 +491,51 @@ export function Workbench() {
           if (frozenOperationsText(effective) === operationsText) {
             setBuffer([]);
             setBufferBase(null);
+            setBaseDefinition(null);
           }
           setPreviewChoice({ kind: "revision", revisionId: detail.revisionId });
+          const headAdvanced = detail.revisionId !== result.revisionId;
           setNotice(
-            detail.revisionId === result.revisionId
-              ? `Saved as revision ${result.revisionId}.`
-              : `Saved as revision ${result.revisionId}; the head has since advanced to ${detail.revisionId}.`,
+            headAdvanced
+              ? `Saved as revision ${result.revisionId}; the head has since advanced to ${detail.revisionId}.`
+              : `Saved as revision ${result.revisionId}.`,
           );
+          // A dirty-guard continuation runs only against a known
+          // valid base: if the head advanced past the committed
+          // revision, the continuation's target (apply, restore,
+          // creator, play, work switch) would run against a base
+          // the save did not produce. Report the success and stop
+          // the continuation; the author retries the action after
+          // reloading.
+          if (after && isCurrent(gen, workId)) {
+            if (headAdvanced) {
+              setError(
+                `Saved as revision ${result.revisionId}, but the head has since advanced to ${detail.revisionId}; the requested follow-up did not run. Reload the head and try it again.`,
+              );
+            } else {
+              after(result.revisionId);
+            }
+          }
         } catch (readErr) {
           // The commit succeeded (201) but the follow-up read
           // failed: the revision is committed and the displayed
           // head is stale. Keep the old head, say so, and offer a
-          // reload; the committed operations leave the buffer.
+          // reload; the committed operations leave the buffer. The
+          // continuation does not run: there is no known valid base
+          // to run it against.
           if (!isCurrent(gen, workId)) return;
           setCommittedRevisionId(result.revisionId);
           if (frozenOperationsText(effective) === operationsText) {
             setBuffer([]);
             setBufferBase(null);
+            setBaseDefinition(null);
           }
           setPreviewChoice({ kind: "revision", revisionId: result.revisionId });
           setError(
-            `Saved as revision ${result.revisionId}, but the head could not be reloaded: ${describeApiError(readErr)}. The revision is committed; reload the head to see it.`,
+            `Saved as revision ${result.revisionId}, but the head could not be reloaded: ${describeApiError(readErr)}. The revision is committed; reload the head to see it.${after ? " The requested follow-up did not run." : ""}`,
           );
         }
         setConfirm(null);
-        if (after && isCurrent(gen, workId)) after(result.revisionId);
       } catch (err) {
         if (!isCurrent(gen, workId)) return;
         if (err instanceof TransportError) {
@@ -450,18 +563,30 @@ export function Workbench() {
         }
       } finally {
         setSaving(false);
+        endMutation();
       }
     },
-    [client, openWorkId, head, bufferBase, operationsText, isCurrent],
+    [client, openWorkId, head, bufferBase, operationsText, isCurrent, beginMutation, endMutation],
   );
 
   const discard = useCallback(() => {
     setBuffer([]);
     setBufferBase(null);
+    setBaseDefinition(null);
     // Remount the forms so invalid draft text is cleared too.
     setFormEpoch((epoch) => epoch + 1);
     setFormInvalid(false);
-    setNotice("Unsaved edits discarded.");
+    // Discarding the buffer also abandons a lost save: the frozen
+    // request's operations are the discarded edits, so retrying it
+    // afterwards would resurrect them. Say so explicitly instead
+    // of leaving the retry handle dangling.
+    const abandoned = lostSaveRef.current !== null;
+    setLostSave(null);
+    setNotice(
+      abandoned
+        ? "Unsaved edits discarded; the lost save request was abandoned with them."
+        : "Unsaved edits discarded.",
+    );
     setConfirm(null);
   }, []);
 
@@ -469,18 +594,25 @@ export function Workbench() {
     if (!openWorkId) return;
     const gen = workGenRef.current;
     const workId = openWorkId;
+    beginMutation();
     try {
       const work = await client.getWork(workId);
       const detail = await client.getRevision(workId, work.headRevisionId);
       if (!isCurrent(gen, workId)) return;
-      if (buffer.length > 0) {
+      // The buffer state is read at completion time, never the
+      // length captured at invocation: an edit started during the
+      // read (before the gate existed, or via a programmatic
+      // caller) must not be silently rebased by installing the
+      // new head under it. The gate freezes edits during the read;
+      // the ref check is the second guard.
+      if (bufferRef.current.length > 0) {
         // Inspect only: the buffer stays tied to its original base.
         // Installing the new head here would silently rebase the
         // buffer onto it, so the next save would commit against a
         // base the author never reconciled.
         setInspectedHead(detail.revisionId);
         setNotice(
-          `The current head is ${detail.revisionId}; your edits are still based on ${head?.revisionId}. Discard the buffer to work from the new head.`,
+          `The current head is ${detail.revisionId}; your edits are still based on ${bufferBase ?? head?.revisionId}. Discard the buffer to work from the new head.`,
         );
       } else {
         setHead(detail);
@@ -491,20 +623,28 @@ export function Workbench() {
     } catch (err) {
       if (!isCurrent(gen, workId)) return;
       setError(describeApiError(err));
+    } finally {
+      endMutation();
     }
-  }, [client, openWorkId, buffer.length, head, isCurrent]);
+  }, [client, openWorkId, bufferBase, head, isCurrent, beginMutation, endMutation]);
 
   const onOperation = useCallback(
     (op: Operation) => {
-      // Edits are frozen while a save is in flight: the buffer is
-      // being committed, and an edit made during the save would
-      // otherwise be lost when the save clears the buffer. The
-      // forms are also disabled (fieldset) while saving; this is
-      // the backstop for programmatic callers.
-      if (savingRef.current) return;
+      // Edits are frozen while a head mutation is in flight: the
+      // buffer (or head) is being committed or replaced, and an
+      // edit made during the mutation would otherwise be authored
+      // against a base that no longer holds. The forms are also
+      // disabled (fieldset) while busy; this is the backstop for
+      // programmatic callers.
+      if (mutationCountRef.current > 0) return;
       // The first operation pins the buffer's base to the current
-      // head; later operations keep that base.
-      setBufferBase((prev) => prev ?? head?.revisionId ?? null);
+      // head: its revision id and its definition together, so the
+      // working definition never mixes old-base operations with a
+      // newer head.
+      if (bufferBase === null) {
+        setBufferBase(head?.revisionId ?? null);
+        setBaseDefinition(head?.definition ?? null);
+      }
       setBuffer((prev) => {
         let next = replaceBufferOp(prev, op);
         // Layout conversion: a chat layout forbids rectangles, so
@@ -527,12 +667,25 @@ export function Workbench() {
       });
       setNotice(null);
     },
-    [head, workingDefinition],
+    [head, bufferBase, workingDefinition],
   );
 
   const onRemoveElement = useCallback(
     (pageId: string, elementId: string) => {
-      if (savingRef.current) return;
+      if (mutationCountRef.current > 0) return;
+      // Removing a resource routes through the same draft guard as
+      // selection and adding: an invalid form must be fixed or
+      // discarded first, or the removal would unmount the form and
+      // silently lose the invalid text. Removing the invalid field
+      // itself (a predicate row, a rectangle) stays available
+      // inside the form: that is the targeted fix for the invalid
+      // input, and its validity key unregisters on unmount.
+      if (formInvalid) {
+        setError(
+          "Fix the invalid field value, or discard the form, before removing a resource.",
+        );
+        return;
+      }
       // A never-saved addition is cancelled outright: dropping its
       // upsert and emitting remove_element would make the server
       // reject the save (the element does not exist in the base).
@@ -557,12 +710,21 @@ export function Workbench() {
         prev && prev.kind === "element" && prev.id === elementId ? null : prev,
       );
     },
-    [head],
+    [head, formInvalid],
   );
 
   const onAdd = useCallback(
     (kind: AddKind, pageId?: string) => {
-      if (!workingDefinition || savingRef.current) return;
+      if (!workingDefinition || mutationCountRef.current > 0) return;
+      // Adding a resource switches the selection, which unmounts
+      // the current form: an invalid form must be fixed or
+      // discarded first, or its invalid text is silently lost.
+      if (formInvalid) {
+        setError(
+          "Fix the invalid field value, or discard the form, before adding a resource.",
+        );
+        return;
+      }
       switch (kind) {
         case "character": {
           const id = newResourceId("character");
@@ -627,7 +789,7 @@ export function Workbench() {
         }
       }
     },
-    [workingDefinition, assets, onOperation],
+    [workingDefinition, assets, onOperation, formInvalid],
   );
 
   const onSelectResource = useCallback(
@@ -647,9 +809,10 @@ export function Workbench() {
   const onFormValidityChange = useCallback((valid: boolean) => {
     setFormInvalid(!valid);
     if (valid) {
+      // Clearing the draft guard error once the form is valid
+      // again: any of the guard messages starts with this prefix.
       setError((prev) =>
-        prev ===
-        "Fix the invalid field value, or discard the form, before switching resources."
+        prev !== null && prev.startsWith("Fix the invalid field value")
           ? null
           : prev,
       );
@@ -661,13 +824,17 @@ export function Workbench() {
       const g = gen ?? workGenRef.current;
       const wid = workId ?? openWorkIdRef.current;
       if (!wid) return;
+      // Two detail loads in the same work can resolve backwards:
+      // only the latest may write, so a stale detail never
+      // overwrites a newer selection.
+      const seq = (proposalSeqRef.current += 1);
       try {
         const detail = await client.getProposal(proposalId);
-        if (!isCurrent(g, wid)) return;
+        if (!isCurrent(g, wid) || proposalSeqRef.current !== seq) return;
         setSelectedProposal(detail);
         setPreviewChoice({ kind: "proposal", proposalId });
       } catch (err) {
-        if (!isCurrent(g, wid)) return;
+        if (!isCurrent(g, wid) || proposalSeqRef.current !== seq) return;
         setError(describeApiError(err));
       }
     },
@@ -675,87 +842,130 @@ export function Workbench() {
   );
 
   const handleProposalSaved = useCallback(
-    async (proposalId: string) => {
-      if (!openWorkId) return;
-      const gen = workGenRef.current;
-      const workId = openWorkId;
+    async (gen: number, workId: string, proposalId: string) => {
+      // The generation is the one captured when the creator send
+      // started, not the workbench's current one: a late callback
+      // from a superseded session (A -> B -> A while a Run was
+      // pending) is ignored instead of reopening the proposal in
+      // the new session.
+      if (!isCurrent(gen, workId)) return;
       await loadProposals(workId, gen);
       await openProposal(proposalId, gen, workId);
     },
-    [loadProposals, openProposal, openWorkId],
+    [loadProposals, openProposal, isCurrent],
   );
 
   const handleApplied = useCallback(
-    async (appliedRevisionId: string) => {
-      if (!openWorkId) return;
-      const gen = workGenRef.current;
-      const workId = openWorkId;
-      // The apply is gated on a clean buffer, so nothing is
-      // cleared here. Re-read the authoritative head instead of
-      // installing the applied revision: another client may have
-      // advanced past it, and a failed follow-up read keeps the
-      // old head with the committed revision reported.
+    async (gen: number, workId: string, appliedRevisionId: string) => {
+      // The gate is engaged here for the follow-up head refresh:
+      // the child already engaged it when the apply started, so
+      // the counter never drops to zero between the apply and its
+      // refresh, and no edit can start against the old head.
+      beginMutation();
       try {
-        const work = await client.getWork(workId);
-        const detail = await client.getRevision(workId, work.headRevisionId);
         if (!isCurrent(gen, workId)) return;
-        setHead(detail);
-        setPreviewChoice({ kind: "revision", revisionId: detail.revisionId });
-        setNotice(
-          detail.revisionId === appliedRevisionId
-            ? `Proposal applied as revision ${appliedRevisionId}.`
-            : `Proposal applied as revision ${appliedRevisionId}; the head is now ${detail.revisionId}.`,
-        );
-      } catch (readErr) {
-        if (!isCurrent(gen, workId)) return;
-        setCommittedRevisionId(appliedRevisionId);
-        setError(
-          `Proposal applied as revision ${appliedRevisionId}, but the head could not be reloaded: ${describeApiError(readErr)}. The revision is committed; reload the head to see it.`,
-        );
+        // The apply is gated on a clean buffer, so nothing is
+        // cleared here. Re-read the authoritative head instead of
+        // installing the applied revision: another client may have
+        // advanced past it, and a failed follow-up read keeps the
+        // old head with the committed revision reported.
+        try {
+          const work = await client.getWork(workId);
+          const detail = await client.getRevision(workId, work.headRevisionId);
+          if (!isCurrent(gen, workId)) return;
+          setHead(detail);
+          setPreviewChoice({ kind: "revision", revisionId: detail.revisionId });
+          setNotice(
+            detail.revisionId === appliedRevisionId
+              ? `Proposal applied as revision ${appliedRevisionId}.`
+              : `Proposal applied as revision ${appliedRevisionId}; the head is now ${detail.revisionId}.`,
+          );
+        } catch (readErr) {
+          if (!isCurrent(gen, workId)) return;
+          setCommittedRevisionId(appliedRevisionId);
+          setError(
+            `Proposal applied as revision ${appliedRevisionId}, but the head could not be reloaded: ${describeApiError(readErr)}. The revision is committed; reload the head to see it.`,
+          );
+        }
+        setSelectedProposal(null);
+        await loadProposals(workId, gen);
+      } finally {
+        endMutation();
       }
+    },
+    [client, loadProposals, isCurrent, beginMutation, endMutation],
+  );
+
+  const handleRejected = useCallback(
+    async (gen: number, workId: string) => {
+      // The panel closes first (the proposal is terminal; its
+      // buttons must not stay enabled during the reload), and the
+      // notice is written only if this session is still current.
       setSelectedProposal(null);
       await loadProposals(workId, gen);
-    },
-    [client, openWorkId, loadProposals, isCurrent],
-  );
-
-  const handleRejected = useCallback(async () => {
-    if (!openWorkId) return;
-    const gen = workGenRef.current;
-    setSelectedProposal(null);
-    await loadProposals(openWorkId, gen);
-    setNotice("Proposal rejected; the work is unchanged.");
-  }, [loadProposals, openWorkId]);
-
-  const handleRestored = useCallback(
-    async (revisionId: string) => {
-      if (!openWorkId) return;
-      const gen = workGenRef.current;
-      const workId = openWorkId;
-      // Same head discipline as save/apply: re-read the
-      // authoritative head; a failed read keeps the old head with
-      // the committed revision reported.
-      try {
-        const work = await client.getWork(workId);
-        const detail = await client.getRevision(workId, work.headRevisionId);
-        if (!isCurrent(gen, workId)) return;
-        setHead(detail);
-        setPreviewChoice({ kind: "revision", revisionId: detail.revisionId });
-        setNotice(
-          detail.revisionId === revisionId
-            ? `Restored as new head revision ${revisionId}.`
-            : `Restored as new head revision ${revisionId}; the head is now ${detail.revisionId}.`,
-        );
-      } catch (readErr) {
-        if (!isCurrent(gen, workId)) return;
-        setCommittedRevisionId(revisionId);
-        setError(
-          `Restored as new head revision ${revisionId}, but the head could not be reloaded: ${describeApiError(readErr)}. The revision is committed; reload the head to see it.`,
-        );
+      if (isCurrent(gen, workId)) {
+        setNotice("Proposal rejected; the work is unchanged.");
       }
     },
-    [client, openWorkId, isCurrent],
+    [loadProposals, isCurrent],
   );
+
+  const handleRestored = useCallback(
+    async (gen: number, workId: string, revisionId: string) => {
+      beginMutation();
+      try {
+        if (!isCurrent(gen, workId)) return;
+        // Same head discipline as save/apply: re-read the
+        // authoritative head; a failed read keeps the old head with
+        // the committed revision reported.
+        try {
+          const work = await client.getWork(workId);
+          const detail = await client.getRevision(workId, work.headRevisionId);
+          if (!isCurrent(gen, workId)) return;
+          setHead(detail);
+          setPreviewChoice({ kind: "revision", revisionId: detail.revisionId });
+          setNotice(
+            detail.revisionId === revisionId
+              ? `Restored as new head revision ${revisionId}.`
+              : `Restored as new head revision ${revisionId}; the head is now ${detail.revisionId}.`,
+          );
+        } catch (readErr) {
+          if (!isCurrent(gen, workId)) return;
+          setCommittedRevisionId(revisionId);
+          setError(
+            `Restored as new head revision ${revisionId}, but the head could not be reloaded: ${describeApiError(readErr)}. The revision is committed; reload the head to see it.`,
+          );
+        }
+      } finally {
+        endMutation();
+      }
+    },
+    [client, isCurrent, beginMutation, endMutation],
+  );
+
+  // A failed session close reported by an unmounted panel: one
+  // bounded manual retry here, where the author still is. The
+  // session id is the retry handle; a failed retry keeps the
+  // notice with the new error instead of swallowing it.
+  const retryCleanupClose = useCallback(async () => {
+    if (!cleanupFailure) return;
+    try {
+      if (cleanupFailure.kind === "creator") {
+        await client.closeCreatorSession(cleanupFailure.sessionId);
+      } else {
+        await client.closePlaySession(cleanupFailure.sessionId);
+      }
+      setCleanupFailure(null);
+      setNotice(
+        `Closed the ${cleanupFailure.kind} session ${cleanupFailure.sessionId}.`,
+      );
+    } catch (err) {
+      setCleanupFailure({
+        ...cleanupFailure,
+        message: describeApiError(err),
+      });
+    }
+  }, [client, cleanupFailure]);
 
   const previewForPane: PreviewChoice =
     previewChoice ??
@@ -772,6 +982,7 @@ export function Workbench() {
           <select
             id="work-select"
             value={openWorkId ?? ""}
+            disabled={busy || confirm !== null}
             onChange={(event) => {
               const value = event.target.value;
               if (value) {
@@ -792,6 +1003,7 @@ export function Workbench() {
           <button
             type="button"
             className="ed-button"
+            disabled={busy || confirm !== null}
             onClick={() =>
               requireClean(
                 () => {
@@ -810,7 +1022,7 @@ export function Workbench() {
               <button
                 type="button"
                 className="ed-button ed-button-primary"
-                disabled={!dirty || saving || formInvalid || lostSave !== null}
+                disabled={!dirty || busy || formInvalid || lostSave !== null}
                 onClick={() => void save()}
               >
                 {saving ? "Saving…" : "Save"}
@@ -820,7 +1032,7 @@ export function Workbench() {
                   <button
                     type="button"
                     className="ed-button"
-                    disabled={saving}
+                    disabled={busy}
                     onClick={() => void save(undefined, lostSave)}
                   >
                     Retry the same save
@@ -828,7 +1040,7 @@ export function Workbench() {
                   <button
                     type="button"
                     className="ed-button"
-                    disabled={saving}
+                    disabled={busy}
                     title="Abandon the lost save request. The next save builds a fresh request; if the lost one committed, the server fences the duplicate with a stale-base error."
                     onClick={() => {
                       setLostSave(null);
@@ -845,7 +1057,7 @@ export function Workbench() {
               <button
                 type="button"
                 className="ed-button"
-                disabled={!dirty || saving}
+                disabled={!dirty || busy}
                 onClick={() =>
                   setConfirm({
                     message: "Discard all unsaved edits?",
@@ -865,7 +1077,7 @@ export function Workbench() {
       }
       navigation={
         head && workingDefinition ? (
-          <fieldset disabled={saving} className="ed-freeze">
+          <fieldset disabled={busy} className="ed-freeze">
             <ResourceNav
               definition={workingDefinition}
               selection={selection}
@@ -882,6 +1094,7 @@ export function Workbench() {
               key={openWorkId}
               client={client}
               workId={openWorkId}
+              generation={workGen}
               headRevisionId={head.revisionId}
               selection={selection}
               dirty={dirty}
@@ -892,6 +1105,7 @@ export function Workbench() {
                 )
               }
               onProposalSaved={handleProposalSaved}
+              onCleanupFailed={setCleanupFailure}
             />
             {selectedProposal ? (
               <>
@@ -903,8 +1117,11 @@ export function Workbench() {
                   Back to proposals
                 </button>
                 <ProposalReview
+                  key={selectedProposal.proposalId}
                   client={client}
                   proposal={selectedProposal}
+                  workId={openWorkId}
+                  generation={workGen}
                   dirty={dirty}
                   onDirtyGuard={(proceed) =>
                     requireClean(
@@ -925,10 +1142,14 @@ export function Workbench() {
                   }
                   onApplied={handleApplied}
                   onRejected={handleRejected}
-                  onRefreshed={setSelectedProposal}
+                  onRefreshed={(gen, wid, proposal) => {
+                    if (isCurrent(gen, wid)) setSelectedProposal(proposal);
+                  }}
                   onPreview={(proposalId) =>
                     setPreviewChoice({ kind: "proposal", proposalId })
                   }
+                  onMutationStart={beginMutation}
+                  onMutationEnd={endMutation}
                 />
               </>
             ) : null}
@@ -1079,13 +1300,27 @@ export function Workbench() {
                 head to see it.
               </p>
             ) : null}
-            {staleHead ? (
+            {cleanupFailure ? (
+              <p className="ed-status ed-status-error" role="alert">
+                Could not close the {cleanupFailure.kind} session{" "}
+                {cleanupFailure.sessionId}: {cleanupFailure.message}. The
+                session may still be alive on the server.{" "}
+                <button
+                  type="button"
+                  className="ed-button"
+                  onClick={() => void retryCleanupClose()}
+                >
+                  Retry close
+                </button>
+              </p>
+            ) : null}
+            {staleHead || committedRevisionId ? (
               <button
                 type="button"
                 className="ed-button"
                 onClick={() => void reloadHead()}
               >
-                Reload head {staleHead}
+                Reload head{staleHead ? ` ${staleHead}` : ""}
               </button>
             ) : null}
             {confirm ? (
@@ -1100,9 +1335,17 @@ export function Workbench() {
                     <button
                       type="button"
                       className="ed-button ed-button-primary"
-                      disabled={saving || formInvalid || lostSave !== null}
+                      disabled={busy || formInvalid || lostSave !== null}
                       onClick={() => {
                         const proceed = confirm.proceed;
+                        // Close the dialog before the save starts:
+                        // leaving it open would let the author click
+                        // "Discard and continue" while the save is
+                        // in flight, running the continuation twice
+                        // (once from the discard, once from the
+                        // save) and discarding the edits being
+                        // committed.
+                        setConfirm(null);
                         void save(proceed);
                       }}
                     >
@@ -1112,6 +1355,7 @@ export function Workbench() {
                   <button
                     type="button"
                     className="ed-button"
+                    disabled={busy}
                     onClick={() => {
                       const proceed = confirm.proceed;
                       discard();
@@ -1135,7 +1379,7 @@ export function Workbench() {
           <div className="ed-panel">
             <h2>Edit</h2>
             {selection ? (
-              <fieldset disabled={saving} className="ed-freeze">
+              <fieldset disabled={busy} className="ed-freeze">
                 <h3>{selectionLabel(selection)}</h3>
                 <PropertyForms
                   key={`${selectionKey(selection)}:${head.revisionId}:${formEpoch}`}
@@ -1176,6 +1420,11 @@ export function Workbench() {
                 type="button"
                 className="ed-button"
                 aria-pressed={previewForPane.kind === "manual"}
+                // A manual preview omits invalid draft text from
+                // its operations: block it while a field is invalid
+                // instead of showing a candidate that disagrees
+                // with what the author sees.
+                disabled={formInvalid}
                 onClick={() => setPreviewChoice({ kind: "manual" })}
               >
                 Unsaved edits
@@ -1205,7 +1454,11 @@ export function Workbench() {
             workId={openWorkId}
             definition={workingDefinition}
             choice={previewForPane}
-            baseRevisionId={head.revisionId}
+            // The manual preview is authored against the buffer's
+            // base, not the current head: sending the head as the
+            // base would preview old-base operations over a new
+            // head.
+            baseRevisionId={bufferBase ?? head.revisionId}
             operationsText={operationsText}
             allowSelect={
               previewForPane.kind === "manual" ||
@@ -1215,15 +1468,25 @@ export function Workbench() {
             selectedElementId={
               selection?.kind === "element" ? selection.id : null
             }
+            // A preview click routes through the same draft guard
+            // as navigation: an invalid form must be fixed or
+            // discarded first, or the click would unmount the form
+            // and silently lose the invalid text.
             onSelectElement={(pageId, elementId) =>
-              setSelection({ kind: "element", pageId, id: elementId })
+              onSelectResource({ kind: "element", pageId, id: elementId })
             }
+            // A manual preview omits invalid draft text from its
+            // operations, so it is blocked while a field is
+            // invalid instead of showing a candidate that
+            // disagrees with what the author sees.
+            manualBlocked={formInvalid}
           />
 
           <HistoryPanel
             key={openWorkId}
             client={client}
             workId={openWorkId}
+            generation={workGen}
             headRevisionId={head.revisionId}
             dirty={dirty}
             onDirtyGuard={(proceed) =>
@@ -1242,6 +1505,8 @@ export function Workbench() {
               )
             }
             onRestored={handleRestored}
+            onMutationStart={beginMutation}
+            onMutationEnd={endMutation}
           />
 
           {playRevisionId ? (
@@ -1251,6 +1516,7 @@ export function Workbench() {
               workId={openWorkId}
               revisionId={playRevisionId}
               onClose={() => setPlayRevisionId(null)}
+              onCleanupFailed={setCleanupFailure}
             />
           ) : null}
         </>

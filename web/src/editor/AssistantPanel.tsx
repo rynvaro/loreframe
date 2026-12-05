@@ -49,12 +49,25 @@ export interface AssistantMessage {
 export interface AssistantPanelProps {
   client: LoreFrameClient;
   workId: string;
+  /** The workbench generation this panel was rendered under; a send captures it when it starts. */
+  generation: number;
   headRevisionId: string;
   selection: ResourceSelection | null;
   dirty: boolean;
   /** Require save/discard before starting AI work against the head. */
   onDirtyGuard: (proceed: (baseRevisionId: string) => void) => void;
-  onProposalSaved: (proposalId: string) => void;
+  /** The generation and work are the ones captured when the send started. */
+  onProposalSaved: (gen: number, workId: string, proposalId: string) => void;
+  /**
+   * A session close that failed while the panel was unmounting:
+   * the parent surfaces the session id with a bounded retry
+   * instead of the failure being swallowed.
+   */
+  onCleanupFailed: (failure: {
+    kind: "creator";
+    sessionId: string;
+    message: string;
+  }) => void;
 }
 
 function selectionForMessage(
@@ -80,11 +93,13 @@ function selectionForMessage(
 export function AssistantPanel({
   client,
   workId,
+  generation,
   headRevisionId,
   selection,
   dirty,
   onDirtyGuard,
   onProposalSaved,
+  onCleanupFailed,
 }: AssistantPanelProps) {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
@@ -96,6 +111,16 @@ export function AssistantPanel({
   const [sessionGone, setSessionGone] = useState(false);
   const [offline, setOffline] = useState(false);
   const sessionRef = useRef<string | null>(null);
+  // Whether this panel is still mounted: a creation that resolves
+  // after unmount (a work switch) must not proceed to dispatch
+  // its message. StrictMode's double-mount re-sets it on remount.
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   // The frozen creation request: a lost creation response replays
   // with this exact request, never a fresh ID.
   const creationFrozenRef = useRef<FrozenRequest | null>(null);
@@ -110,19 +135,41 @@ export function AssistantPanel({
   // in-flight creation) instead of leaking it. The panel is keyed
   // by work, so switching works unmounts it and closes the old
   // session; StrictMode's double-mount in development runs this
-  // before any session exists, so nothing is closed.
+  // before any session exists, so nothing is closed. A failed
+  // close is reported to the parent with the session id and a
+  // retry handle instead of being swallowed: a lost creation
+  // followed by a switch would otherwise leave no known id.
   useEffect(() => {
     return () => {
       const known = sessionRef.current;
       const pendingCreation = creatingRef.current;
       if (known) {
-        void client.closeCreatorSession(known).catch(() => undefined);
+        void client
+          .closeCreatorSession(known)
+          .catch((err: unknown) =>
+            onCleanupFailed({
+              kind: "creator",
+              sessionId: known,
+              message: describeApiError(err),
+            }),
+          );
       } else if (pendingCreation) {
-        void pendingCreation
-          .then((id) => client.closeCreatorSession(id))
-          .catch(() => undefined);
+        void pendingCreation.then(
+          (id) =>
+            client.closeCreatorSession(id).catch((err: unknown) =>
+              onCleanupFailed({
+                kind: "creator",
+                sessionId: id,
+                message: describeApiError(err),
+              }),
+            ),
+          // The creation itself failed: no session exists to close.
+          () => undefined,
+        );
       }
     };
+    // The cleanup reports through the parent's stable setter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client]);
 
   const ensureSession = async (): Promise<string> => {
@@ -164,7 +211,11 @@ export function AssistantPanel({
   };
 
   /** Send one frozen message; true when the exchange completed. */
-  const send = async (frozen: FrozenRequest): Promise<boolean> => {
+  const send = async (
+    frozen: FrozenRequest,
+    gen: number,
+    wid: string,
+  ): Promise<boolean> => {
     const id = sessionRef.current;
     if (!id) {
       setError("No creator session is open.");
@@ -180,7 +231,7 @@ export function AssistantPanel({
               ? response.reply
               : `Proposal saved (${response.proposalId}, status ${response.proposalStatus ?? "pending"}). The acknowledgement text was not returned; review the exact candidate below.`,
         });
-        onProposalSaved(response.proposalId);
+        onProposalSaved(gen, wid, response.proposalId);
       } else if (response.outcome === "answer") {
         append({
           role: "assistant",
@@ -273,6 +324,12 @@ export function AssistantPanel({
     const text = input;
     if (!retryFrozen && !creationLost && !text.trim()) return;
     const proceed = async (baseRevisionId: string) => {
+      // Bind the send at its start: the generation and work
+      // captured here travel with the proposal-saved callback, so
+      // a late response cannot reopen a proposal in a newer
+      // session.
+      const gen = generation;
+      const wid = workId;
       setPending(true);
       setError(null);
       if (!retryFrozen && !creationLost) {
@@ -280,6 +337,11 @@ export function AssistantPanel({
       }
       try {
         await ensureSession();
+        // A creation that resolved after unmount (a work switch
+        // while the creation was in flight) must not proceed to
+        // dispatch its message: the session is being closed by
+        // the unmount cleanup, and the message was never sent.
+        if (!mountedRef.current) return;
         const frozen =
           retryFrozen ??
           freezeCreatorMessage(
@@ -288,7 +350,7 @@ export function AssistantPanel({
             text,
             selectionForMessage(selection),
           );
-        const ok = await send(frozen);
+        const ok = await send(frozen, gen, wid);
         if (ok) {
           setInput("");
           setLostFrozen(null);
@@ -355,28 +417,36 @@ export function AssistantPanel({
   };
 
   const startNewConversation = async () => {
-    if (sessionRef.current && !sessionGone) {
-      // Close the live session first; a failure aborts the switch
-      // instead of silently dropping the old session.
-      try {
-        await client.closeCreatorSession(sessionRef.current);
-      } catch (err) {
-        setError(
-          `Could not close the previous session: ${describeApiError(err)} Close it again or keep using it.`,
-        );
-        return;
+    // Send stays disabled while the old session closes: without
+    // this, a message sent during the close would dispatch against
+    // a session that is being torn down.
+    setPending(true);
+    try {
+      if (sessionRef.current && !sessionGone) {
+        // Close the live session first; a failure aborts the switch
+        // instead of silently dropping the old session.
+        try {
+          await client.closeCreatorSession(sessionRef.current);
+        } catch (err) {
+          setError(
+            `Could not close the previous session: ${describeApiError(err)} Close it again or keep using it.`,
+          );
+          return;
+        }
       }
+      sessionRef.current = null;
+      setSessionId(null);
+      setSessionGone(false);
+      setLostFrozen(null);
+      setCreationLost(false);
+      setError(null);
+      append({
+        role: "system",
+        text: "Starting a new creator conversation with a fresh session and request ID. The previous outcome stays lost unless a durable proposal replays.",
+      });
+    } finally {
+      setPending(false);
     }
-    sessionRef.current = null;
-    setSessionId(null);
-    setSessionGone(false);
-    setLostFrozen(null);
-    setCreationLost(false);
-    setError(null);
-    append({
-      role: "system",
-      text: "Starting a new creator conversation with a fresh session and request ID. The previous outcome stays lost unless a durable proposal replays.",
-    });
   };
 
   return (

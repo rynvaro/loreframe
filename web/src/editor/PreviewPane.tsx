@@ -17,9 +17,12 @@
 // correctly and a historical opening is never replaced by current
 // unsaved text. The proposal base is validated against the durable
 // detail as well as the source identity, and the returned page ID
-// must exist in the source definition. The previous PageView is
-// hidden while a new source loads. Historical and proposal elements
-// are never selected into the current edit buffer (allowSelect).
+// must be the page actually requested, not merely a page that
+// exists. The previous PageView is hidden while a new source or
+// page loads. Historical and proposal elements are never selected
+// into the current edit buffer (allowSelect). A manual preview is
+// blocked while a field is invalid: its operations omit the
+// invalid draft text.
 
 import { useEffect, useRef, useState } from "react";
 import {
@@ -63,7 +66,12 @@ export function validatePreviewIdentity(
   requested: PreviewChoice,
   baseRevisionId: string,
   response: PreviewResponse,
-  options?: { proposalBase?: string; sourceDefinition?: WorkDefinition },
+  options?: {
+    proposalBase?: string;
+    sourceDefinition?: WorkDefinition;
+    /** The page id the request actually asked for (entry page fallback applied). */
+    effectivePageId?: string;
+  },
 ): string | null {
   const source = response.source;
   const viewRevisionId = (response.pageView as { revisionId?: unknown })
@@ -121,6 +129,24 @@ export function validatePreviewIdentity(
       break;
   }
   if (
+    options?.effectivePageId !== undefined &&
+    (typeof viewPageId !== "string" || viewPageId.length === 0)
+  ) {
+    return "preview is missing its page id";
+  }
+  if (
+    options?.effectivePageId !== undefined &&
+    typeof viewPageId === "string" &&
+    viewPageId !== options.effectivePageId
+  ) {
+    // The returned page must be the page actually requested (the
+    // entry page when the requested page does not exist), not
+    // merely some page that exists: a stale or wrong page that
+    // passes an existence check would let a click select an
+    // element on the wrong page.
+    return `preview page ${viewPageId} does not match the requested page ${options.effectivePageId}`;
+  }
+  if (
     typeof viewPageId === "string" &&
     options?.sourceDefinition &&
     !options.sourceDefinition.pages[viewPageId]
@@ -142,6 +168,13 @@ export interface PreviewPaneProps {
   allowSelect: boolean;
   selectedElementId: string | null;
   onSelectElement: (pageId: string, elementId: string) => void;
+  /**
+   * A manual preview omits invalid draft text from its
+   * operations, so it is blocked while a field is invalid
+   * instead of showing a candidate that disagrees with what the
+   * author sees.
+   */
+  manualBlocked: boolean;
 }
 
 export function PreviewPane({
@@ -154,6 +187,7 @@ export function PreviewPane({
   allowSelect,
   selectedElementId,
   onSelectElement,
+  manualBlocked,
 }: PreviewPaneProps) {
   const [pageId, setPageId] = useState<string>(definition.entryPageId);
   const [sourceDefinition, setSourceDefinition] =
@@ -164,18 +198,34 @@ export function PreviewPane({
 
   const choiceKey = JSON.stringify(choice);
   const prevChoiceKeyRef = useRef(choiceKey);
+  const prevPageIdRef = useRef(pageId);
   // Only a manual source depends on the working definition; a
   // revision/proposal preview must not refetch on every edit.
   const manualDefinition = choice.kind === "manual" ? definition : null;
   useEffect(() => {
-    const sourceChanged = prevChoiceKeyRef.current !== choiceKey;
+    // A page change hides the old view the same way a source
+    // change does: the old PageView must never stay interactive
+    // under the new page label, and a click must never use the
+    // new page id with the old view.
+    const sourceChanged =
+      prevChoiceKeyRef.current !== choiceKey ||
+      prevPageIdRef.current !== pageId;
     prevChoiceKeyRef.current = choiceKey;
+    prevPageIdRef.current = pageId;
     let cancelled = false;
     if (sourceChanged) {
       // Hide the obsolete view while the new source loads: the old
       // PageView must never sit under the new source label.
       setPreview(null);
       setError(null);
+    }
+    if (choice.kind === "manual" && manualBlocked) {
+      // A manual preview omits invalid draft text: do not fetch
+      // or render one while a field is invalid.
+      setPreview(null);
+      setError(null);
+      setLoading(false);
+      return;
     }
     setLoading(true);
     const run = async () => {
@@ -219,13 +269,21 @@ export function PreviewPane({
           choice,
           baseRevisionId,
           response,
-          { proposalBase, sourceDefinition: sourceDef },
+          {
+            proposalBase,
+            sourceDefinition: sourceDef,
+            effectivePageId,
+          },
         );
         if (problem !== null) {
           setPreview(null);
           setError(problem);
           return;
         }
+        // A successful retry clears the previous error for the
+        // same source: the old failure must not linger next to
+        // the fresh view.
+        setError(null);
         setPreview(response);
       } catch (err) {
         if (cancelled) return;
@@ -250,6 +308,7 @@ export function PreviewPane({
     baseRevisionId,
     operationsText,
     manualDefinition,
+    manualBlocked,
   ]);
 
   // The page list, opening and default page come from the exact
@@ -295,6 +354,12 @@ export function PreviewPane({
           Preview failed: {error}
         </p>
       ) : null}
+      {choice.kind === "manual" && manualBlocked ? (
+        <p className="ed-status" role="status">
+          Fix the invalid field value to preview unsaved edits: the manual
+          candidate would omit the invalid text.
+        </p>
+      ) : null}
       {preview && view && assetResolver ? (
         <PageRenderer
           view={preview.pageView}
@@ -303,7 +368,11 @@ export function PreviewPane({
           selectedId={selectedElementId ?? undefined}
           onSelect={
             allowSelect
-              ? (elementId) => onSelectElement(pageId, elementId)
+              ? // Bind the click to the page actually rendered,
+                // not the page select's current value: during a
+                // page change the select may already name the new
+                // page while the old view is still loading.
+                (elementId) => onSelectElement(view.page.id, elementId)
               : undefined
           }
           conversation={

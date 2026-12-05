@@ -27,13 +27,19 @@ import {
 export interface HistoryPanelProps {
   client: LoreFrameClient;
   workId: string;
+  /** The workbench generation this panel was rendered under; a restore captures it when it starts. */
+  generation: number;
   headRevisionId: string;
   dirty: boolean;
   /** Require save/discard before restoring (the restore pins the head). */
   onDirtyGuard: (proceed: (baseRevisionId: string) => void) => void;
   onPreviewRevision: (revisionId: string) => void;
   onPlayRevision: (revisionId: string) => void;
-  onRestored: (revisionId: string) => void;
+  /** The generation and work are the ones captured when the restore started. */
+  onRestored: (gen: number, workId: string, revisionId: string) => void;
+  /** Engage/release the workbench-level mutation gate around a restore. */
+  onMutationStart: () => void;
+  onMutationEnd: () => void;
 }
 
 const LIST_PAGE_SIZE = 20;
@@ -41,18 +47,22 @@ const LIST_PAGE_SIZE = 20;
 export function HistoryPanel({
   client,
   workId,
+  generation,
   headRevisionId,
   dirty,
   onDirtyGuard,
   onPreviewRevision,
   onPlayRevision,
   onRestored,
+  onMutationStart,
+  onMutationEnd,
 }: HistoryPanelProps) {
   const [revisions, setRevisions] = useState<RevisionSummary[]>([]);
   const [revisionsCursor, setRevisionsCursor] = useState<string | undefined>(undefined);
   const [revisionsHasMore, setRevisionsHasMore] = useState(false);
   const [selected, setSelected] = useState<RevisionDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [lostFrozen, setLostFrozen] = useState<FrozenRequest | null>(null);
   const [loading, setLoading] = useState(false);
@@ -108,15 +118,22 @@ export function HistoryPanel({
 
   const restore = async (frozen?: FrozenRequest, baseRevisionId?: string) => {
     if (!selected) return;
+    // Bind the operation at its start: the generation and work
+    // captured here travel with the restored callback, so a late
+    // response cannot write into a newer session.
+    const gen = generation;
+    const wid = workId;
     setPending(true);
     setError(null);
+    setNotice(null);
+    onMutationStart();
     const request =
       frozen ??
       freezeRestore(workId, baseRevisionId ?? headRevisionId, selected.revisionId);
     try {
       const result = await client.restoreRevision(workId, request);
       setLostFrozen(null);
-      onRestored(result.revisionId);
+      onRestored(gen, wid, result.revisionId);
     } catch (err) {
       if (err instanceof TransportError) {
         setLostFrozen(request);
@@ -134,6 +151,7 @@ export function HistoryPanel({
         setError(describeApiError(err));
       }
     } finally {
+      onMutationEnd();
       setPending(false);
     }
   };
@@ -203,6 +221,11 @@ export function HistoryPanel({
               {error}
             </p>
           ) : null}
+          {notice ? (
+            <p className="ed-status ed-status-success" role="status">
+              {notice}
+            </p>
+          ) : null}
           <div className="ed-actions">
             <button
               type="button"
@@ -243,6 +266,12 @@ export function HistoryPanel({
                   onClick={() => {
                     setLostFrozen(null);
                     setError(null);
+                    // Discarding the frozen restore is an explicit
+                    // abandonment: say so, so the author knows the
+                    // lost outcome was dropped on purpose.
+                    setNotice(
+                      "Lost restore discarded. The next restore builds a fresh request.",
+                    );
                   }}
                 >
                   Discard lost restore

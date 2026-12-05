@@ -35,9 +35,19 @@ export interface PlayEntryProps {
   workId: string;
   revisionId: string;
   onClose: () => void;
+  /**
+   * A session close that failed while the entry was unmounting:
+   * the parent surfaces the session id with a bounded retry
+   * instead of the failure being swallowed.
+   */
+  onCleanupFailed: (failure: {
+    kind: "play";
+    sessionId: string;
+    message: string;
+  }) => void;
 }
 
-export function PlayEntry({ client, workId, revisionId, onClose }: PlayEntryProps) {
+export function PlayEntry({ client, workId, revisionId, onClose, onCleanupFailed }: PlayEntryProps) {
   const [result, setResult] = useState<PlayStartResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -110,7 +120,17 @@ export function PlayEntry({ client, workId, revisionId, onClose }: PlayEntryProp
           }
         }
         if (id && !chain.cancelled) {
-          await client.closePlaySession(id).catch(() => undefined);
+          // A failed close is reported to the parent with the
+          // session id and a retry handle instead of being
+          // swallowed: the session may still be alive on the
+          // server, and the unmounting entry cannot show it.
+          await client.closePlaySession(id).catch((err: unknown) =>
+            onCleanupFailed({
+              kind: "play",
+              sessionId: id as string,
+              message: describeApiError(err),
+            }),
+          );
         }
       };
       void doClose();

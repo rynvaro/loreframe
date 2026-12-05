@@ -5,7 +5,7 @@
 // invents one. Creation uses one frozen request: a lost response is
 // retried with the same frozen body and requestId, never rebuilt.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
   describeApiError,
@@ -32,6 +32,16 @@ export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkPr
   const [error, setError] = useState<string | null>(null);
   const [lostFrozen, setLostFrozen] =
     useState<ReturnType<typeof freezeCreateWork> | null>(null);
+  // Whether this form is still mounted: a create that resolves
+  // after the author navigated away (Cancel, or a work selected
+  // from the toolbar) must not reopen the created work.
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const submit = async (retryFrozen?: ReturnType<typeof freezeCreateWork>) => {
     setError(null);
@@ -48,7 +58,9 @@ export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkPr
       });
     try {
       const result = await client.createWork(frozen);
-      onCreated(result.workId, result.revisionId);
+      if (mountedRef.current) {
+        onCreated(result.workId, result.revisionId);
+      }
     } catch (err) {
       if (err instanceof TransportError) {
         // The response was lost; the outcome is unknown. Keep the
@@ -167,7 +179,17 @@ export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkPr
             </button>
           </>
         ) : null}
-        <button type="button" className="ed-button" onClick={onCancel}>
+        <button
+          type="button"
+          className="ed-button"
+          // Cancel is blocked while a create is in flight or a
+          // lost create is unresolved: leaving then would abandon
+          // the request with no retry handle. An unresolved lost
+          // request is abandoned explicitly via "Discard lost
+          // request" instead.
+          disabled={pending || lostFrozen !== null}
+          onClick={onCancel}
+        >
           Cancel
         </button>
       </div>

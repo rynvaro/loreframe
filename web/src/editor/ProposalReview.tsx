@@ -15,14 +15,26 @@ import { useState } from "react";
 import {
   ApiError,
   describeApiError,
+  freezeProposalAction,
   LoreFrameClient,
   TransportError,
+  type FrozenRequest,
   type ProposalDetail,
 } from "./api";
 
 export interface ProposalReviewProps {
   client: LoreFrameClient;
   proposal: ProposalDetail;
+  /** The work this proposal belongs to, for binding callbacks to the operation that started them. */
+  workId: string;
+  /**
+   * The workbench generation this panel was rendered under. An
+   * action captures it when it starts and passes it back with
+   * every callback, so a late callback from a superseded
+   * generation (A -> B -> A while a request was pending) is
+   * ignored instead of writing into the new session.
+   */
+  generation: number;
   dirty: boolean;
   /** Require save/discard before rejecting (reject is head-independent). */
   onDirtyGuard: (proceed: (baseRevisionId: string) => void) => void;
@@ -34,10 +46,18 @@ export interface ProposalReviewProps {
    * proposal conflicted). Only discard-and-apply or cancel.
    */
   onDirtyGuardApply: (proceed: (baseRevisionId: string) => void) => void;
-  onApplied: (appliedRevisionId: string) => void;
-  onRejected: () => void;
-  onRefreshed: (proposal: ProposalDetail) => void;
+  /**
+   * The generation and work are the ones captured when the action
+   * started, not the workbench's current ones: the parent ignores
+   * a callback whose generation no longer matches.
+   */
+  onApplied: (gen: number, workId: string, appliedRevisionId: string) => void;
+  onRejected: (gen: number, workId: string) => void;
+  onRefreshed: (gen: number, workId: string, proposal: ProposalDetail) => void;
   onPreview: (proposalId: string) => void;
+  /** Engage/release the workbench-level mutation gate around a head mutation. */
+  onMutationStart: () => void;
+  onMutationEnd: () => void;
 }
 
 function prettyJson(value: unknown): string {
@@ -48,6 +68,8 @@ function prettyJson(value: unknown): string {
 export function ProposalReview({
   client,
   proposal,
+  workId,
+  generation,
   dirty,
   onDirtyGuard,
   onDirtyGuardApply,
@@ -55,14 +77,26 @@ export function ProposalReview({
   onRejected,
   onRefreshed,
   onPreview,
+  onMutationStart,
+  onMutationEnd,
 }: ProposalReviewProps) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [lostAction, setLostAction] = useState<"apply" | "reject" | null>(null);
+  // A lost action keeps the exact frozen request (same URL, same
+  // empty body) and the proposal ID it targeted, so a retry
+  // resends the same request against the same proposal. The panel
+  // is keyed by proposalId, so opening another proposal remounts
+  // it and a stale lost action cannot be retried against the new
+  // proposal; the proposalId check below is the second guard.
+  const [lostAction, setLostAction] = useState<{
+    action: "apply" | "reject";
+    proposalId: string;
+    frozen: FrozenRequest;
+  } | null>(null);
 
-  const refresh = async () => {
+  const refresh = async (gen: number, wid: string) => {
     try {
-      onRefreshed(await client.getProposal(proposal.proposalId));
+      onRefreshed(gen, wid, await client.getProposal(proposal.proposalId));
     } catch (err) {
       setError(describeApiError(err));
     }
@@ -71,22 +105,28 @@ export function ProposalReview({
   // A lost apply/reject response is reconciled against the
   // authoritative proposal, never assumed: terminal means the
   // action landed (handled as terminal); still pending means the
-  // action is frozen for an explicit retry of the same proposal ID.
-  const reconcileLost = async (action: "apply" | "reject") => {
+  // action is frozen for an explicit retry of the same proposal ID
+  // with the same frozen request.
+  const reconcileLost = async (
+    action: "apply" | "reject",
+    frozen: FrozenRequest,
+    gen: number,
+    wid: string,
+  ) => {
     try {
       const detail = await client.getProposal(proposal.proposalId);
-      onRefreshed(detail);
+      onRefreshed(gen, wid, detail);
       if (detail.status === "pending") {
-        setLostAction(action);
+        setLostAction({ action, proposalId: proposal.proposalId, frozen });
         setError(
           `The ${action} response was lost; the proposal is still pending. Retry the same ${action} to replay it against the exact proposal ID.`,
         );
       } else if (detail.status === "applied" && detail.appliedRevisionId) {
         setLostAction(null);
-        onApplied(detail.appliedRevisionId);
+        onApplied(gen, wid, detail.appliedRevisionId);
       } else if (detail.status === "rejected") {
         setLostAction(null);
-        onRejected();
+        onRejected(gen, wid);
       } else {
         setLostAction(null);
         setError(
@@ -94,27 +134,35 @@ export function ProposalReview({
         );
       }
     } catch (err) {
-      setLostAction(action);
+      setLostAction({ action, proposalId: proposal.proposalId, frozen });
       setError(
         `The ${action} response was lost and the proposal could not be refetched: ${describeApiError(err)} Retry the same ${action}.`,
       );
     }
   };
 
-  const doApply = async () => {
+  const doApply = async (frozenArg?: FrozenRequest) => {
+    // Bind the operation at its start: the generation and work
+    // captured here travel with every callback below, so a late
+    // response cannot write into a newer session.
+    const gen = generation;
+    const wid = workId;
+    const frozen =
+      frozenArg ?? freezeProposalAction(proposal.proposalId, "apply");
     setPending(true);
     setError(null);
     setLostAction(null);
+    onMutationStart();
     try {
-      const outcome = await client.applyProposal(proposal.proposalId);
+      const outcome = await client.applyProposal(frozen);
       if (outcome.appliedRevisionId) {
-        onApplied(outcome.appliedRevisionId);
+        onApplied(gen, wid, outcome.appliedRevisionId);
       } else {
-        await refresh();
+        await refresh(gen, wid);
       }
     } catch (err) {
       if (err instanceof TransportError) {
-        await reconcileLost("apply");
+        await reconcileLost("apply", frozen, gen, wid);
       } else if (err instanceof ApiError && err.code === "stale_revision") {
         // The head moved: the server committed pending ->
         // conflicted with no new revision. Refetch the
@@ -122,56 +170,69 @@ export function ProposalReview({
         setError(
           `Stale base: ${describeApiError(err)} The proposal is now conflicted; no revision was created.`,
         );
-        await refresh();
+        await refresh(gen, wid);
       } else if (err instanceof ApiError && err.code === "proposal_terminal") {
         setError(`Already terminal: ${describeApiError(err)}`);
-        await refresh();
+        await refresh(gen, wid);
       } else {
         setError(describeApiError(err));
       }
     } finally {
+      onMutationEnd();
       setPending(false);
     }
   };
 
   const apply = () => {
+    // While a lost action is unresolved, no normal or opposite
+    // apply/reject may start: only the retry below may run, and
+    // it reuses the frozen request and respects the clean-buffer
+    // gate.
+    if (lostAction && lostAction.action !== "apply") return;
     if (dirty) {
       // The apply pins the proposal's base revision: the guard
       // offers discard-and-apply or cancel, never save-and-apply
       // (saving first would make the proposal stale).
-      onDirtyGuardApply(() => void doApply());
+      onDirtyGuardApply(() => void doApply(lostAction?.frozen));
       return;
     }
-    void doApply();
+    void doApply(lostAction?.frozen);
   };
 
-  const doReject = async () => {
+  const doReject = async (frozenArg?: FrozenRequest) => {
+    const gen = generation;
+    const wid = workId;
+    const frozen =
+      frozenArg ?? freezeProposalAction(proposal.proposalId, "reject");
     setPending(true);
     setError(null);
     setLostAction(null);
+    onMutationStart();
     try {
-      await client.rejectProposal(proposal.proposalId);
-      onRejected();
+      await client.rejectProposal(frozen);
+      onRejected(gen, wid);
     } catch (err) {
       if (err instanceof TransportError) {
-        await reconcileLost("reject");
+        await reconcileLost("reject", frozen, gen, wid);
       } else if (err instanceof ApiError && err.code === "proposal_terminal") {
         setError(`Already terminal: ${describeApiError(err)}`);
-        await refresh();
+        await refresh(gen, wid);
       } else {
         setError(describeApiError(err));
       }
     } finally {
+      onMutationEnd();
       setPending(false);
     }
   };
 
   const reject = () => {
+    if (lostAction && lostAction.action !== "reject") return;
     if (dirty) {
-      onDirtyGuard(() => void doReject());
+      onDirtyGuard(() => void doReject(lostAction?.frozen));
       return;
     }
-    void doReject();
+    void doReject(lostAction?.frozen);
   };
 
   const isPending = proposal.status === "pending";
@@ -245,7 +306,7 @@ export function ProposalReview({
         <button
           type="button"
           className="ed-button ed-button-primary"
-          disabled={pending || !isPending}
+          disabled={pending || !isPending || lostAction !== null}
           onClick={apply}
         >
           {pending ? "Applying…" : "Apply proposal"}
@@ -253,21 +314,21 @@ export function ProposalReview({
         <button
           type="button"
           className="ed-button ed-button-danger"
-          disabled={pending || !isPending}
+          disabled={pending || !isPending || lostAction !== null}
           onClick={reject}
         >
           {pending ? "Rejecting…" : "Reject proposal"}
         </button>
-        {lostAction ? (
+        {lostAction && lostAction.proposalId === proposal.proposalId ? (
           <button
             type="button"
             className="ed-button"
             disabled={pending}
             onClick={() =>
-              lostAction === "apply" ? void doApply() : void doReject()
+              lostAction.action === "apply" ? apply() : reject()
             }
           >
-            Retry the same {lostAction}
+            Retry the same {lostAction.action}
           </button>
         ) : null}
       </div>

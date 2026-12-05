@@ -503,6 +503,67 @@ export interface CapabilitySet {
 }
 
 // ---------------------------------------------------------------------------
+// Minimal success-contract validators.
+//
+// Each validator checks only the required outcome/identity of one
+// route's success body — enough to detect a syntactically valid
+// {} / null / wrong DTO — never a second complete schema. A
+// validator failure makes a mutation uncertain (the frozen request
+// is kept) and a read a diagnostic.
+// ---------------------------------------------------------------------------
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function hasString(value: Record<string, unknown>, key: string): boolean {
+  return typeof value[key] === "string";
+}
+
+/** A revision write returns the new revision identity. */
+function isRevisionResponse(value: unknown): boolean {
+  return isRecord(value) && hasString(value, "revisionId");
+}
+
+/** A proposal decision returns the proposal identity and status. */
+function isProposalOutcome(value: unknown): boolean {
+  return (
+    isRecord(value) && hasString(value, "proposalId") && hasString(value, "status")
+  );
+}
+
+/** A preview returns its source identity and a PageView payload. */
+function isPreviewResponse(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isRecord(value.source) &&
+    hasString(value.source, "kind") &&
+    "pageView" in value
+  );
+}
+
+/** A creator session creation returns the session identity. */
+function isCreatorSession(value: unknown): boolean {
+  return isRecord(value) && hasString(value, "sessionId");
+}
+
+/** A creator message returns the Run reference, status and outcome. */
+function isCreatorMessageResponse(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isRecord(value.runRef) &&
+    hasString(value.runRef, "runId") &&
+    hasString(value, "runStatus") &&
+    hasString(value, "outcome")
+  );
+}
+
+/** A play session creation returns the session identity. */
+function isPlayStartResult(value: unknown): boolean {
+  return isRecord(value) && hasString(value, "sessionId");
+}
+
+// ---------------------------------------------------------------------------
 // Client
 // ---------------------------------------------------------------------------
 
@@ -519,11 +580,20 @@ export class LoreFrameClient {
     this.fetchFn = fetchFn;
   }
 
+  // A mutating request carries a frozen request: an untyped or
+  // malformed response means the outcome is unknown, never a
+  // success and never a bare unknown_error that would let the
+  // caller discard the frozen identity and start a new request.
+  // opts.validate checks the minimal route-specific success
+  // contract (the required outcome/identity), not a second full
+  // schema: a syntactically valid {} / null / wrong DTO is
+  // detected the same way a truncated body is.
   private async send<T>(
     frozen: FrozenRequest | null,
     method: string,
     url: string,
     body?: string,
+    opts?: { validate?: (value: unknown) => boolean },
   ): Promise<T> {
     // A frozen request is the exact scope: a retry resends its
     // method, URL and body verbatim, never a scope rebuilt from
@@ -547,13 +617,43 @@ export class LoreFrameClient {
       );
     }
     if (!response.ok) {
-      throw await this.toApiError(response);
+      // A typed envelope came from the server itself, so the
+      // mutation did not commit: it stays a definitive ApiError.
+      // An untyped error body (a proxy 502, a truncated envelope)
+      // cannot prove the mutation did not commit, so for a
+      // mutation it is uncertain and keeps the frozen request.
+      // A read has no side effects, so it keeps the ordinary
+      // unknown_error diagnostic.
+      const envelope = await this.parseErrorEnvelope(response);
+      if (envelope) {
+        throw new ApiError(response.status, envelope);
+      }
+      if (frozen) {
+        throw new TransportError(
+          `request to ${url} returned ${response.status} with an untyped error body; the outcome is unknown`,
+          frozen,
+        );
+      }
+      throw new ApiError(response.status, {
+        code: "unknown_error",
+        message: `request failed with HTTP ${response.status} and no typed error envelope`,
+      });
     }
     if (response.status === 204) {
+      // A mutation requires a result body: a 204 means the outcome
+      // is unknown. A close returns no body by contract, so 204
+      // is its expected success.
+      if (frozen) {
+        throw new TransportError(
+          `request to ${url} returned 204 with no result body; the outcome is unknown`,
+          frozen,
+        );
+      }
       return undefined as T;
     }
+    let value: unknown;
     try {
-      return (await response.json()) as T;
+      value = await response.json();
     } catch {
       // Headers arrived but the body is unreadable: the outcome is
       // unknown, exactly like a lost response. Keep the frozen
@@ -564,9 +664,31 @@ export class LoreFrameClient {
         frozen,
       );
     }
+    if (opts?.validate && !opts.validate(value)) {
+      // A syntactically valid body that fails the minimal
+      // success contract is malformed the same way a truncated
+      // body is: for a mutation the outcome is unknown and the
+      // frozen request is kept; for a read it is a diagnostic.
+      if (frozen) {
+        throw new TransportError(
+          `request to ${url} returned ${response.status} with a body missing its required result; the outcome is unknown`,
+          frozen,
+        );
+      }
+      throw new Error(
+        `request to ${url} returned ${response.status} with a body missing its required result`,
+      );
+    }
+    return value as T;
   }
 
-  private async toApiError(response: Response): Promise<ApiError> {
+  // Returns the typed error envelope when the response carries
+  // one, and null when the body is missing, unparsable, or
+  // untyped. The caller decides what an untyped failure means:
+  // a read reports unknown_error, a mutation is uncertain.
+  private async parseErrorEnvelope(
+    response: Response,
+  ): Promise<ApiErrorBody | null> {
     let parsed: unknown = null;
     try {
       parsed = await response.json();
@@ -582,6 +704,14 @@ export class LoreFrameClient {
         ? ((parsed as { error: ApiErrorBody }).error as ApiErrorBody)
         : null;
     if (envelope && typeof envelope.code === "string") {
+      return envelope;
+    }
+    return null;
+  }
+
+  private async toApiError(response: Response): Promise<ApiError> {
+    const envelope = await this.parseErrorEnvelope(response);
+    if (envelope) {
       return new ApiError(response.status, envelope);
     }
     return new ApiError(response.status, {
@@ -626,7 +756,9 @@ export class LoreFrameClient {
 
   /** Create a work from a frozen request (stable requestId, exact body). */
   createWork(frozen: FrozenRequest): Promise<RevisionResponse> {
-    return this.send<RevisionResponse>(frozen, "POST", frozen.url, frozen.body);
+    return this.send<RevisionResponse>(frozen, "POST", frozen.url, frozen.body, {
+      validate: isRevisionResponse,
+    });
   }
 
   getWork(workId: string): Promise<WorkSummary> {
@@ -664,6 +796,7 @@ export class LoreFrameClient {
       "POST",
       `/api/works/${encodeURIComponent(workId)}/revisions`,
       frozen.body,
+      { validate: isRevisionResponse },
     );
   }
 
@@ -676,6 +809,7 @@ export class LoreFrameClient {
       "POST",
       `/api/works/${encodeURIComponent(workId)}/restore`,
       frozen.body,
+      { validate: isRevisionResponse },
     );
   }
 
@@ -712,6 +846,7 @@ export class LoreFrameClient {
       "POST",
       `/api/works/${encodeURIComponent(workId)}/preview`,
       body,
+      { validate: isPreviewResponse },
     );
   }
 
@@ -735,24 +870,28 @@ export class LoreFrameClient {
     );
   }
 
-  /** Explicit approval: empty body, exact proposal path identity. */
-  applyProposal(proposalId: string): Promise<ProposalOutcome> {
-    return this.send<ProposalOutcome>(
-      null,
-      "POST",
-      `/api/proposals/${encodeURIComponent(proposalId)}/apply`,
-      "",
-    );
+  /**
+   * Explicit approval: empty body, exact proposal path identity.
+   * The request is frozen even though the body is empty, so an
+   * untyped or malformed response is uncertain and the exact same
+   * request can be retried: the server replays an applied approval
+   * by proposal identity.
+   */
+  applyProposal(frozen: FrozenRequest): Promise<ProposalOutcome> {
+    return this.send<ProposalOutcome>(frozen, "POST", frozen.url, frozen.body, {
+      validate: isProposalOutcome,
+    });
   }
 
-  /** Explicit rejection: empty body, exact proposal path identity. */
-  rejectProposal(proposalId: string): Promise<ProposalOutcome> {
-    return this.send<ProposalOutcome>(
-      null,
-      "POST",
-      `/api/proposals/${encodeURIComponent(proposalId)}/reject`,
-      "",
-    );
+  /**
+   * Explicit rejection: empty body, exact proposal path identity.
+   * Frozen like apply: repeated rejection is idempotent on the
+   * server, so the same frozen request is the safe retry.
+   */
+  rejectProposal(frozen: FrozenRequest): Promise<ProposalOutcome> {
+    return this.send<ProposalOutcome>(frozen, "POST", frozen.url, frozen.body, {
+      validate: isProposalOutcome,
+    });
   }
 
   // -- creator sessions ----------------------------------------------------
@@ -763,6 +902,7 @@ export class LoreFrameClient {
       "POST",
       `/api/works/${encodeURIComponent(workId)}/creator-sessions`,
       frozen.body,
+      { validate: isCreatorSession },
     );
   }
 
@@ -789,6 +929,7 @@ export class LoreFrameClient {
       "POST",
       `/api/creator-sessions/${encodeURIComponent(sessionId)}/messages`,
       frozen.body,
+      { validate: isCreatorMessageResponse },
     );
   }
 
@@ -808,6 +949,7 @@ export class LoreFrameClient {
       "POST",
       "/api/play-sessions",
       frozen.body,
+      { validate: isPlayStartResult },
     );
   }
 
@@ -920,4 +1062,24 @@ export function freezeCreatePlaySession(
     workId,
     revisionId,
   });
+}
+
+/**
+ * Build a proposal apply/reject frozen request. The endpoint takes
+ * an empty body (the stored candidate is authoritative), so the
+ * frozen request is the exact method + proposal path with an empty
+ * body. The requestId is a client-side handle only; the server
+ * replays by proposal identity, so retrying the same frozen
+ * request is safe after an uncertain response.
+ */
+export function freezeProposalAction(
+  proposalId: string,
+  action: "apply" | "reject",
+): FrozenRequest {
+  return freezeRaw(
+    "POST",
+    `/api/proposals/${encodeURIComponent(proposalId)}/${action}`,
+    newRequestId(),
+    "",
+  );
 }
