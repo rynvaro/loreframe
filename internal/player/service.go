@@ -217,20 +217,19 @@ func (s *Service) Close(ctx context.Context, sessionID string) error {
 			return errOperation(CodeBusy, "session %q has an operation in flight", sessionID)
 		}
 		defer sess.gate.Unlock()
-		return s.cleanupSession(ctx, sess, true)
+		return s.cleanupSession(ctx, sess)
 	}
 	if !sess.gate.TryLock() {
 		return errOperation(CodeBusy, "session %q has an operation in flight", sessionID)
 	}
 	defer sess.gate.Unlock()
-	return s.cleanupSession(ctx, sess, false)
+	return s.cleanupSession(ctx, sess)
 }
 
 // cleanupSession runs the session cleanup: fence admission, release
 // the dialogue identity, then remove the session on success or
 // fence it on failure. The caller must hold the session gate.
-// fenced reports whether the session is already in the fenced map.
-func (s *Service) cleanupSession(ctx context.Context, sess *Session, fenced bool) error {
+func (s *Service) cleanupSession(ctx context.Context, sess *Session) error {
 	sess.mu.Lock()
 	sess.closing = true
 	dialogueID := sess.dialogueSessionID
@@ -291,7 +290,7 @@ func (s *Service) expireOne(ctx context.Context, sess *Session, now time.Time, f
 	idle := now.Sub(sess.lastActivity) > s.cfg.IdleTimeout
 	sess.mu.Unlock()
 	if fenced {
-		if err := s.cleanupSession(ctx, sess, true); err != nil {
+		if err := s.cleanupSession(ctx, sess); err != nil {
 			return append(failed, sess.id)
 		}
 		return failed
@@ -299,7 +298,7 @@ func (s *Service) expireOne(ctx context.Context, sess *Session, now time.Time, f
 	if !idle {
 		return failed
 	}
-	if err := s.cleanupSession(ctx, sess, false); err != nil {
+	if err := s.cleanupSession(ctx, sess); err != nil {
 		return append(failed, sess.id)
 	}
 	return failed
@@ -344,6 +343,6 @@ func (s *Service) expireIfIdle(ctx context.Context, sess *Session) error {
 	}
 	// The outcome is expiry either way: cleanup success removes
 	// the session, cleanup failure fences it for retry.
-	_ = s.cleanupSession(ctx, sess, false)
+	_ = s.cleanupSession(ctx, sess)
 	return errRequest(CodeSessionExpired, "session %q expired", sess.id)
 }

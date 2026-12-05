@@ -268,9 +268,3 @@ func BuildPageView(def *work.WorkDefinition, revisionID, pageID string, state Ga
 	}
 	return view, nil
 }
-
-// viewFor builds the PageView for a session's committed state.
-// The caller must hold s.mu.
-func (s *Session) viewFor(state GameState, catalog work.Catalog) (*PageView, error) {
-	return BuildPageView(s.def, s.revisionID, state.CurrentPageID, state, catalog)
-}
