@@ -21,7 +21,7 @@ import {
   type FrozenRequest,
   type ProposalDetail,
 } from "../api";
-import type { HeadOperation, RetrySignal } from "./Workbench";
+import type { HeadOperation, RetrySignal } from "./domain/head-operation";
 
 export interface ProposalReviewProps {
   client: LoreFrameClient;

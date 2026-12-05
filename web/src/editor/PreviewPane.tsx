@@ -38,10 +38,8 @@ import {
   type WorkDefinition,
 } from "../api";
 
-export type PreviewChoice =
-  | { kind: "revision"; revisionId: string }
-  | { kind: "manual" }
-  | { kind: "proposal"; proposalId: string };
+import type { PreviewChoice } from "./domain/editor-contracts";
+export type { PreviewChoice } from "./domain/editor-contracts";
 
 export function previewChoiceLabel(choice: PreviewChoice): string {
   switch (choice.kind) {
