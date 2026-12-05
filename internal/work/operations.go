@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 )
@@ -180,8 +181,17 @@ func DecodeOperations(data []byte) ([]Operation, error) {
 	if err := dec.Decode(&raws); err != nil {
 		return nil, malformed(fmt.Sprintf("malformed operations: %v", err))
 	}
-	if dec.More() {
-		return nil, malformed("unexpected trailing data")
+	// A second Decode must reach EOF: Decoder.More() accepts a
+	// trailing closing delimiter, so it cannot prove the input held
+	// exactly one JSON array. (json.Valid and CheckDuplicateKeys above
+	// already reject trailing data; this keeps the decoder correct
+	// on its own.)
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return nil, malformed("unexpected trailing data")
+		}
+		return nil, malformed(fmt.Sprintf("malformed operations: %v", err))
 	}
 	if len(raws) == 0 {
 		return nil, fail("operations", "operation batch must not be empty")

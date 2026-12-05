@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"time"
 )
 
@@ -36,6 +37,23 @@ const (
 // MaxRequestIDLength bounds opaque request IDs. Request IDs are
 // host-opaque strings; an overlong ID is rejected as invalid input.
 const MaxRequestIDLength = 128
+
+// MaxCreatorInputBytes bounds one normalized creator message text.
+// It matches the 16 KiB agent input bound in D7 section 9.
+const MaxCreatorInputBytes = 16 * 1024
+
+// MaxValidationBytes bounds a stored proposal validation report. D7
+// section 9 sets no explicit diagnostics bound; 64 KiB is generous
+// for a valid report with details.
+const MaxValidationBytes = 64 * 1024
+
+// MaxListPageBytes bounds the JSON body bytes materialized in one
+// list page of revisions or proposals. A page stops before the row
+// that would exceed the budget and returns the cursor at the last
+// returned row; a single row is always returned even if it alone
+// exceeds the budget, since write-time bounds cap individual rows.
+// T09 must also enforce HTTP response bounds.
+const MaxListPageBytes = 1 << 20
 
 // DefaultListLimit is the page size when a list caller passes no
 // usable limit. MaxListLimit is the largest page a caller may ask for.
@@ -110,9 +128,11 @@ func (p *Proposal) IsTerminal() bool {
 
 // CreateWorkRequest is the repository input for atomically creating a
 // work and its first revision. Definition is the already validated
-// initial definition. RequestID may be empty, meaning no idempotency
-// record; when present, RequestHash must be the Fingerprint of the
-// normalized create input.
+// initial definition. RequestID is required at the service boundary;
+// the low-level repository still permits an empty ID with no
+// idempotency record, but service callers must always carry identity.
+// When present, RequestHash must be the Fingerprint of the normalized
+// create input.
 type CreateWorkRequest struct {
 	Definition  *WorkDefinition
 	RequestID   string
@@ -137,7 +157,10 @@ type CommitRevisionRequest struct {
 // validated proposal. Candidate, Operations, Diff and Validation are
 // the exact staged content. RequestID is required: proposals are
 // keyed by (source_session_id, request_id) and
-// (source_session_id, source_run_id).
+// (source_session_id, source_run_id). RequestHash is the fingerprint
+// of the admitted creator request (kind, work, base revision,
+// normalized input and selection), not of the model-generated
+// operations.
 type SaveProposalRequest struct {
 	WorkID          string
 	BaseRevisionID  string
@@ -159,10 +182,18 @@ type SaveProposalRequest struct {
 // differing payload in the same scope returns idempotency_conflict.
 // List methods return a next-page cursor (empty when there is no
 // further page); callers pass the cursor from a previous call.
+// Revision and proposal lists also stop a page at MaxListPageBytes
+// of JSON body bytes.
 type Repository interface {
 	// CreateWork inserts a work and its first revision in one
 	// transaction. No incomplete work is visible.
 	CreateWork(ctx context.Context, in CreateWorkRequest) (*Work, *Revision, error)
+	// FindCreateReplay returns the original work and revision for a
+	// repeated global creation request, or nil when no prior create
+	// used the request ID. A differing fingerprint returns
+	// idempotency_conflict. It is the service-level replay pre-check;
+	// the in-transaction check still guards concurrent requests.
+	FindCreateReplay(ctx context.Context, requestID, requestHash string) (*Work, *Revision, error)
 	// Work reads one work by ID.
 	Work(ctx context.Context, workID string) (*Work, error)
 	// ListWorks lists works in creation order.
@@ -174,10 +205,23 @@ type Repository interface {
 	// CommitRevision inserts a revision and compare-and-sets the work
 	// head in one transaction.
 	CommitRevision(ctx context.Context, in CommitRevisionRequest) (*Revision, error)
+	// FindCommitReplay returns the original revision for a repeated
+	// manual save or restore in one work, or nil when no prior
+	// commit used the request ID. A differing fingerprint returns
+	// idempotency_conflict. It is the service-level replay pre-check;
+	// the in-transaction check still guards concurrent requests.
+	FindCommitReplay(ctx context.Context, workID, requestID, requestHash string) (*Revision, error)
 	// SaveProposal persists a validated proposal as pending.
 	SaveProposal(ctx context.Context, in SaveProposalRequest) (*Proposal, error)
 	// Proposal reads one proposal by ID.
 	Proposal(ctx context.Context, proposalID string) (*Proposal, error)
+	// ProposalByRequest looks up a proposal by its original creator
+	// session and request ID, verifying the stored fingerprint.
+	// Absent returns proposal_not_found; a differing fingerprint
+	// returns idempotency_conflict. T08 uses it for creator retries
+	// after response loss or restart, before rejecting a missing
+	// session.
+	ProposalByRequest(ctx context.Context, sourceSessionID, requestID, requestHash string) (*Proposal, error)
 	// ListProposals lists a work's proposals in creation order.
 	// status filters by lifecycle status; empty means all.
 	ListProposals(ctx context.Context, workID string, status ProposalStatus, limit int, cursor string) ([]Proposal, string, error)
@@ -193,18 +237,32 @@ type Repository interface {
 }
 
 // Fingerprint returns the SHA-256 hex digest of the canonical form of
-// data: object keys sorted, whitespace removed, numbers normalized.
+// data: object keys sorted, whitespace removed, numbers exact.
 // Two requests fingerprint identically exactly when their validated
 // normalized content is the same, so whitespace or JSON key order
-// never causes a false conflict or a missed replay.
+// never causes a false conflict or a missed replay. Duplicate object
+// keys are rejected, exactly one JSON value must be present, and
+// numbers keep their literal form (decoded with UseNumber) so
+// 9007199254740993 never collides with 9007199254740992.
 func Fingerprint(data []byte) (string, error) {
-	var v any
+	if err := CheckDuplicateKeys(data); err != nil {
+		return "", fmt.Errorf("fingerprint: %w", err)
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var v any
 	if err := dec.Decode(&v); err != nil {
 		return "", fmt.Errorf("fingerprint: %w", err)
 	}
-	if dec.More() {
-		return "", fmt.Errorf("fingerprint: trailing data after JSON value")
+	// A second Decode must reach EOF: Decoder.More() accepts a
+	// trailing closing delimiter, so it cannot prove the input held
+	// exactly one JSON value.
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return "", fmt.Errorf("fingerprint: trailing data after JSON value")
+		}
+		return "", fmt.Errorf("fingerprint: %w", err)
 	}
 	canonical, err := json.Marshal(v)
 	if err != nil {

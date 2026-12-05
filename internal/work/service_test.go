@@ -87,14 +87,21 @@ func TestServiceCreateWork(t *testing.T) {
 	}
 	// Invalid inputs are rejected before any write.
 	for _, in := range []work.CreateWorkInput{
-		{Title: "", CharacterName: "A", CharacterPersona: "P", OpeningText: "T"},
-		{Title: "T", CharacterName: "", CharacterPersona: "P", OpeningText: "T"},
-		{Title: "T", CharacterName: "A", CharacterPersona: "", OpeningText: "T"},
-		{Title: "T", CharacterName: "A", CharacterPersona: "P", OpeningText: ""},
+		{RequestID: "req-bad-1", Title: "", CharacterName: "A", CharacterPersona: "P", OpeningText: "T"},
+		{RequestID: "req-bad-2", Title: "T", CharacterName: "", CharacterPersona: "P", OpeningText: "T"},
+		{RequestID: "req-bad-3", Title: "T", CharacterName: "A", CharacterPersona: "", OpeningText: "T"},
+		{RequestID: "req-bad-4", Title: "T", CharacterName: "A", CharacterPersona: "P", OpeningText: ""},
 	} {
 		if _, _, err := svc.CreateWork(ctx, in); repoCode(t, err) != work.CodeInvalidInput {
 			t.Fatalf("invalid create input %+v: got %v, want invalid_input", in, err)
 		}
+	}
+	// A missing request ID is rejected: every durable write carries
+	// request identity.
+	if _, _, err := svc.CreateWork(ctx, work.CreateWorkInput{
+		Title: "T", CharacterName: "A", CharacterPersona: "P", OpeningText: "T",
+	}); repoCode(t, err) != work.CodeInvalidInput {
+		t.Fatalf("missing request ID: got %v, want invalid_input", err)
 	}
 	// An approved avatar adds a work-local asset entry the character
 	// points to.
@@ -113,7 +120,7 @@ func TestServiceCreateWork(t *testing.T) {
 	}
 	// An unapproved avatar catalog ID is a candidate-phase asset error.
 	if _, _, err := svc.CreateWork(ctx, work.CreateWorkInput{
-		Title: "T", CharacterName: "A", CharacterPersona: "P", OpeningText: "T", AvatarCatalogID: "missing_v9",
+		RequestID: "req-avatar-bad", Title: "T", CharacterName: "A", CharacterPersona: "P", OpeningText: "T", AvatarCatalogID: "missing_v9",
 	}); !hasPhaseCode(t, err, work.PhaseCandidate, work.CodeInvalidAsset) {
 		t.Fatalf("unapproved avatar: got %v, want candidate-phase invalid_asset", err)
 	}
@@ -140,7 +147,7 @@ func TestServiceSaveManual(t *testing.T) {
 	ctx := context.Background()
 	svc := testService(t)
 	w, rev, err := svc.CreateWork(ctx, work.CreateWorkInput{
-		Title: "T", CharacterName: "A", CharacterPersona: "P", OpeningText: "Hi.",
+		RequestID: "req-manual-create", Title: "T", CharacterName: "A", CharacterPersona: "P", OpeningText: "Hi.",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -161,14 +168,14 @@ func TestServiceSaveManual(t *testing.T) {
 	}
 	// A stale base is rejected without a silent rebase.
 	if _, err := svc.SaveManual(ctx, work.SaveManualInput{
-		WorkID: w.ID, BaseRevisionID: rev.ID,
+		WorkID: w.ID, BaseRevisionID: rev.ID, RequestID: "req-save-stale",
 		Operations: []work.Operation{{Op: work.OpSetTitle, Title: "Stale"}},
 	}); repoCode(t, err) != work.CodeStaleRevision {
 		t.Fatalf("stale save: got %v, want stale_revision", err)
 	}
 	// An invalid batch leaves the saved head intact (E-05).
 	if _, err := svc.SaveManual(ctx, work.SaveManualInput{
-		WorkID: w.ID, BaseRevisionID: saved.ID,
+		WorkID: w.ID, BaseRevisionID: saved.ID, RequestID: "req-save-bad",
 		Operations: []work.Operation{{Op: work.OpSetEntryPage, PageID: "missing_page"}},
 	}); err == nil {
 		t.Fatal("invalid batch saved, want rejection")
@@ -179,10 +186,17 @@ func TestServiceSaveManual(t *testing.T) {
 	}
 	// Saving against a missing work or revision is not found.
 	if _, err := svc.SaveManual(ctx, work.SaveManualInput{
-		WorkID: "work_missing", BaseRevisionID: rev.ID,
+		WorkID: "work_missing", BaseRevisionID: rev.ID, RequestID: "req-save-missing",
 		Operations: []work.Operation{{Op: work.OpSetTitle, Title: "X"}},
 	}); repoCode(t, err) != work.CodeRevisionNotFound {
 		t.Fatalf("save on missing work: got %v, want revision_not_found", err)
+	}
+	// A missing request ID is rejected.
+	if _, err := svc.SaveManual(ctx, work.SaveManualInput{
+		WorkID: w.ID, BaseRevisionID: saved.ID,
+		Operations: []work.Operation{{Op: work.OpSetTitle, Title: "X"}},
+	}); repoCode(t, err) != work.CodeInvalidInput {
+		t.Fatalf("missing request ID: got %v, want invalid_input", err)
 	}
 }
 
@@ -192,13 +206,13 @@ func TestServiceRestore(t *testing.T) {
 	ctx := context.Background()
 	svc := testService(t)
 	w, rev, err := svc.CreateWork(ctx, work.CreateWorkInput{
-		Title: "Original", CharacterName: "A", CharacterPersona: "P", OpeningText: "Hi.",
+		RequestID: "req-restore-create", Title: "Original", CharacterName: "A", CharacterPersona: "P", OpeningText: "Hi.",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	second, err := svc.SaveManual(ctx, work.SaveManualInput{
-		WorkID: w.ID, BaseRevisionID: rev.ID,
+		WorkID: w.ID, BaseRevisionID: rev.ID, RequestID: "req-restore-save",
 		Operations: []work.Operation{{Op: work.OpSetTitle, Title: "Second"}},
 	})
 	if err != nil {
@@ -220,21 +234,27 @@ func TestServiceRestore(t *testing.T) {
 	}
 	// A stale restore base is rejected.
 	if _, err := svc.Restore(ctx, work.RestoreInput{
-		WorkID: w.ID, BaseRevisionID: rev.ID, SourceRevisionID: rev.ID,
+		WorkID: w.ID, BaseRevisionID: rev.ID, SourceRevisionID: rev.ID, RequestID: "req-restore-stale",
 	}); repoCode(t, err) != work.CodeStaleRevision {
 		t.Fatalf("stale restore: got %v, want stale_revision", err)
 	}
 	// A source revision from another work is not found.
 	w2, rev2, err := svc.CreateWork(ctx, work.CreateWorkInput{
-		Title: "Other", CharacterName: "B", CharacterPersona: "Q", OpeningText: "Yo.",
+		RequestID: "req-restore-create-2", Title: "Other", CharacterName: "B", CharacterPersona: "Q", OpeningText: "Yo.",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.Restore(ctx, work.RestoreInput{
-		WorkID: w2.ID, BaseRevisionID: rev2.ID, SourceRevisionID: rev.ID,
+		WorkID: w2.ID, BaseRevisionID: rev2.ID, SourceRevisionID: rev.ID, RequestID: "req-restore-cross",
 	}); repoCode(t, err) != work.CodeRevisionNotFound {
 		t.Fatalf("cross-work restore: got %v, want revision_not_found", err)
+	}
+	// A missing request ID is rejected.
+	if _, err := svc.Restore(ctx, work.RestoreInput{
+		WorkID: w.ID, BaseRevisionID: restored.ID, SourceRevisionID: rev.ID,
+	}); repoCode(t, err) != work.CodeInvalidInput {
+		t.Fatalf("missing request ID: got %v, want invalid_input", err)
 	}
 }
 
@@ -244,7 +264,7 @@ func TestServiceProposal(t *testing.T) {
 	ctx := context.Background()
 	svc := testService(t)
 	w, rev, err := svc.CreateWork(ctx, work.CreateWorkInput{
-		Title: "T", CharacterName: "A", CharacterPersona: "P", OpeningText: "Hi.",
+		RequestID: "req-prop-create", Title: "T", CharacterName: "A", CharacterPersona: "P", OpeningText: "Hi.",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -261,13 +281,13 @@ func TestServiceProposal(t *testing.T) {
 	}
 	if _, err := svc.SaveProposal(ctx, work.SaveProposalInput{
 		WorkID: w.ID, BaseRevisionID: rev.ID, Operations: ops, Candidate: wrong,
-		SourceSessionID: "sess-1", SourceRunID: "run-1", RequestID: "req-bad",
+		CreatorInput: "Rename the title to Proposed", SourceSessionID: "sess-1", SourceRunID: "run-1", RequestID: "req-bad",
 	}); repoCode(t, err) != work.CodeInvalidInput {
 		t.Fatalf("mismatched candidate: got %v, want invalid_input", err)
 	}
 	prop, err := svc.SaveProposal(ctx, work.SaveProposalInput{
 		WorkID: w.ID, BaseRevisionID: rev.ID, Operations: ops, Candidate: cand,
-		SourceSessionID: "sess-1", SourceRunID: "run-1", RequestID: "req-prop",
+		CreatorInput: "Rename the title to Proposed", SourceSessionID: "sess-1", SourceRunID: "run-1", RequestID: "req-prop",
 	})
 	if err != nil {
 		t.Fatalf("save proposal: %v", err)
@@ -298,7 +318,7 @@ func TestServiceProposal(t *testing.T) {
 	}
 	prop2, err := svc.SaveProposal(ctx, work.SaveProposalInput{
 		WorkID: w.ID, BaseRevisionID: appliedRev.ID, Operations: ops2, Candidate: cand2,
-		SourceSessionID: "sess-2", SourceRunID: "run-2", RequestID: "req-prop-2",
+		CreatorInput: "Rename the title to Rejected", SourceSessionID: "sess-2", SourceRunID: "run-2", RequestID: "req-prop-2",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -337,7 +357,9 @@ func TestFingerprintCanonical(t *testing.T) {
 	if a == c {
 		t.Fatal("different content fingerprinted identically")
 	}
-	// Numbers normalize: 1e2 and 100 are the same value.
+	// Numbers keep their literal form: 1e2 and 100 are distinct
+	// inputs, and integers outside the float64 safe range never
+	// collide.
 	d, err := work.Fingerprint([]byte(`{"n": 1e2}`))
 	if err != nil {
 		t.Fatal(err)
@@ -346,8 +368,30 @@ func TestFingerprintCanonical(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d != e {
-		t.Fatal("1e2 and 100 fingerprinted differently")
+	if d == e {
+		t.Fatal("1e2 and 100 fingerprinted identically")
+	}
+	big1, err := work.Fingerprint([]byte(`{"n": 9007199254740993}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	big2, err := work.Fingerprint([]byte(`{"n": 9007199254740992}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if big1 == big2 {
+		t.Fatal("9007199254740993 and 9007199254740992 fingerprinted identically")
+	}
+	// Duplicate keys are rejected.
+	if _, err := work.Fingerprint([]byte(`{"a": 1, "a": 2}`)); err == nil {
+		t.Fatal("duplicate keys fingerprinted without error")
+	}
+	// A trailing closing delimiter is rejected, not silently ignored.
+	if _, err := work.Fingerprint([]byte(`{"a": 1}}`)); err == nil {
+		t.Fatal("trailing brace fingerprinted without error")
+	}
+	if _, err := work.Fingerprint([]byte(`[1, 2]]`)); err == nil {
+		t.Fatal("trailing bracket fingerprinted without error")
 	}
 	if _, err := work.Fingerprint([]byte(`{"a": 1} {"b": 2}`)); err == nil {
 		t.Fatal("trailing data fingerprinted without error")
@@ -361,9 +405,9 @@ func TestFingerprintCanonical(t *testing.T) {
 func TestServiceLists(t *testing.T) {
 	ctx := context.Background()
 	svc := testService(t)
-	for i := 0; i < 3; i++ {
+	for _, reqID := range []string{"req-list-1", "req-list-2", "req-list-3"} {
 		if _, _, err := svc.CreateWork(ctx, work.CreateWorkInput{
-			Title: "W", CharacterName: "A", CharacterPersona: "P", OpeningText: "Hi.",
+			RequestID: reqID, Title: "W", CharacterName: "A", CharacterPersona: "P", OpeningText: "Hi.",
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -375,5 +419,155 @@ func TestServiceLists(t *testing.T) {
 	works, next, err = svc.ListWorks(ctx, 2, next)
 	if err != nil || len(works) != 1 || next != "" {
 		t.Fatalf("second page = %d next %q err %v", len(works), next, err)
+	}
+}
+
+// TestServiceReplayPrecedence verifies the replay pre-check runs
+// before mutable preconditions: a reused request ID with different
+// content conflicts even when the base is missing or the source does
+// not exist, and a successful retry returns its stored identity
+// without re-running validation.
+func TestServiceReplayPrecedence(t *testing.T) {
+	ctx := context.Background()
+	svc := testService(t)
+	w, rev, err := svc.CreateWork(ctx, work.CreateWorkInput{
+		RequestID: "req-prec-create", Title: "T", CharacterName: "A", CharacterPersona: "P", OpeningText: "Hi.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := []work.Operation{{Op: work.OpSetTitle, Title: "Saved"}}
+	saved, err := svc.SaveManual(ctx, work.SaveManualInput{
+		WorkID: w.ID, BaseRevisionID: rev.ID, RequestID: "req-prec-save", Operations: ops,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Changed base with the same request ID: conflict, not
+	// revision_not_found, even though the new base does not exist.
+	if _, err := svc.SaveManual(ctx, work.SaveManualInput{
+		WorkID: w.ID, BaseRevisionID: "rev_missing", RequestID: "req-prec-save", Operations: ops,
+	}); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("changed base replay: got %v, want idempotency_conflict", err)
+	}
+	// Cross-kind reuse with a missing source: the same request ID
+	// was used for a manual save, so a restore under it conflicts
+	// instead of reporting the missing source.
+	if _, err := svc.Restore(ctx, work.RestoreInput{
+		WorkID: w.ID, BaseRevisionID: saved.ID, SourceRevisionID: "rev_missing", RequestID: "req-prec-save",
+	}); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("cross-kind replay: got %v, want idempotency_conflict", err)
+	}
+	// Replay after the head advances: the identical retry returns
+	// the original revision without touching the new head.
+	advanced, err := svc.SaveManual(ctx, work.SaveManualInput{
+		WorkID: w.ID, BaseRevisionID: saved.ID, RequestID: "req-prec-advance",
+		Operations: []work.Operation{{Op: work.OpSetTitle, Title: "Advanced"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := svc.SaveManual(ctx, work.SaveManualInput{
+		WorkID: w.ID, BaseRevisionID: rev.ID, RequestID: "req-prec-save", Operations: ops,
+	})
+	if err != nil || replayed.ID != saved.ID {
+		t.Fatalf("replay after head advance: %+v err %v, want %s", replayed, err, saved.ID)
+	}
+	head, _ := svc.Work(ctx, w.ID)
+	if head.HeadRevisionID != advanced.ID {
+		t.Fatalf("head moved by replay: %s", head.HeadRevisionID)
+	}
+	// A successful create retry returns the stored identity even
+	// though the input would now be validated again.
+	w2, rev2, err := svc.CreateWork(ctx, work.CreateWorkInput{
+		RequestID: "req-prec-create", Title: "T", CharacterName: "A", CharacterPersona: "P", OpeningText: "Hi.",
+	})
+	if err != nil || w2.ID != w.ID || rev2.ID != rev.ID {
+		t.Fatalf("create replay: %v %v err %v, want %s/%s", w2, rev2, err, w.ID, rev.ID)
+	}
+}
+
+// TestServiceProposalCreatorIdentity verifies the durable proposal
+// identity is the admitted creator request, not the model-generated
+// operations.
+func TestServiceProposalCreatorIdentity(t *testing.T) {
+	ctx := context.Background()
+	svc := testService(t)
+	w, rev, err := svc.CreateWork(ctx, work.CreateWorkInput{
+		RequestID: "req-creator-create", Title: "T", CharacterName: "A", CharacterPersona: "P", OpeningText: "Hi.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := []work.Operation{{Op: work.OpSetTitle, Title: "Proposed"}}
+	cand, err := work.ApplyBatch(rev.Definition, ops, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prop, err := svc.SaveProposal(ctx, work.SaveProposalInput{
+		WorkID: w.ID, BaseRevisionID: rev.ID, Operations: ops, Candidate: cand,
+		CreatorInput: "Rename the title", SourceSessionID: "sess-c", SourceRunID: "run-c", RequestID: "req-creator",
+	})
+	if err != nil {
+		t.Fatalf("save proposal: %v", err)
+	}
+	// The same prompt with different operations replays the original
+	// proposal: the model output is not the request identity.
+	ops2 := []work.Operation{{Op: work.OpSetTitle, Title: "Different Title"}}
+	cand2, err := work.ApplyBatch(rev.Definition, ops2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := svc.SaveProposal(ctx, work.SaveProposalInput{
+		WorkID: w.ID, BaseRevisionID: rev.ID, Operations: ops2, Candidate: cand2,
+		CreatorInput: "Rename the title", SourceSessionID: "sess-c", SourceRunID: "run-c", RequestID: "req-creator",
+	})
+	if err != nil || replayed.ID != prop.ID {
+		t.Fatalf("same-prompt replay: %+v err %v, want %s", replayed, err, prop.ID)
+	}
+	// A different prompt with the same operations conflicts: two
+	// different prompts are never the same request.
+	if _, err := svc.SaveProposal(ctx, work.SaveProposalInput{
+		WorkID: w.ID, BaseRevisionID: rev.ID, Operations: ops, Candidate: cand,
+		CreatorInput: "Rename the title, please", SourceSessionID: "sess-c", SourceRunID: "run-c", RequestID: "req-creator",
+	}); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("different-prompt replay: got %v, want idempotency_conflict", err)
+	}
+	// The same prompt with a different selection conflicts.
+	if _, err := svc.SaveProposal(ctx, work.SaveProposalInput{
+		WorkID: w.ID, BaseRevisionID: rev.ID, Operations: ops, Candidate: cand,
+		CreatorInput: "Rename the title", CreatorSelection: &work.CreatorSelection{Kind: "page", ID: "shop"},
+		SourceSessionID: "sess-c", SourceRunID: "run-c", RequestID: "req-creator",
+	}); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("different-selection replay: got %v, want idempotency_conflict", err)
+	}
+	// Missing or overlong creator input is rejected.
+	if _, err := svc.SaveProposal(ctx, work.SaveProposalInput{
+		WorkID: w.ID, BaseRevisionID: rev.ID, Operations: ops, Candidate: cand,
+		SourceSessionID: "sess-c", SourceRunID: "run-c", RequestID: "req-creator-bad",
+	}); repoCode(t, err) != work.CodeInvalidInput {
+		t.Fatalf("missing creator input: got %v, want invalid_input", err)
+	}
+	long := make([]byte, work.MaxCreatorInputBytes+1)
+	for i := range long {
+		long[i] = 'x'
+	}
+	if _, err := svc.SaveProposal(ctx, work.SaveProposalInput{
+		WorkID: w.ID, BaseRevisionID: rev.ID, Operations: ops, Candidate: cand,
+		CreatorInput: string(long), SourceSessionID: "sess-c", SourceRunID: "run-c", RequestID: "req-creator-long",
+	}); repoCode(t, err) != work.CodeInvalidInput {
+		t.Fatalf("overlong creator input: got %v, want invalid_input", err)
+	}
+	// Replay after the head advances returns the original proposal
+	// even though its base is now stale.
+	if _, _, err := svc.ApplyProposal(ctx, prop.ID); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err = svc.SaveProposal(ctx, work.SaveProposalInput{
+		WorkID: w.ID, BaseRevisionID: rev.ID, Operations: ops, Candidate: cand,
+		CreatorInput: "Rename the title", SourceSessionID: "sess-c", SourceRunID: "run-c", RequestID: "req-creator",
+	})
+	if err != nil || replayed.ID != prop.ID {
+		t.Fatalf("replay after head advance: %+v err %v, want %s", replayed, err, prop.ID)
 	}
 }

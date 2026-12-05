@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/rynvaro/loreframe/internal/work"
 )
@@ -284,11 +285,25 @@ func loadWorkTx(ctx context.Context, tx *sql.Tx, workID string) (*work.Work, err
 		"SELECT id, head_revision_id, created_at, updated_at FROM works WHERE id = ?", workID))
 }
 
+// loadWorkDB reads a work outside a transaction.
+func (s *Store) loadWorkDB(ctx context.Context, workID string) (*work.Work, error) {
+	return scanWork(s.db.QueryRowContext(ctx,
+		"SELECT id, head_revision_id, created_at, updated_at FROM works WHERE id = ?", workID))
+}
+
 // loadRevisionTx reads a revision by its global ID inside a
 // transaction. The caller must already know the revision belongs to
 // the expected work; use loadRevisionOfWorkTx when scoping matters.
 func loadRevisionTx(ctx context.Context, tx *sql.Tx, revID string) (*work.Revision, error) {
 	return scanRevision(tx.QueryRowContext(ctx,
+		"SELECT id, work_id, parent_revision_id, definition_json, change_source, request_id, request_hash, created_at FROM work_revisions WHERE id = ?",
+		revID))
+}
+
+// loadRevisionDB reads a revision by its global ID outside a
+// transaction.
+func (s *Store) loadRevisionDB(ctx context.Context, revID string) (*work.Revision, error) {
+	return scanRevision(s.db.QueryRowContext(ctx,
 		"SELECT id, work_id, parent_revision_id, definition_json, change_source, request_id, request_hash, created_at FROM work_revisions WHERE id = ?",
 		revID))
 }
@@ -310,6 +325,49 @@ func loadProposalTx(ctx context.Context, tx *sql.Tx, proposalID string) (*work.P
 	return scanProposal(tx.QueryRowContext(ctx,
 		"SELECT id, work_id, base_revision_id, candidate_json, operations_json, diff_json, validation_json, status, applied_revision_id, source_session_id, source_run_id, request_id, request_hash, created_at, resolved_at FROM change_proposals WHERE id = ?",
 		proposalID))
+}
+
+// loadProposalDB reads a proposal outside a transaction.
+func (s *Store) loadProposalDB(ctx context.Context, proposalID string) (*work.Proposal, error) {
+	return scanProposal(s.db.QueryRowContext(ctx,
+		"SELECT id, work_id, base_revision_id, candidate_json, operations_json, diff_json, validation_json, status, applied_revision_id, source_session_id, source_run_id, request_id, request_hash, created_at, resolved_at FROM change_proposals WHERE id = ?",
+		proposalID))
+}
+
+// FindCreateReplay returns the original work and revision for a
+// repeated global creation request, or nil when no prior create used
+// the request ID. A differing fingerprint returns
+// idempotency_conflict.
+func (s *Store) FindCreateReplay(ctx context.Context, requestID, requestHash string) (*work.Work, *work.Revision, error) {
+	if requestID == "" {
+		return nil, nil, work.NewRepositoryError(work.CodeInvalidInput, "request ID is required")
+	}
+	if err := checkRequestID(requestID, requestHash); err != nil {
+		return nil, nil, err
+	}
+	var revID, hash string
+	qerr := s.db.QueryRowContext(ctx,
+		"SELECT id, request_hash FROM work_revisions WHERE change_source = 'create' AND request_id = ?",
+		requestID).Scan(&revID, &hash)
+	if errors.Is(qerr, sql.ErrNoRows) {
+		return nil, nil, nil
+	}
+	if qerr != nil {
+		return nil, nil, storageFailed("replay create")
+	}
+	if hash != requestHash {
+		return nil, nil, work.NewRepositoryError(work.CodeIdempotencyConflict,
+			"request ID was already used with different content")
+	}
+	rev, err := s.loadRevisionDB(ctx, revID)
+	if err != nil {
+		return nil, nil, err
+	}
+	w, err := s.loadWorkDB(ctx, rev.WorkID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return w, rev, nil
 }
 
 // Work reads one work by ID.
@@ -401,6 +459,8 @@ func (s *Store) ListRevisions(ctx context.Context, workID string, limit int, cur
 	defer rows.Close()
 	var out []work.Revision
 	var rowids []int64
+	var pageBytes int
+	next := ""
 	for rows.Next() {
 		var r work.Revision
 		var parent, reqID, reqHash sql.NullString
@@ -410,6 +470,13 @@ func (s *Store) ListRevisions(ctx context.Context, workID string, limit int, cur
 		var rowid int64
 		if err := rows.Scan(&rowid, &r.ID, &r.WorkID, &parent, &defJSON, &source, &reqID, &reqHash, &created); err != nil {
 			return nil, "", storageFailed("list revisions")
+		}
+		// A page stops before the row that would exceed the aggregate
+		// byte budget; a single row is always returned even if it
+		// alone exceeds the budget.
+		if len(out) > 0 && pageBytes+len(defJSON) > work.MaxListPageBytes {
+			next = encodeCursor(rowids[len(rowids)-1])
+			break
 		}
 		def, derr := work.Decode(defJSON)
 		if derr != nil {
@@ -426,12 +493,12 @@ func (s *Store) ListRevisions(ctx context.Context, workID string, limit int, cur
 		r.CreatedAt = millisToTime(created)
 		out = append(out, r)
 		rowids = append(rowids, rowid)
+		pageBytes += len(defJSON)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, "", storageFailed("list revisions")
 	}
-	next := ""
-	if len(out) > n {
+	if next == "" && len(out) > n {
 		out = out[:n]
 		next = encodeCursor(rowids[n-1])
 	}
@@ -539,12 +606,53 @@ func (s *Store) CommitRevision(ctx context.Context, in work.CommitRevisionReques
 	return out, nil
 }
 
+// FindCommitReplay returns the original revision for a repeated
+// manual save or restore in one work, or nil when no prior commit
+// used the request ID. A differing fingerprint returns
+// idempotency_conflict.
+func (s *Store) FindCommitReplay(ctx context.Context, workID, requestID, requestHash string) (*work.Revision, error) {
+	if workID == "" || requestID == "" {
+		return nil, work.NewRepositoryError(work.CodeInvalidInput, "work ID and request ID are required")
+	}
+	if err := checkRequestID(requestID, requestHash); err != nil {
+		return nil, err
+	}
+	var revID, hash string
+	qerr := s.db.QueryRowContext(ctx,
+		"SELECT id, request_hash FROM work_revisions WHERE work_id = ? AND request_id = ? AND change_source IN ('manual', 'restore')",
+		workID, requestID).Scan(&revID, &hash)
+	if errors.Is(qerr, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if qerr != nil {
+		return nil, storageFailed("replay commit")
+	}
+	if hash != requestHash {
+		return nil, work.NewRepositoryError(work.CodeIdempotencyConflict,
+			"request ID was already used with different content")
+	}
+	rev, err := s.loadRevisionDB(ctx, revID)
+	if err != nil {
+		return nil, err
+	}
+	if rev.WorkID != workID {
+		return nil, storageFailed("stored revision work mismatch")
+	}
+	return rev, nil
+}
+
 // SaveProposal persists a validated proposal as pending. A repeated
 // save in the same (source_session_id, request_id) or
 // (source_session_id, source_run_id) scope returns the original
 // proposal when the fingerprint matches, and idempotency_conflict
 // when it differs. The base revision must exist but need not be the
 // current head; a stale base may stay pending for review.
+//
+// Trusted boundary: the service recomputes candidate/operations/diff
+// consistency before calling here; the store enforces byte, count and
+// strictness bounds on exactly what is persisted and never accepts
+// independently supplied unchecked evidence. Oversized or malformed
+// evidence is rejected with a typed limit error, never truncated.
 func (s *Store) SaveProposal(ctx context.Context, in work.SaveProposalRequest) (*work.Proposal, error) {
 	if in.WorkID == "" || in.BaseRevisionID == "" {
 		return nil, work.NewRepositoryError(work.CodeInvalidInput, "work ID and base revision ID are required")
@@ -572,39 +680,75 @@ func (s *Store) SaveProposal(ctx context.Context, in work.SaveProposalRequest) (
 	if err != nil {
 		return nil, work.NewRepositoryError(work.CodeInvalidInput, "proposal operations cannot be serialized")
 	}
+	// Strictly decode the marshaled batch: a direct repository call
+	// must not store an empty, oversized or malformed batch that no
+	// read can decode back.
+	if _, err := work.DecodeOperations(opsJSON); err != nil {
+		return nil, err
+	}
 	diffJSON, err := json.Marshal(in.Diff)
 	if err != nil {
 		return nil, work.NewRepositoryError(work.CodeInvalidInput, "proposal diff cannot be serialized")
+	}
+	if len(diffJSON) > work.MaxDiffBytes {
+		return nil, &work.ValidationError{Phase: work.PhaseCandidate, Details: []work.FieldError{{
+			Path:    "diff",
+			Code:    work.CodeDiffTooLarge,
+			Message: fmt.Sprintf("diff is %d bytes, over the %d byte limit", len(diffJSON), work.MaxDiffBytes),
+		}}}
 	}
 	valJSON, err := json.Marshal(in.Validation)
 	if err != nil {
 		return nil, work.NewRepositoryError(work.CodeInvalidInput, "proposal validation cannot be serialized")
 	}
+	if len(valJSON) > work.MaxValidationBytes {
+		return nil, &work.ValidationError{Phase: work.PhaseCandidate, Details: []work.FieldError{{
+			Path:    "validation",
+			Code:    work.CodeCandidateTooLarge,
+			Message: fmt.Sprintf("validation is %d bytes, over the %d byte limit", len(valJSON), work.MaxValidationBytes),
+		}}}
+	}
 	var out *work.Proposal
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
-		for _, scope := range []struct{ name, column, value string }{
-			{"request", "request_id", in.RequestID},
-			{"run", "source_run_id", in.SourceRunID},
-		} {
-			var propID, hash string
-			qerr := tx.QueryRowContext(ctx,
-				"SELECT id, request_hash FROM change_proposals WHERE source_session_id = ? AND "+scope.column+" = ?",
-				in.SourceSessionID, scope.value).Scan(&propID, &hash)
-			if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
-				return storageFailed("replay proposal")
+		// Look up both scopes before deciding: a request key and a
+		// run key pointing at different proposals is a conflict, not
+		// a replay of whichever was found first.
+		var reqID, runID string
+		var reqHash, runHash string
+		var reqFound, runFound bool
+		qerr := tx.QueryRowContext(ctx,
+			"SELECT id, request_hash FROM change_proposals WHERE source_session_id = ? AND request_id = ?",
+			in.SourceSessionID, in.RequestID).Scan(&reqID, &reqHash)
+		if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+			return storageFailed("replay proposal")
+		}
+		reqFound = qerr == nil
+		qerr = tx.QueryRowContext(ctx,
+			"SELECT id, request_hash FROM change_proposals WHERE source_session_id = ? AND source_run_id = ?",
+			in.SourceSessionID, in.SourceRunID).Scan(&runID, &runHash)
+		if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+			return storageFailed("replay proposal")
+		}
+		runFound = qerr == nil
+		if reqFound && runFound && reqID != runID {
+			return work.NewRepositoryError(work.CodeIdempotencyConflict,
+				"proposal request and run scopes point to different proposals")
+		}
+		if reqFound || runFound {
+			foundID, foundHash := reqID, reqHash
+			if runFound {
+				foundID, foundHash = runID, runHash
 			}
-			if qerr == nil {
-				if hash != in.RequestHash {
-					return work.NewRepositoryError(work.CodeIdempotencyConflict,
-						"proposal scope "+scope.name+" was already used with different content")
-				}
-				prop, perr := loadProposalTx(ctx, tx, propID)
-				if perr != nil {
-					return perr
-				}
-				out = prop
-				return nil
+			if foundHash != in.RequestHash {
+				return work.NewRepositoryError(work.CodeIdempotencyConflict,
+					"proposal scope was already used with different content")
 			}
+			prop, perr := loadProposalTx(ctx, tx, foundID)
+			if perr != nil {
+				return perr
+			}
+			out = prop
+			return nil
 		}
 		if err := s.requireWork(ctx, tx, in.WorkID); err != nil {
 			return err
@@ -652,6 +796,34 @@ func (s *Store) Proposal(ctx context.Context, proposalID string) (*work.Proposal
 	return prop, nil
 }
 
+// ProposalByRequest looks up a proposal by its original creator
+// session and request ID, verifying the stored fingerprint. Absent
+// returns proposal_not_found; a differing fingerprint returns
+// idempotency_conflict.
+func (s *Store) ProposalByRequest(ctx context.Context, sourceSessionID, requestID, requestHash string) (*work.Proposal, error) {
+	if sourceSessionID == "" || requestID == "" {
+		return nil, work.NewRepositoryError(work.CodeInvalidInput, "source session ID and request ID are required")
+	}
+	if err := checkRequestID(requestID, requestHash); err != nil {
+		return nil, err
+	}
+	var propID, hash string
+	qerr := s.db.QueryRowContext(ctx,
+		"SELECT id, request_hash FROM change_proposals WHERE source_session_id = ? AND request_id = ?",
+		sourceSessionID, requestID).Scan(&propID, &hash)
+	if errors.Is(qerr, sql.ErrNoRows) {
+		return nil, work.NewRepositoryError(work.CodeProposalNotFound, "proposal not found")
+	}
+	if qerr != nil {
+		return nil, storageFailed("lookup proposal by request")
+	}
+	if hash != requestHash {
+		return nil, work.NewRepositoryError(work.CodeIdempotencyConflict,
+			"request ID was already used with different content")
+	}
+	return s.loadProposalDB(ctx, propID)
+}
+
 // ListProposals lists a work's proposals in creation order with
 // bounded pagination, optionally filtered by lifecycle status.
 func (s *Store) ListProposals(ctx context.Context, workID string, status work.ProposalStatus, limit int, cursor string) ([]work.Proposal, string, error) {
@@ -682,6 +854,8 @@ func (s *Store) ListProposals(ctx context.Context, workID string, status work.Pr
 	defer rows.Close()
 	var out []work.Proposal
 	var rowids []int64
+	var pageBytes int
+	next := ""
 	for rows.Next() {
 		var rowid int64
 		var p work.Proposal
@@ -694,6 +868,14 @@ func (s *Store) ListProposals(ctx context.Context, workID string, status work.Pr
 			&st, &applied, &p.SourceSessionID, &p.SourceRunID, &p.RequestID, &p.RequestHash,
 			&created, &resolvedMs); err != nil {
 			return nil, "", storageFailed("list proposals")
+		}
+		// A page stops before the row that would exceed the aggregate
+		// byte budget; a single row is always returned even if it
+		// alone exceeds the budget.
+		rowBytes := len(candJSON) + len(opsJSON) + len(diffJSON) + len(valJSON)
+		if len(out) > 0 && pageBytes+rowBytes > work.MaxListPageBytes {
+			next = encodeCursor(rowids[len(rowids)-1])
+			break
 		}
 		cand, cerr := work.Decode(candJSON)
 		if cerr != nil {
@@ -726,12 +908,12 @@ func (s *Store) ListProposals(ctx context.Context, workID string, status work.Pr
 		}
 		out = append(out, p)
 		rowids = append(rowids, rowid)
+		pageBytes += rowBytes
 	}
 	if err := rows.Err(); err != nil {
 		return nil, "", storageFailed("list proposals")
 	}
-	next := ""
-	if len(out) > n {
+	if next == "" && len(out) > n {
 		out = out[:n]
 		next = encodeCursor(rowids[n-1])
 	}

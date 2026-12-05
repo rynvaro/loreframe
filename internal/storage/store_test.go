@@ -122,9 +122,26 @@ func fingerprintSave(baseID string, ops []work.Operation) (string, error) {
 	return work.Fingerprint(data)
 }
 
+// fingerprintProposal mirrors the service fingerprint for a creator
+// proposal request: kind, work, base revision, normalized creator
+// input and selection. It must stay in sync with WorkService.
+func fingerprintProposal(workID, baseID, input string, sel *work.CreatorSelection) (string, error) {
+	data, err := json.Marshal(struct {
+		Kind           string                 `json:"kind"`
+		WorkID         string                 `json:"workId"`
+		BaseRevisionID string                 `json:"baseRevisionId"`
+		Input          string                 `json:"input"`
+		Selection      *work.CreatorSelection `json:"selection,omitempty"`
+	}{"proposal", workID, baseID, input, sel})
+	if err != nil {
+		return "", err
+	}
+	return work.Fingerprint(data)
+}
+
 // mustProposal builds a validated proposal input from a base revision
 // and saves it through the store.
-func mustProposal(t *testing.T, s *Store, workID, baseID, sessionID, runID, reqID string, ops []work.Operation) *work.Proposal {
+func mustProposal(t *testing.T, s *Store, workID, baseID, sessionID, runID, reqID, input string, ops []work.Operation) *work.Proposal {
 	t.Helper()
 	base, err := s.Revision(context.Background(), workID, baseID)
 	if err != nil {
@@ -138,15 +155,7 @@ func mustProposal(t *testing.T, s *Store, workID, baseID, sessionID, runID, reqI
 	if err != nil {
 		t.Fatalf("compute diff: %v", err)
 	}
-	data, err := json.Marshal(struct {
-		Kind           string           `json:"kind"`
-		BaseRevisionID string           `json:"baseRevisionId"`
-		Operations     []work.Operation `json:"operations"`
-	}{"proposal", baseID, ops})
-	if err != nil {
-		t.Fatal(err)
-	}
-	hash, err := work.Fingerprint(data)
+	hash, err := fingerprintProposal(workID, baseID, input, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +282,7 @@ func TestRestartSurvives(t *testing.T) {
 	}
 	w, r1 := mustCreate(t, s, "req-create")
 	r2 := mustSave(t, s, w.ID, r1.ID, "req-save", titleOps("Renamed"))
-	prop := mustProposal(t, s, w.ID, r2.ID, "sess-1", "run-1", "req-prop", titleOps("Proposed"))
+	prop := mustProposal(t, s, w.ID, r2.ID, "sess-1", "run-1", "req-prop", "Rename the title", titleOps("Proposed"))
 	_ = s.Close()
 
 	s2, err := Open(ctx, path, WithCatalog(testCatalog(t)))
@@ -474,7 +483,7 @@ func TestApplyRejectAtomic(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)
 	w, r1 := mustCreate(t, s, "req-create")
-	prop := mustProposal(t, s, w.ID, r1.ID, "sess-1", "run-1", "req-prop", titleOps("Proposed"))
+	prop := mustProposal(t, s, w.ID, r1.ID, "sess-1", "run-1", "req-prop", "Rename the title", titleOps("Proposed"))
 
 	// Concurrent apply and reject: exactly one wins.
 	var wg sync.WaitGroup
@@ -506,7 +515,7 @@ func TestApplyRejectAtomic(t *testing.T) {
 	// Stale apply: proposal based on r1 while the head is now r2.
 	w2, r1b := mustCreate(t, s, "req-create-2")
 	r2 := mustSave(t, s, w2.ID, r1b.ID, "req-save-2", titleOps("Head moved"))
-	stale := mustProposal(t, s, w2.ID, r1b.ID, "sess-2", "run-2", "req-prop-2", titleOps("Stale"))
+	stale := mustProposal(t, s, w2.ID, r1b.ID, "sess-2", "run-2", "req-prop-2", "Rename the title", titleOps("Stale"))
 	_, _, err = s.ApplyProposal(ctx, stale.ID)
 	if repoCode(t, err) != work.CodeStaleRevision {
 		t.Fatalf("stale apply: got %v, want stale_revision", err)
@@ -534,7 +543,7 @@ func TestApplyRejectAtomic(t *testing.T) {
 	// Applied replay returns the original revision even after the
 	// head advances.
 	w3, r1c := mustCreate(t, s, "req-create-3")
-	applied := mustProposal(t, s, w3.ID, r1c.ID, "sess-3", "run-3", "req-prop-3", titleOps("Applied"))
+	applied := mustProposal(t, s, w3.ID, r1c.ID, "sess-3", "run-3", "req-prop-3", "Rename the title", titleOps("Applied"))
 	p1, rev1, err := s.ApplyProposal(ctx, applied.ID)
 	if err != nil || p1.Status != work.ProposalApplied || rev1 == nil {
 		t.Fatalf("apply: prop %+v rev %+v err %v", p1, rev1, err)
@@ -558,7 +567,7 @@ func TestRejectIdempotent(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)
 	w, r1 := mustCreate(t, s, "req-create")
-	prop := mustProposal(t, s, w.ID, r1.ID, "sess-1", "run-1", "req-prop", titleOps("Nope"))
+	prop := mustProposal(t, s, w.ID, r1.ID, "sess-1", "run-1", "req-prop", "Rename the title", titleOps("Nope"))
 	p1, err := s.RejectProposal(ctx, prop.ID)
 	if err != nil || p1.Status != work.ProposalRejected {
 		t.Fatalf("reject: %+v err %v", p1, err)
@@ -609,25 +618,41 @@ func TestDuplicateReplay(t *testing.T) {
 	}
 
 	// Duplicate proposal save by (session, request).
-	prop := mustProposal(t, s, w.ID, restored.ID, "sess-9", "run-9", "req-prop-9", titleOps("P"))
-	prop2 := mustProposal(t, s, w.ID, restored.ID, "sess-9", "run-9", "req-prop-9", titleOps("P"))
+	prop := mustProposal(t, s, w.ID, restored.ID, "sess-9", "run-9", "req-prop-9", "Set the title to P", titleOps("P"))
+	prop2 := mustProposal(t, s, w.ID, restored.ID, "sess-9", "run-9", "req-prop-9", "Set the title to P", titleOps("P"))
 	if prop2.ID != prop.ID {
 		t.Fatalf("duplicate proposal save returned %s, want %s", prop2.ID, prop.ID)
 	}
 	// Same (session, request), different content -> conflict.
-	if _, err := s.SaveProposal(ctx, proposalInput(t, s, w.ID, restored.ID, "sess-9", "run-9", "req-prop-9", titleOps("Other"))); repoCode(t, err) != work.CodeIdempotencyConflict {
+	if _, err := s.SaveProposal(ctx, proposalInput(t, s, w.ID, restored.ID, "sess-9", "run-9", "req-prop-9", "Set the title to Other", titleOps("Other"))); repoCode(t, err) != work.CodeIdempotencyConflict {
 		t.Fatalf("mismatched proposal replay: got %v, want idempotency_conflict", err)
 	}
 	// Same (session, run), different request, same content -> the
 	// same durable result (one proposal per Run).
-	prop3 := mustProposal(t, s, w.ID, restored.ID, "sess-9", "run-9", "req-prop-9b", titleOps("P"))
+	prop3 := mustProposal(t, s, w.ID, restored.ID, "sess-9", "run-9", "req-prop-9b", "Set the title to P", titleOps("P"))
 	if prop3.ID != prop.ID {
 		t.Fatalf("same-run same-content save returned %s, want %s", prop3.ID, prop.ID)
 	}
 	// Same (session, run), different request, different content ->
 	// conflict.
-	if _, err := s.SaveProposal(ctx, proposalInput(t, s, w.ID, restored.ID, "sess-9", "run-9", "req-prop-9c", titleOps("Other"))); repoCode(t, err) != work.CodeIdempotencyConflict {
+	if _, err := s.SaveProposal(ctx, proposalInput(t, s, w.ID, restored.ID, "sess-9", "run-9", "req-prop-9c", "Set the title to Other", titleOps("Other"))); repoCode(t, err) != work.CodeIdempotencyConflict {
 		t.Fatalf("same-run different-content save: got %v, want idempotency_conflict", err)
+	}
+	// Same (session, request) under a new run with the same content
+	// replays: the request scope matched and the run scope is free.
+	prop4 := mustProposal(t, s, w.ID, restored.ID, "sess-9", "run-9x", "req-prop-9", "Set the title to P", titleOps("P"))
+	if prop4.ID != prop.ID {
+		t.Fatalf("same-request new-run save returned %s, want %s", prop4.ID, prop.ID)
+	}
+	// Mismatched scopes: the request key points at one proposal and
+	// the run key at another. Both are looked up before deciding, so
+	// this conflicts instead of replaying whichever was found first.
+	other := mustProposal(t, s, w.ID, restored.ID, "sess-9", "run-9y", "req-prop-9y", "Set the title to Other", titleOps("Other"))
+	if other.ID == prop.ID {
+		t.Fatal("second proposal unexpectedly reused the first ID")
+	}
+	if _, err := s.SaveProposal(ctx, proposalInput(t, s, w.ID, restored.ID, "sess-9", "run-9y", "req-prop-9", "Set the title to P", titleOps("P"))); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("mismatched-scopes save: got %v, want idempotency_conflict", err)
 	}
 }
 
@@ -668,7 +693,7 @@ func fingerprintRestore(baseID, sourceID string) (string, error) {
 }
 
 // proposalInput builds a SaveProposalRequest for direct store calls.
-func proposalInput(t *testing.T, s *Store, workID, baseID, sessionID, runID, reqID string, ops []work.Operation) work.SaveProposalRequest {
+func proposalInput(t *testing.T, s *Store, workID, baseID, sessionID, runID, reqID, input string, ops []work.Operation) work.SaveProposalRequest {
 	t.Helper()
 	base, err := s.Revision(context.Background(), workID, baseID)
 	if err != nil {
@@ -682,15 +707,7 @@ func proposalInput(t *testing.T, s *Store, workID, baseID, sessionID, runID, req
 	if err != nil {
 		t.Fatalf("compute diff: %v", err)
 	}
-	data, err := json.Marshal(struct {
-		Kind           string           `json:"kind"`
-		BaseRevisionID string           `json:"baseRevisionId"`
-		Operations     []work.Operation `json:"operations"`
-	}{"proposal", baseID, ops})
-	if err != nil {
-		t.Fatal(err)
-	}
-	hash, err := work.Fingerprint(data)
+	hash, err := fingerprintProposal(workID, baseID, input, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -740,7 +757,7 @@ func TestFaultInjectionRollback(t *testing.T) {
 	// Same for apply: a fault after the revision insert rolls the
 	// whole apply back, leaving the proposal pending.
 	w2, r1b := mustCreate(t, s, "req-create-2")
-	prop := mustProposal(t, s, w2.ID, r1b.ID, "sess-f", "run-f", "req-prop-f", titleOps("Apply"))
+	prop := mustProposal(t, s, w2.ID, r1b.ID, "sess-f", "run-f", "req-prop-f", "Rename the title", titleOps("Apply"))
 	s.fault = func() error { return fmt.Errorf("injected fault") }
 	if _, _, err := s.ApplyProposal(ctx, prop.ID); err == nil || err.Error() != "injected fault" {
 		t.Fatalf("apply with injected fault: got %v, want the injected error", err)
@@ -768,7 +785,7 @@ func TestPagination(t *testing.T) {
 		w, r1 := mustCreate(t, s, fmt.Sprintf("req-create-%d", i))
 		workIDs = append(workIDs, w.ID)
 		mustSave(t, s, w.ID, r1.ID, fmt.Sprintf("req-save-%d", i), titleOps("Second"))
-		mustProposal(t, s, w.ID, r1.ID, fmt.Sprintf("sess-%d", i), fmt.Sprintf("run-%d", i), fmt.Sprintf("req-prop-%d", i), titleOps("P"))
+		mustProposal(t, s, w.ID, r1.ID, fmt.Sprintf("sess-%d", i), fmt.Sprintf("run-%d", i), fmt.Sprintf("req-prop-%d", i), fmt.Sprintf("proposal %d", i), titleOps("P"))
 	}
 	// Works, limit 2.
 	var seen []string
@@ -837,5 +854,316 @@ func TestUnsupportedWorkSchema(t *testing.T) {
 	// The work itself is still playable through its head.
 	if _, err := s.Revision(ctx, w.ID, r1.ID); err != nil {
 		t.Fatalf("head revision unreadable: %v", err)
+	}
+}
+
+// validationCode extracts the first detail code from a
+// ValidationError, failing the test otherwise.
+func validationCode(t *testing.T, err error) string {
+	t.Helper()
+	var ve *work.ValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("want ValidationError, got %T (%v)", err, err)
+	}
+	if len(ve.Details) == 0 {
+		t.Fatalf("ValidationError has no details: %v", ve)
+	}
+	return ve.Details[0].Code
+}
+
+// TestProposalBounds verifies the store enforces byte, count and
+// strictness bounds on exactly what is persisted: a direct
+// SaveProposal call cannot store an empty, oversized or malformed
+// batch, an oversized diff or validation report, or an invalid
+// report. A stored row is always readable after reopen.
+func TestProposalBounds(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "bounds.db")
+	s, err := Open(ctx, path, WithCatalog(testCatalog(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, r1 := mustCreate(t, s, "req-bounds-create")
+	valid := func(reqID string) work.SaveProposalRequest {
+		return proposalInput(t, s, w.ID, r1.ID, "sess-b", "run-b", reqID, "Rename the title", titleOps("B"))
+	}
+	// Empty operations: storable before the fix, unreadable after.
+	in := valid("req-b-empty")
+	in.Operations = []work.Operation{}
+	if _, err := s.SaveProposal(ctx, in); validationCode(t, err) != work.CodeInvalidInput {
+		t.Fatalf("empty operations: got %v, want invalid_input", err)
+	}
+	// Oversized operations batch.
+	in = valid("req-b-bigops")
+	in.Operations = []work.Operation{{Op: work.OpSetTitle, Title: strings.Repeat("x", work.MaxOperationBatchBytes)}}
+	if _, err := s.SaveProposal(ctx, in); validationCode(t, err) != work.CodeRequestTooLarge {
+		t.Fatalf("oversized operations: got %v, want request_too_large", err)
+	}
+	// Malformed operations: unknown operation name.
+	in = valid("req-b-badop")
+	in.Operations = []work.Operation{{Op: "bogus_op"}}
+	if _, err := s.SaveProposal(ctx, in); validationCode(t, err) != work.CodeInvalidInput {
+		t.Fatalf("unknown operation: got %v, want invalid_input", err)
+	}
+	// Oversized diff.
+	in = valid("req-b-bigdiff")
+	in.Diff = &work.Diff{Changes: []work.ResourceChange{{
+		Kind: work.KindWork, Status: work.ChangeUpdated,
+		After: json.RawMessage(`"` + strings.Repeat("x", work.MaxDiffBytes) + `"`),
+	}}}
+	if _, err := s.SaveProposal(ctx, in); validationCode(t, err) != work.CodeDiffTooLarge {
+		t.Fatalf("oversized diff: got %v, want diff_too_large", err)
+	}
+	// Oversized validation report.
+	in = valid("req-b-bigval")
+	in.Validation = &work.ValidationReport{Valid: true, Details: []work.FieldError{{
+		Path: "x", Code: work.CodeInvalidInput, Message: strings.Repeat("y", work.MaxValidationBytes),
+	}}}
+	if _, err := s.SaveProposal(ctx, in); validationCode(t, err) != work.CodeCandidateTooLarge {
+		t.Fatalf("oversized validation: got %v, want candidate_too_large", err)
+	}
+	// Invalid report.
+	in = valid("req-b-badval")
+	in.Validation = &work.ValidationReport{Valid: false}
+	if _, err := s.SaveProposal(ctx, in); repoCode(t, err) != work.CodeInvalidInput {
+		t.Fatalf("invalid validation: got %v, want invalid_input", err)
+	}
+	// None of the rejected saves left a row behind.
+	if n := countRows(t, s.DB(), "SELECT COUNT(*) FROM change_proposals WHERE work_id = ?", w.ID); n != 0 {
+		t.Fatalf("proposals after rejected saves = %d, want 0", n)
+	}
+	// A valid proposal stores and reads back after reopen.
+	prop := mustProposal(t, s, w.ID, r1.ID, "sess-b", "run-b", "req-b-ok", "Rename the title", titleOps("B"))
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(ctx, path, WithCatalog(testCatalog(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if got, err := s.Proposal(ctx, prop.ID); err != nil || got.ID != prop.ID {
+		t.Fatalf("proposal after reopen = %+v err %v, want %s", got, err, prop.ID)
+	}
+	hash, err := fingerprintProposal(w.ID, r1.ID, "Rename the title", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ProposalByRequest(ctx, "sess-b", "req-b-ok", hash); err != nil || got.ID != prop.ID {
+		t.Fatalf("proposal by request after reopen = %+v err %v, want %s", got, err, prop.ID)
+	}
+}
+
+// TestTransactionPanicRecovery proves a panic inside a transaction
+// does not strand the sole DB connection: the deferred rollback
+// releases it and a later operation proceeds.
+func TestTransactionPanicRecovery(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	w, r1 := mustCreate(t, s, "req-panic-create")
+	base, err := s.Revision(ctx, w.ID, r1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cand, err := work.ApplyBatch(base.Definition, titleOps("Doomed"), testCatalog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.fault = func() error { panic("injected panic") }
+	panicked := false
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				panicked = true
+			}
+		}()
+		_, _ = s.CommitRevision(ctx, work.CommitRevisionRequest{
+			WorkID: w.ID, BaseRevisionID: r1.ID, Definition: cand, Source: work.ChangeSourceManual,
+		})
+	}()
+	if !panicked {
+		t.Fatal("commit did not panic")
+	}
+	s.fault = nil
+	if n := countRows(t, s.DB(), "SELECT COUNT(*) FROM work_revisions WHERE work_id = ?", w.ID); n != 1 {
+		t.Fatalf("revisions after panicked commit = %d, want 1", n)
+	}
+	// The connection is free again: a later commit proceeds instead
+	// of hanging on the pool (bounded by the timeout).
+	timeout, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	rev, err := s.CommitRevision(timeout, work.CommitRevisionRequest{
+		WorkID: w.ID, BaseRevisionID: r1.ID, Definition: cand, Source: work.ChangeSourceManual,
+	})
+	if err != nil {
+		t.Fatalf("commit after panic recovery: %v", err)
+	}
+	if rev.ParentRevisionID != r1.ID {
+		t.Fatalf("recovered revision = %+v", rev)
+	}
+}
+
+// TestReplayLookups covers the narrow replay and creator-lookup
+// ports, including replay after close and reopen.
+func TestReplayLookups(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "replay.db")
+	s, err := Open(ctx, path, WithCatalog(testCatalog(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, r1 := mustCreate(t, s, "req-lookup-create")
+	def := baseDefinition(t)
+	createHash, err := work.Fingerprint(mustJSON(t, map[string]any{"kind": "create", "title": def.Title}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// FindCreateReplay: absent, present, mismatch.
+	if w2, r2, err := s.FindCreateReplay(ctx, "req-unused", createHash); err != nil || w2 != nil || r2 != nil {
+		t.Fatalf("absent create replay = %v %v %v, want nils", w2, r2, err)
+	}
+	if w2, r2, err := s.FindCreateReplay(ctx, "req-lookup-create", createHash); err != nil || w2.ID != w.ID || r2.ID != r1.ID {
+		t.Fatalf("create replay = %v %v %v, want %s/%s", w2, r2, err, w.ID, r1.ID)
+	}
+	if _, _, err := s.FindCreateReplay(ctx, "req-lookup-create", "wrong-hash"); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("mismatched create replay: got %v, want idempotency_conflict", err)
+	}
+	// FindCommitReplay: absent, present, mismatch.
+	rev2 := mustSave(t, s, w.ID, r1.ID, "req-lookup-save", titleOps("Saved"))
+	saveHash, err := fingerprintSave(r1.ID, titleOps("Saved"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.FindCommitReplay(ctx, w.ID, "req-unused", saveHash); err != nil || got != nil {
+		t.Fatalf("absent commit replay = %v %v, want nil", got, err)
+	}
+	if got, err := s.FindCommitReplay(ctx, w.ID, "req-lookup-save", saveHash); err != nil || got.ID != rev2.ID {
+		t.Fatalf("commit replay = %v %v, want %s", got, err, rev2.ID)
+	}
+	if _, err := s.FindCommitReplay(ctx, w.ID, "req-lookup-save", "wrong-hash"); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("mismatched commit replay: got %v, want idempotency_conflict", err)
+	}
+	// ProposalByRequest: absent, present, mismatch.
+	prop := mustProposal(t, s, w.ID, r1.ID, "sess-l", "run-l", "req-lookup-prop", "Rename the title", titleOps("P"))
+	propHash, err := fingerprintProposal(w.ID, r1.ID, "Rename the title", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ProposalByRequest(ctx, "sess-l", "req-unused", propHash); repoCode(t, err) != work.CodeProposalNotFound {
+		t.Fatalf("absent proposal lookup: got %v, want proposal_not_found", err)
+	}
+	if _, err := s.ProposalByRequest(ctx, "sess-missing", "req-lookup-prop", propHash); repoCode(t, err) != work.CodeProposalNotFound {
+		t.Fatalf("absent session lookup: got %v, want proposal_not_found", err)
+	}
+	if got, err := s.ProposalByRequest(ctx, "sess-l", "req-lookup-prop", propHash); err != nil || got.ID != prop.ID {
+		t.Fatalf("proposal lookup = %v %v, want %s", got, err, prop.ID)
+	}
+	if _, err := s.ProposalByRequest(ctx, "sess-l", "req-lookup-prop", "wrong-hash"); repoCode(t, err) != work.CodeIdempotencyConflict {
+		t.Fatalf("mismatched proposal lookup: got %v, want idempotency_conflict", err)
+	}
+	// Replay survives close and reopen.
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(ctx, path, WithCatalog(testCatalog(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if w2, r2, err := s.FindCreateReplay(ctx, "req-lookup-create", createHash); err != nil || w2.ID != w.ID || r2.ID != r1.ID {
+		t.Fatalf("create replay after reopen = %v %v %v, want %s/%s", w2, r2, err, w.ID, r1.ID)
+	}
+	if got, err := s.ProposalByRequest(ctx, "sess-l", "req-lookup-prop", propHash); err != nil || got.ID != prop.ID {
+		t.Fatalf("proposal lookup after reopen = %v %v, want %s", got, err, prop.ID)
+	}
+}
+
+// TestListByteBudget verifies revision and proposal lists stop a page
+// at the aggregate JSON byte budget instead of materializing up to
+// 100 full bodies, and that paging through the cursors still returns
+// every row exactly once.
+func TestListByteBudget(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	w, r1 := mustCreate(t, s, "req-budget-create")
+	// Each revision carries ~100 KiB: 24 worldbook entries of 4 KiB
+	// content each, upserted on every save.
+	ops := make([]work.Operation, 0, 24)
+	for i := 0; i < 24; i++ {
+		ops = append(ops, work.Operation{
+			Op: work.OpUpsertWorldbookEntry, ID: fmt.Sprintf("entry_%02d", i),
+			Entry: &work.WorldbookEntry{Enabled: true, Keywords: []string{"k"}, Content: strings.Repeat("x", 4096)},
+		})
+	}
+	base := r1.ID
+	const total = 12
+	for i := 0; i < total; i++ {
+		rev := mustSave(t, s, w.ID, base, fmt.Sprintf("req-budget-%02d", i), ops)
+		base = rev.ID
+	}
+	// 13 revisions (seed + 12), each ~100 KiB: a limit-100 page must
+	// stop at the byte budget, not at the count.
+	page1, next, err := s.ListRevisions(ctx, w.ID, 100, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page1) == 0 || len(page1) >= total+1 {
+		t.Fatalf("first page = %d rows, want between 1 and %d", len(page1), total)
+	}
+	if next == "" {
+		t.Fatal("first page has no cursor, want the budget to stop the page")
+	}
+	bytes := 0
+	for _, r := range page1 {
+		data, err := json.Marshal(r.Definition)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bytes += len(data)
+	}
+	if bytes > work.MaxListPageBytes+work.MaxWorkBytes {
+		t.Fatalf("first page materialized %d bytes, over budget + one row", bytes)
+	}
+	seen := map[string]bool{}
+	for _, r := range page1 {
+		seen[r.ID] = true
+	}
+	cursor := next
+	for cursor != "" {
+		page, next, err := s.ListRevisions(ctx, w.ID, 100, cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page) == 0 {
+			t.Fatal("empty page with a cursor")
+		}
+		for _, r := range page {
+			if seen[r.ID] {
+				t.Fatalf("duplicate revision %s across pages", r.ID)
+			}
+			seen[r.ID] = true
+		}
+		cursor = next
+	}
+	if len(seen) != total+1 {
+		t.Fatalf("paged revisions = %d, want %d", len(seen), total+1)
+	}
+	// Proposals share the budget: 12 proposals with ~100 KiB
+	// candidates stop the page early too. The base is the big head
+	// revision, so each candidate carries the large definition.
+	head := base
+	for i := 0; i < total; i++ {
+		mustProposal(t, s, w.ID, head, fmt.Sprintf("sess-b%d", i), fmt.Sprintf("run-b%d", i),
+			fmt.Sprintf("req-budget-prop-%02d", i), fmt.Sprintf("proposal %d", i), titleOps("P"))
+	}
+	ppage, pnext, err := s.ListProposals(ctx, w.ID, "", 100, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ppage) == 0 || len(ppage) >= total {
+		t.Fatalf("first proposal page = %d rows, want between 1 and %d", len(ppage), total-1)
+	}
+	if pnext == "" {
+		t.Fatal("first proposal page has no cursor, want the budget to stop the page")
 	}
 }

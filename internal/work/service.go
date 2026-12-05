@@ -34,8 +34,8 @@ func NewWorkService(repo Repository, catalog Catalog) (*WorkService, error) {
 }
 
 // CreateWorkInput is the validated author input for creating a work
-// (D7 section 7). RequestID may be empty, meaning no idempotency
-// record; AvatarCatalogID is optional.
+// (D7 section 7). RequestID is required: every durable write carries
+// request identity for replay. AvatarCatalogID is optional.
 type CreateWorkInput struct {
 	RequestID        string
 	Title            string
@@ -46,7 +46,8 @@ type CreateWorkInput struct {
 }
 
 // SaveManualInput is the author input for a manual save: the exact
-// base revision, the operation batch and the request ID.
+// base revision, the operation batch and the request ID. RequestID is
+// required.
 type SaveManualInput struct {
 	WorkID         string
 	BaseRevisionID string
@@ -56,7 +57,7 @@ type SaveManualInput struct {
 
 // RestoreInput is the author input for restoring a historical
 // snapshot as a new head: the exact current head as base and the
-// snapshot to restore.
+// snapshot to restore. RequestID is required.
 type RestoreInput struct {
 	WorkID           string
 	BaseRevisionID   string
@@ -64,29 +65,57 @@ type RestoreInput struct {
 	RequestID        string
 }
 
+// CreatorSelection identifies the editor resource a creator message
+// was scoped to (D7 section 7). All fields are empty when the message
+// had no selection; ParentPageID applies to element selections.
+type CreatorSelection struct {
+	Kind         string `json:"kind,omitempty"`
+	ID           string `json:"id,omitempty"`
+	ParentPageID string `json:"parentPageId,omitempty"`
+}
+
 // SaveProposalInput is the creator input for persisting a staged
 // candidate: the exact base revision, the operation batch that
 // produced Candidate, the candidate itself and the durable origin.
 // The candidate must be the result of applying Operations to the
-// base; a mismatch is rejected.
+// base; a mismatch is rejected. CreatorInput is the normalized
+// creator message text the Run was admitted with: the durable
+// request identity fingerprints the creator request, not the
+// model-generated operations, so two different prompts never replay
+// as one and the same prompt replays the original proposal even if
+// the model would produce different operations. RequestID is
+// required.
 type SaveProposalInput struct {
-	WorkID          string
-	BaseRevisionID  string
-	Operations      []Operation
-	Candidate       *WorkDefinition
-	SourceSessionID string
-	SourceRunID     string
-	RequestID       string
+	WorkID           string
+	BaseRevisionID   string
+	Operations       []Operation
+	Candidate        *WorkDefinition
+	CreatorInput     string
+	CreatorSelection *CreatorSelection
+	SourceSessionID  string
+	SourceRunID      string
+	RequestID        string
 }
 
-// validateRequestID rejects an overlong request ID. An empty ID is
-// allowed where the repository permits it (no idempotency record).
-func validateRequestID(requestID string) error {
+// requireRequestID rejects a missing or overlong request ID. Every
+// durable write at the service boundary carries request identity;
+// there is no anonymous write path.
+func requireRequestID(requestID string) error {
+	if requestID == "" {
+		return NewRepositoryError(CodeInvalidInput, "request ID is required")
+	}
 	if len(requestID) > MaxRequestIDLength {
 		return NewRepositoryError(CodeInvalidInput,
 			fmt.Sprintf("request ID is %d bytes, over the %d byte limit", len(requestID), MaxRequestIDLength))
 	}
 	return nil
+}
+
+// isProposalNotFound reports whether err is a proposal_not_found
+// RepositoryError.
+func isProposalNotFound(err error) bool {
+	var re *RepositoryError
+	return errors.As(err, &re) && re.Code == CodeProposalNotFound
 }
 
 // fingerprintJSON marshals v and returns the Fingerprint of the
@@ -105,7 +134,7 @@ func fingerprintJSON(v any) (string, error) {
 // to that character, entryPageId set, and empty actions, variables,
 // worldbook and assets.
 func (s *WorkService) CreateWork(ctx context.Context, in CreateWorkInput) (*Work, *Revision, error) {
-	if err := validateRequestID(in.RequestID); err != nil {
+	if err := requireRequestID(in.RequestID); err != nil {
 		return nil, nil, err
 	}
 	if in.Title == "" {
@@ -119,6 +148,25 @@ func (s *WorkService) CreateWork(ctx context.Context, in CreateWorkInput) (*Work
 	}
 	if in.OpeningText == "" {
 		return nil, nil, NewRepositoryError(CodeInvalidInput, "opening text is required")
+	}
+	// The fingerprint covers the normalized create input; computing
+	// it needs no validation or database access, so the replay
+	// pre-check runs before any mutable precondition.
+	hash, err := fingerprintJSON(struct {
+		Kind             string `json:"kind"`
+		Title            string `json:"title"`
+		CharacterName    string `json:"characterName"`
+		CharacterPersona string `json:"characterPersona"`
+		AvatarCatalogID  string `json:"avatarCatalogId,omitempty"`
+		OpeningText      string `json:"openingText"`
+	}{"create", in.Title, in.CharacterName, in.CharacterPersona, in.AvatarCatalogID, in.OpeningText})
+	if err != nil {
+		return nil, nil, NewRepositoryError(CodeStorageFailed, "create request cannot be fingerprinted")
+	}
+	if w, rev, err := s.repo.FindCreateReplay(ctx, in.RequestID, hash); err != nil {
+		return nil, nil, err
+	} else if w != nil {
+		return w, rev, nil
 	}
 	// AvatarAssetID is a work-local asset key, not a catalog ID: an
 	// approved avatar adds an Assets entry that the character points
@@ -152,31 +200,34 @@ func (s *WorkService) CreateWork(ctx context.Context, in CreateWorkInput) (*Work
 	if err := Validate(def, s.catalog); err != nil {
 		return nil, nil, err
 	}
-	hash := ""
-	if in.RequestID != "" {
-		h, err := fingerprintJSON(struct {
-			Kind             string `json:"kind"`
-			Title            string `json:"title"`
-			CharacterName    string `json:"characterName"`
-			CharacterPersona string `json:"characterPersona"`
-			AvatarCatalogID  string `json:"avatarCatalogId,omitempty"`
-			OpeningText      string `json:"openingText"`
-		}{"create", in.Title, in.CharacterName, in.CharacterPersona, in.AvatarCatalogID, in.OpeningText})
-		if err != nil {
-			return nil, nil, NewRepositoryError(CodeStorageFailed, "create request cannot be fingerprinted")
-		}
-		hash = h
-	}
 	return s.repo.CreateWork(ctx, CreateWorkRequest{Definition: def, RequestID: in.RequestID, RequestHash: hash})
 }
 
 // SaveManual stages and validates the operation batch from the exact
-// base, computes the server-side diff and atomically commits a new
-// revision (D5 section 5). A stale base is rejected without a silent
-// rebase; the saved head and the local buffer are preserved.
+// base and atomically commits a new revision (D5 section 5). A stale
+// base is rejected without a silent rebase; the saved head and the
+// local buffer are preserved. No diff is stored for a manual save,
+// so none is computed: the candidate itself is bounded by
+// MaxWorkBytes through validation.
 func (s *WorkService) SaveManual(ctx context.Context, in SaveManualInput) (*Revision, error) {
-	if err := validateRequestID(in.RequestID); err != nil {
+	if err := requireRequestID(in.RequestID); err != nil {
 		return nil, err
+	}
+	// The fingerprint covers the normalized save input; computing it
+	// needs no database access, so the replay pre-check runs before
+	// the base load and batch application.
+	hash, err := fingerprintJSON(struct {
+		Kind           string      `json:"kind"`
+		BaseRevisionID string      `json:"baseRevisionId"`
+		Operations     []Operation `json:"operations"`
+	}{"manual", in.BaseRevisionID, in.Operations})
+	if err != nil {
+		return nil, NewRepositoryError(CodeStorageFailed, "save request cannot be fingerprinted")
+	}
+	if rev, err := s.repo.FindCommitReplay(ctx, in.WorkID, in.RequestID, hash); err != nil {
+		return nil, err
+	} else if rev != nil {
+		return rev, nil
 	}
 	base, err := s.repo.Revision(ctx, in.WorkID, in.BaseRevisionID)
 	if err != nil {
@@ -185,21 +236,6 @@ func (s *WorkService) SaveManual(ctx context.Context, in SaveManualInput) (*Revi
 	cand, err := ApplyBatch(base.Definition, in.Operations, s.catalog)
 	if err != nil {
 		return nil, err
-	}
-	if _, err := ComputeDiff(base.Definition, cand); err != nil {
-		return nil, err
-	}
-	hash := ""
-	if in.RequestID != "" {
-		h, err := fingerprintJSON(struct {
-			Kind           string      `json:"kind"`
-			BaseRevisionID string      `json:"baseRevisionId"`
-			Operations     []Operation `json:"operations"`
-		}{"manual", in.BaseRevisionID, in.Operations})
-		if err != nil {
-			return nil, NewRepositoryError(CodeStorageFailed, "save request cannot be fingerprinted")
-		}
-		hash = h
 	}
 	return s.repo.CommitRevision(ctx, CommitRevisionRequest{
 		WorkID: in.WorkID, BaseRevisionID: in.BaseRevisionID, Definition: cand,
@@ -211,8 +247,24 @@ func (s *WorkService) SaveManual(ctx context.Context, in SaveManualInput) (*Revi
 // snapshot, with the current head as parent (D5 section 9). The head
 // never moves backwards and the snapshot itself is never mutated.
 func (s *WorkService) Restore(ctx context.Context, in RestoreInput) (*Revision, error) {
-	if err := validateRequestID(in.RequestID); err != nil {
+	if err := requireRequestID(in.RequestID); err != nil {
 		return nil, err
+	}
+	// The fingerprint covers the normalized restore input; computing
+	// it needs no database access, so the replay pre-check runs
+	// before the base and source loads.
+	hash, err := fingerprintJSON(struct {
+		Kind             string `json:"kind"`
+		BaseRevisionID   string `json:"baseRevisionId"`
+		SourceRevisionID string `json:"sourceRevisionId"`
+	}{"restore", in.BaseRevisionID, in.SourceRevisionID})
+	if err != nil {
+		return nil, NewRepositoryError(CodeStorageFailed, "restore request cannot be fingerprinted")
+	}
+	if rev, err := s.repo.FindCommitReplay(ctx, in.WorkID, in.RequestID, hash); err != nil {
+		return nil, err
+	} else if rev != nil {
+		return rev, nil
 	}
 	if _, err := s.repo.Revision(ctx, in.WorkID, in.BaseRevisionID); err != nil {
 		return nil, err
@@ -224,18 +276,6 @@ func (s *WorkService) Restore(ctx context.Context, in RestoreInput) (*Revision, 
 	if err := Validate(source.Definition, s.catalog); err != nil {
 		return nil, err
 	}
-	hash := ""
-	if in.RequestID != "" {
-		h, err := fingerprintJSON(struct {
-			Kind             string `json:"kind"`
-			BaseRevisionID   string `json:"baseRevisionId"`
-			SourceRevisionID string `json:"sourceRevisionId"`
-		}{"restore", in.BaseRevisionID, in.SourceRevisionID})
-		if err != nil {
-			return nil, NewRepositoryError(CodeStorageFailed, "restore request cannot be fingerprinted")
-		}
-		hash = h
-	}
 	return s.repo.CommitRevision(ctx, CommitRevisionRequest{
 		WorkID: in.WorkID, BaseRevisionID: in.BaseRevisionID, Definition: source.Definition,
 		Source: ChangeSourceRestore, RequestID: in.RequestID, RequestHash: hash,
@@ -245,19 +285,54 @@ func (s *WorkService) Restore(ctx context.Context, in RestoreInput) (*Revision, 
 // SaveProposal persists a staged creator candidate as a pending
 // proposal (D5 section 6). The candidate must be the result of
 // applying Operations to the exact base; a mismatch is rejected. A
-// stale base may stay pending for review, but apply rejects it.
+// stale base may stay pending for review, but apply rejects it. The
+// durable request identity is the admitted creator request, not the
+// model-generated operations: the fingerprint covers kind, work,
+// base revision, normalized creator input and selection.
 func (s *WorkService) SaveProposal(ctx context.Context, in SaveProposalInput) (*Proposal, error) {
-	if in.RequestID == "" {
-		return nil, NewRepositoryError(CodeInvalidInput, "request ID is required for a proposal")
-	}
-	if err := validateRequestID(in.RequestID); err != nil {
+	if err := requireRequestID(in.RequestID); err != nil {
 		return nil, err
+	}
+	if in.CreatorInput == "" {
+		return nil, NewRepositoryError(CodeInvalidInput, "creator input is required")
+	}
+	if len(in.CreatorInput) > MaxCreatorInputBytes {
+		return nil, NewRepositoryError(CodeInvalidInput,
+			fmt.Sprintf("creator input is %d bytes, over the %d byte limit", len(in.CreatorInput), MaxCreatorInputBytes))
+	}
+	if in.CreatorSelection != nil && (in.CreatorSelection.Kind == "" || in.CreatorSelection.ID == "") {
+		return nil, NewRepositoryError(CodeInvalidInput, "creator selection requires kind and id")
 	}
 	if in.SourceSessionID == "" || in.SourceRunID == "" {
 		return nil, NewRepositoryError(CodeInvalidInput, "proposal source session and run IDs are required")
 	}
 	if in.Candidate == nil {
 		return nil, NewRepositoryError(CodeInvalidInput, "proposal candidate is required")
+	}
+	// The fingerprint covers the normalized creator request;
+	// computing it needs no database access, so the replay pre-check
+	// runs before the base load and candidate computation. A reused
+	// request ID with different content conflicts even when the base
+	// is missing or the candidate is invalid.
+	hash, err := fingerprintJSON(struct {
+		Kind           string            `json:"kind"`
+		WorkID         string            `json:"workId"`
+		BaseRevisionID string            `json:"baseRevisionId"`
+		Input          string            `json:"input"`
+		Selection      *CreatorSelection `json:"selection,omitempty"`
+	}{"proposal", in.WorkID, in.BaseRevisionID, in.CreatorInput, in.CreatorSelection})
+	if err != nil {
+		return nil, NewRepositoryError(CodeStorageFailed, "proposal request cannot be fingerprinted")
+	}
+	if prop, err := s.repo.ProposalByRequest(ctx, in.SourceSessionID, in.RequestID, hash); err != nil {
+		if !isProposalNotFound(err) {
+			return nil, err
+		}
+	} else if prop.WorkID != in.WorkID {
+		return nil, NewRepositoryError(CodeIdempotencyConflict,
+			"request ID was already used for a different work")
+	} else {
+		return prop, nil
 	}
 	base, err := s.repo.Revision(ctx, in.WorkID, in.BaseRevisionID)
 	if err != nil {
@@ -276,14 +351,6 @@ func (s *WorkService) SaveProposal(ctx context.Context, in SaveProposalInput) (*
 	diff, err := ComputeDiff(base.Definition, in.Candidate)
 	if err != nil {
 		return nil, err
-	}
-	hash, err := fingerprintJSON(struct {
-		Kind           string      `json:"kind"`
-		BaseRevisionID string      `json:"baseRevisionId"`
-		Operations     []Operation `json:"operations"`
-	}{"proposal", in.BaseRevisionID, in.Operations})
-	if err != nil {
-		return nil, NewRepositoryError(CodeStorageFailed, "proposal request cannot be fingerprinted")
 	}
 	return s.repo.SaveProposal(ctx, SaveProposalRequest{
 		WorkID: in.WorkID, BaseRevisionID: in.BaseRevisionID, Candidate: in.Candidate,

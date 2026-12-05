@@ -15,7 +15,6 @@ import (
 
 	"github.com/rynvaro/loreframe/internal/work"
 
-	_ "modernc.org/sqlite"
 	sqlite "modernc.org/sqlite"
 )
 
@@ -170,16 +169,19 @@ func nullString(v string) sql.NullString {
 	return sql.NullString{String: v, Valid: true}
 }
 
-// inTx runs fn in a transaction, rolling back on any error. The
-// function must use only tx for queries: the single connection is
-// held by the transaction, so a nested s.db query would deadlock.
+// inTx runs fn in a transaction, rolling back on any error or panic.
+// The deferred rollback runs unconditionally: a panic inside fn must
+// not strand the sole pooled connection. The rollback after a
+// successful commit reports ErrTxDone and is ignored. The function
+// must use only tx for queries: the single connection is held by the
+// transaction, so a nested s.db query would deadlock.
 func (s *Store) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return s.mapError(err)
 	}
+	defer func() { _ = tx.Rollback() }()
 	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -254,7 +256,10 @@ func storageFailed(op string) *work.RepositoryError {
 }
 
 // checkRequestID validates request metadata at the repository
-// boundary. An empty ID means no idempotency record.
+// boundary. An empty ID means no idempotency record: the low-level
+// repository permits it for direct use, but the WorkService requires
+// a nonempty bounded request ID for every durable write, so
+// service-level callers always carry identity.
 func checkRequestID(requestID, requestHash string) error {
 	if len(requestID) > work.MaxRequestIDLength {
 		return work.NewRepositoryError(work.CodeInvalidInput, "request ID is too long")
