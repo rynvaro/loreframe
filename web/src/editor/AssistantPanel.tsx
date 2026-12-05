@@ -54,6 +54,10 @@ export interface AssistantPanelProps {
   headRevisionId: string;
   selection: ResourceSelection | null;
   dirty: boolean;
+  /** New messages must wait for a synchronized head; frozen message replay is separate. */
+  headBlocked?: boolean;
+  /** Non-null while a creation is pending or its outcome is unknown. */
+  onCreationRisk?: (request: FrozenRequest | null) => void;
   /** Require save/discard before starting AI work against the head. */
   onDirtyGuard: (proceed: (baseRevisionId: string) => void) => void;
   /** The generation and work are the ones captured when the send started. */
@@ -97,6 +101,8 @@ export function AssistantPanel({
   headRevisionId,
   selection,
   dirty,
+  headBlocked = false,
+  onCreationRisk,
   onDirtyGuard,
   onProposalSaved,
   onCleanupFailed,
@@ -163,7 +169,9 @@ export function AssistantPanel({
                 message: describeApiError(err),
               }),
             ),
-          // The creation itself failed: no session exists to close.
+          // A transport failure may mean creation committed without
+          // a returned ID. Departure was explicitly confirmed; expiry
+          // is the remaining fallback, not proof that no session exists.
           () => undefined,
         );
       }
@@ -182,12 +190,14 @@ export function AssistantPanel({
     const frozen =
       creationFrozenRef.current ?? freezeCreateCreatorSession(workId);
     creationFrozenRef.current = frozen;
+    onCreationRisk?.(frozen);
     const attempt = (async () => {
       try {
         const session = await client.createCreatorSession(workId, frozen);
         sessionRef.current = session.sessionId;
         setSessionId(session.sessionId);
         creationFrozenRef.current = null;
+        onCreationRisk?.(null);
         return session.sessionId;
       } catch (err) {
         // A definitive error spends the frozen request (a new
@@ -195,6 +205,7 @@ export function AssistantPanel({
         // for the replay.
         if (err instanceof ApiError) {
           creationFrozenRef.current = null;
+          onCreationRisk?.(null);
           if (err.code === "execution_failed") {
             // Offline mode (no LLM_MODEL): creator messages are
             // unavailable; the author can still edit manually.
@@ -321,9 +332,11 @@ export function AssistantPanel({
     // unresolved; only an explicit replay or a deliberate
     // abandonment (Discard lost request) resolves it.
     if ((lostFrozen || creationLost) && !isRetry) return;
+    if (pending || (headBlocked && !retryFrozen)) return;
     const text = input;
     if (!retryFrozen && !creationLost && !text.trim()) return;
     const proceed = async (baseRevisionId: string) => {
+      if (!mountedRef.current) return;
       // Bind the send at its start: the generation and work
       // captured here travel with the proposal-saved callback, so
       // a late response cannot reopen a proposal in a newer
@@ -385,6 +398,11 @@ export function AssistantPanel({
   };
 
   const discardLost = () => {
+    if (creationLost) {
+      if (!window.confirm("Creator session creation may have succeeded. Without its ID, the session may remain allocated until idle expiry. Abandon the exact creation request?")) return;
+      creationFrozenRef.current = null;
+      onCreationRisk?.(null);
+    }
     setLostFrozen(null);
     setCreationLost(false);
     setError(null);
@@ -417,6 +435,11 @@ export function AssistantPanel({
   };
 
   const startNewConversation = async () => {
+    if (creationFrozenRef.current) {
+      if (!window.confirm("Creator session creation may have succeeded and may remain allocated until idle expiry. Abandon the exact creation request?")) return;
+      creationFrozenRef.current = null;
+      onCreationRisk?.(null);
+    }
     // Send stays disabled while the old session closes: without
     // this, a message sent during the close would dispatch against
     // a session that is being torn down.
@@ -501,7 +524,7 @@ export function AssistantPanel({
         <button
           type="button"
           className="ed-button ed-button-primary"
-          disabled={pending || lostFrozen !== null || creationLost || !input.trim()}
+          disabled={headBlocked || pending || lostFrozen !== null || creationLost || !input.trim()}
           onClick={() => submit()}
         >
           {pending ? "Waiting for the creator…" : "Send"}
@@ -511,7 +534,7 @@ export function AssistantPanel({
             <button
               type="button"
               className="ed-button"
-              disabled={pending}
+              disabled={pending || (headBlocked && !lostFrozen)}
               onClick={() => submit(lostFrozen ?? undefined, true)}
             >
               Retry the same message
