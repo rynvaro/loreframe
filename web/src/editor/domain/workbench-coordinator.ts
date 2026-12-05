@@ -59,13 +59,22 @@ export class WorkbenchCoordinator {
       workGen: this.state.workGen + 1, formEpoch: this.state.formEpoch + 1 });
   }
 
-  openWork = (workId: string): boolean => {
-    const rec = this.state.recovery;
+  private canLeaveScope(): boolean {
+    const { recovery, dirty } = this.state;
     if (this.token) { this.setError(BUSY); return false; }
-    if (rec.kind === "unknown") {
-      this.setError(`The ${describeHeadOperation(rec.operation)} response was lost. Retry the same ${rec.operation.kind} or abandon it before switching works.`);
+    if (recovery.kind === "unknown") {
+      this.setError(`The ${describeHeadOperation(recovery.operation)} response was lost. Retry the same ${recovery.operation.kind} or abandon it before leaving this work.`);
       return false;
     }
+    if (dirty) {
+      this.setError("Save or discard your edits before leaving this work.");
+      return false;
+    }
+    return true;
+  }
+
+  openWork = (workId: string): boolean => {
+    if (!this.canLeaveScope()) return false;
     this.resetScope(workId);
     const generation = this.state.workGen;
     void this.loadHead(workId, generation);
@@ -74,7 +83,7 @@ export class WorkbenchCoordinator {
   };
 
   leaveForNewWork = () => {
-    if (this.token || this.state.recovery.kind === "unknown") return false;
+    if (!this.canLeaveScope()) return false;
     this.resetScope(null);
     return true;
   };

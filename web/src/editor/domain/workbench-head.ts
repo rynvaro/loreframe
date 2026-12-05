@@ -114,6 +114,11 @@ export async function saveHead(
 export async function reloadHead(port: HeadCommands) {
   const { openWorkId: workId, workGen: generation, formInvalid, bufferBase, head } = port.snapshot();
   if (!workId) return;
+  // Until the first read settles, it is the only authority for this scope.
+  if (!head) {
+    port.change({ error: "Open the work successfully before reloading its head." });
+    return;
+  }
   if (formInvalid) {
     port.change({ error: "Correct or explicitly discard invalid input before reloading the head." });
     return;
@@ -135,7 +140,7 @@ export async function reloadHead(port: HeadCommands) {
       inspectedHead: stale ? detail.revisionId : null,
       ...(stale ? {} : { previewChoice: revisionPreview(detail.revisionId) }),
       notice: stale
-        ? `The current head is ${detail.revisionId}; your edits are still based on ${bufferBase ?? head?.revisionId}. Discard the buffer to work from the new head.`
+        ? `The current head is ${detail.revisionId}; your edits are still based on ${bufferBase ?? head.revisionId}. Discard the buffer to work from the new head.`
         : `Reloaded head ${detail.revisionId}.`,
       ...(refreshed && scoped.selectedProposal?.proposalId === proposal?.proposalId
         ? { selectedProposal: refreshed } : {}),

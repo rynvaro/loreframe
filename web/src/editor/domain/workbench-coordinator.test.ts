@@ -54,6 +54,88 @@ describe("WorkbenchCoordinator", () => {
     expect(f.controller.getSnapshot()).toMatchObject({ workGen: 3, openWorkId: "A", head: { revisionId: "new-A" } });
   });
 
+  it("refuses reload during initial open and allows reload after the head arrives", async () => {
+    const f = setup();
+    const initial = deferred<RevisionDetail>();
+    f.api.getRevision.mockReturnValueOnce(initial.promise);
+    expect(f.controller.openWork("A")).toBe(true);
+    await vi.waitFor(() => expect(f.api.getRevision).toHaveBeenCalledWith("A", "base"));
+
+    f.setHead(revision("new"));
+    await f.controller.reloadHead();
+    expect(f.controller.getSnapshot()).toMatchObject({
+      head: null, busy: false, error: "Open the work successfully before reloading its head.",
+    });
+    expect(f.api.getWork).toHaveBeenCalledTimes(1);
+    expect(f.api.getRevision).toHaveBeenCalledTimes(1);
+    expect(f.api.listProposals).toHaveBeenCalledTimes(1);
+
+    initial.resolve(revision("base"));
+    await vi.waitFor(() => expect(f.controller.getSnapshot().head?.revisionId).toBe("base"));
+    await f.controller.reloadHead();
+    expect(f.controller.getSnapshot()).toMatchObject({
+      workGen: 1, head: { revisionId: "new" }, previewChoice: { kind: "revision", revisionId: "new" },
+      error: null, busy: false,
+    });
+  });
+
+  it("can reopen the same work after the initial read fails", async () => {
+    const f = setup();
+    f.api.getRevision.mockRejectedValueOnce(new Error("read failed"));
+    expect(f.controller.openWork("A")).toBe(true);
+    await vi.waitFor(() => expect(f.controller.getSnapshot().headError).toContain("read failed"));
+    f.setHead(revision("reopened"));
+    await open(f, "A");
+    expect(f.controller.getSnapshot()).toMatchObject({
+      workGen: 2, openWorkId: "A", head: { revisionId: "reopened" }, headError: null,
+    });
+  });
+
+  it.each([
+    ["open", "buffered"],
+    ["open", "invalid-only"],
+    ["new", "buffered"],
+    ["new", "invalid-only"],
+  ] as const)("refuses %s departure with a %s draft until discard", async (kind, draft) => {
+    const f = setup();
+    await open(f, "A");
+    if (draft === "buffered") f.controller.onOperation(setTitleOp("unsaved"));
+    else f.controller.onFormValidityChange(false);
+
+    const leave = () => kind === "open" ? f.controller.openWork("B") : f.controller.leaveForNewWork();
+    const { workGen, buffer, bufferBase, formInvalid, formEpoch } = f.controller.getSnapshot();
+    expect(leave()).toBe(false);
+    expect(f.controller.getSnapshot()).toMatchObject({
+      openWorkId: "A", workGen, buffer, bufferBase, formInvalid, formEpoch, dirty: true,
+      error: "Save or discard your edits before leaving this work.",
+    });
+    expect(f.api.getWork).toHaveBeenCalledTimes(1);
+    expect(f.api.getRevision).toHaveBeenCalledTimes(1);
+    expect(f.api.listProposals).toHaveBeenCalledTimes(1);
+    expect(f.controller.discard()).toBe(true);
+    expect(leave()).toBe(true);
+    expect(f.controller.getSnapshot()).toMatchObject({
+      openWorkId: kind === "open" ? "B" : null, workGen: workGen + 1, dirty: false,
+    });
+    if (kind === "open") await vi.waitFor(() => expect(f.controller.getSnapshot().head).not.toBeNull());
+  });
+
+  it.each(["open", "new"] as const)("allows %s departure after a confirmed save", async (kind) => {
+    const f = setup();
+    await open(f, "A");
+    f.controller.onOperation(setTitleOp("draft"));
+    f.setHead(revision("saved"));
+    f.api.saveRevision.mockResolvedValueOnce({ revisionId: "saved", workId: "A", parentRevisionId: "base" });
+    const leave = vi.fn(() => kind === "open" ? f.controller.openWork("B") : f.controller.leaveForNewWork());
+    await f.controller.save(leave);
+    expect(leave).toHaveBeenCalledWith("saved");
+    expect(leave).toHaveReturnedWith(true);
+    expect(f.controller.getSnapshot()).toMatchObject({
+      openWorkId: kind === "open" ? "B" : null, workGen: 2, dirty: false,
+    });
+    if (kind === "open") await vi.waitFor(() => expect(f.controller.getSnapshot().head).not.toBeNull());
+  });
+
   it("holds the save token through a delayed authoritative GET and rejects competing panel writes", async () => {
     const f = setup();
     await open(f);
