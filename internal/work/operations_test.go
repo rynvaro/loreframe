@@ -262,9 +262,7 @@ func TestApplyBatchRemoveElement(t *testing.T) {
 	ops := mustOps(t, fmt.Sprintf(`[{"op":"remove_element","pageId":%q,"elementId":%q}]`, pageID, elemID))
 	cand, err := ApplyBatch(base, ops, nil)
 	if err != nil {
-		// Removing may break a reference elsewhere; that must surface as a validation error, not a panic.
-		t.Logf("removal rejected by final validation: %v", err)
-		return
+		t.Fatalf("removing %s/%s from the valid fixture: %v", pageID, elemID, err)
 	}
 	if len(cand.Pages[pageID].Elements) != n-1 || elementIndex(cand.Pages[pageID].Elements, elemID) >= 0 {
 		t.Fatal("element not removed")

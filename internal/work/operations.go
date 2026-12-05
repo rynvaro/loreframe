@@ -3,8 +3,10 @@ package work
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // OpName identifies one typed domain operation (D5 section 4).
@@ -92,6 +94,54 @@ type Operation struct {
 	Asset     *AssetRef       `json:"asset,omitempty"`
 }
 
+// MarshalJSON emits the canonical form of an operation: "op", every
+// field the operation requires (even when empty, so the strict decoder
+// judges the value instead of reporting it missing) and any other field
+// only when it is set, so a field the operation does not allow is
+// rejected on decode instead of silently dropped. ApplyBatch relies on
+// this lossless form to check and copy batches from Go callers.
+func (op Operation) MarshalJSON() ([]byte, error) {
+	allowed := opFields[op.Op]
+	fields := []struct {
+		name  string
+		value any
+		set   bool
+	}{
+		{"id", op.ID, op.ID != ""},
+		{"pageId", op.PageID, op.PageID != ""},
+		{"elementId", op.ElementID, op.ElementID != ""},
+		{"title", op.Title, op.Title != ""},
+		{"character", op.Character, op.Character != nil},
+		{"opening", op.Opening, op.Opening != nil},
+		{"page", op.Page, op.Page != nil},
+		{"element", op.Element, op.Element != nil},
+		{"action", op.Action, op.Action != nil},
+		{"variable", op.Variable, op.Variable != nil},
+		{"entry", op.Entry, op.Entry != nil},
+		{"asset", op.Asset, op.Asset != nil},
+	}
+	name, err := json.Marshal(string(op.Op))
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	buf.WriteString(`{"op":`)
+	buf.Write(name)
+	for _, f := range fields {
+		if !f.set && !contains(allowed, f.name) {
+			continue
+		}
+		value, err := json.Marshal(f.value)
+		if err != nil {
+			return nil, fmt.Errorf("operation field %q: %w", f.name, err)
+		}
+		fmt.Fprintf(&buf, ",%q:", f.name)
+		buf.Write(value)
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
 func opPath(i int) string { return fmt.Sprintf("operations[%d]", i) }
 
 // DecodeOperations strictly decodes a JSON array of operations. It
@@ -99,13 +149,13 @@ func opPath(i int) string { return fmt.Sprintf("operations[%d]", i) }
 // fields that are missing or not allowed for the operation. All
 // operation problems are reported at once.
 func DecodeOperations(data []byte) ([]Operation, error) {
-	failCode := func(code, path, msg string) error {
-		return &ValidationError{Details: []FieldError{{Path: path, Code: code, Message: msg}}}
+	failCode := func(phase, code, path, msg string) error {
+		return &ValidationError{Phase: phase, Details: []FieldError{{Path: path, Code: code, Message: msg}}}
 	}
-	fail := func(path, msg string) error { return failCode(CodeInvalidInput, path, msg) }
-	malformed := func(msg string) error { return failCode(CodeMalformedRequest, "operations", msg) }
+	fail := func(path, msg string) error { return failCode(PhaseOperation, CodeInvalidInput, path, msg) }
+	malformed := func(msg string) error { return failCode(PhaseRequest, CodeMalformedRequest, "operations", msg) }
 	if len(data) > MaxOperationBatchBytes {
-		return nil, failCode(CodeRequestTooLarge, "operations", fmt.Sprintf("operation batch is %d bytes, over the %d byte limit", len(data), MaxOperationBatchBytes))
+		return nil, failCode(PhaseRequest, CodeRequestTooLarge, "operations", fmt.Sprintf("operation batch is %d bytes, over the %d byte limit", len(data), MaxOperationBatchBytes))
 	}
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || trimmed[0] != '[' {
@@ -115,7 +165,15 @@ func DecodeOperations(data []byte) ([]Operation, error) {
 		return nil, malformed("malformed operations: invalid JSON")
 	}
 	if err := CheckDuplicateKeys(trimmed); err != nil {
-		return nil, &ValidationError{Details: []FieldError{{Path: "operations", Code: CodeDuplicateKey, Message: err.Error()}}}
+		var ve *ValidationError
+		if errors.As(err, &ve) {
+			// Keep the specific path and code; re-root "$" at "operations".
+			for i := range ve.Details {
+				ve.Details[i].Path = "operations" + strings.TrimPrefix(ve.Details[i].Path, "$")
+			}
+			return nil, ve
+		}
+		return nil, malformed(err.Error())
 	}
 	var raws []json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
@@ -136,12 +194,42 @@ func DecodeOperations(data []byte) ([]Operation, error) {
 	for i, raw := range raws {
 		if err := decodeOperation(raw, &ops[i]); err != nil {
 			details = append(details, FieldError{Path: opPath(i), Code: CodeInvalidInput, Message: err.Error()})
+			continue
 		}
+		details = append(details, targetIDErrors(i, &ops[i])...)
 	}
 	if len(details) > 0 {
-		return nil, &ValidationError{Details: details}
+		return nil, &ValidationError{Phase: PhaseOperation, Details: details}
 	}
 	return ops, nil
+}
+
+// targetIDErrors checks the identifier fields of one decoded operation
+// at the operation boundary. Whether a target exists is checked when
+// the operation is applied, and cross-references once on the final
+// candidate. The message never echoes the untrusted value.
+func targetIDErrors(i int, op *Operation) []FieldError {
+	var out []FieldError
+	check := func(field, id string) {
+		if !ValidID(id) {
+			out = append(out, FieldError{Path: opPath(i) + "." + field, Code: CodeInvalidInput,
+				Message: fmt.Sprintf("%s is not a valid ID: use 1-%d ASCII letters, digits, '_' or '-', starting with a letter or digit", field, MaxIDLength)})
+		}
+	}
+	allowed := opFields[op.Op]
+	if contains(allowed, "id") {
+		check("id", op.ID)
+	}
+	if contains(allowed, "pageId") {
+		check("pageId", op.PageID)
+	}
+	if contains(allowed, "elementId") {
+		check("elementId", op.ElementID)
+	}
+	if op.Element != nil {
+		check("element.id", op.Element.ID)
+	}
+	return out
 }
 
 func decodeOperation(raw json.RawMessage, op *Operation) error {
@@ -191,22 +279,29 @@ func decodeOperation(raw json.RawMessage, op *Operation) error {
 
 // ApplyBatch applies ops in order to an independent copy of base and
 // validates the final candidate with the same Validate used for
-// initial creation and manual saves. Operations only check their
-// local target (page/element existence); cross-resource references
-// are checked once on the final candidate, so a batch may create and
-// repair references together. base is never modified. On any error
-// no candidate is returned.
+// initial creation and manual saves. ops are first checked and copied
+// through the strict operation decoder, so direct Go callers get the
+// same contract as request input and the candidate never shares
+// storage with ops. Operations only check their local target
+// (page/element existence); cross-resource references are checked once
+// on the final candidate, so a batch may create and repair references
+// together. base is never modified. On any error no candidate is
+// returned.
 func ApplyBatch(base *WorkDefinition, ops []Operation, catalog Catalog) (*WorkDefinition, error) {
 	if base == nil {
-		return nil, &ValidationError{Details: []FieldError{{Path: "$", Code: CodeInvalidWork, Message: "base definition is required"}}}
+		return nil, &ValidationError{Phase: PhaseCandidate, Details: []FieldError{{Path: "$", Code: CodeInvalidWork, Message: "base definition is required"}}}
+	}
+	owned, err := ownOperations(ops)
+	if err != nil {
+		return nil, err
 	}
 	cand, err := cloneDefinition(base)
 	if err != nil {
 		return nil, err
 	}
-	for i := range ops {
-		if fe := applyOperation(cand, i, &ops[i]); fe != nil {
-			return nil, &ValidationError{Details: []FieldError{*fe}}
+	for i := range owned {
+		if fe := applyOperation(cand, i, &owned[i]); fe != nil {
+			return nil, &ValidationError{Phase: PhaseCandidate, Details: []FieldError{*fe}}
 		}
 	}
 	if err := Validate(cand, catalog); err != nil {
@@ -215,14 +310,42 @@ func ApplyBatch(base *WorkDefinition, ops []Operation, catalog Catalog) (*WorkDe
 	return cand, nil
 }
 
+// ownOperations enforces the operation contract for direct Go callers
+// and returns an independent copy: the count is checked before
+// encoding, then the batch goes through the same strict decoder as
+// request input, so no slice, RawMessage or pointer is shared with ops.
+func ownOperations(ops []Operation) ([]Operation, error) {
+	invalid := func(msg string) error {
+		return &ValidationError{Phase: PhaseOperation, Details: []FieldError{{Path: "operations", Code: CodeInvalidInput, Message: msg}}}
+	}
+	if len(ops) == 0 {
+		return nil, invalid("operation batch must not be empty")
+	}
+	if len(ops) > MaxOperations {
+		return nil, invalid(fmt.Sprintf("operation batch has %d operations, over the %d limit", len(ops), MaxOperations))
+	}
+	// Marshal also rejects values that have no JSON form, such as a
+	// non-finite rect coordinate or an invalid raw JSON value.
+	data, err := json.Marshal(ops)
+	if err != nil {
+		return nil, invalid(fmt.Sprintf("operations cannot be serialized: %v", err))
+	}
+	return DecodeOperations(data)
+}
+
 // cloneDefinition deep-copies a definition through its canonical
 // JSON form so no slice, map or pointer is shared with the base.
 func cloneDefinition(def *WorkDefinition) (*WorkDefinition, error) {
 	data, err := json.Marshal(def)
-	if err != nil {
-		return nil, &ValidationError{Details: []FieldError{{Path: "$", Code: CodeInvalidWork, Message: fmt.Sprintf("base definition cannot be serialized: %v", err)}}}
+	if err == nil {
+		var cp *WorkDefinition
+		if cp, err = Decode(data); err == nil {
+			return cp, nil
+		}
 	}
-	return Decode(data)
+	// The base is server-held content; failing to copy it is not a
+	// problem with the request, so it is reported in PhaseCandidate.
+	return nil, &ValidationError{Phase: PhaseCandidate, Details: []FieldError{{Path: "$", Code: CodeInvalidWork, Message: fmt.Sprintf("base definition cannot be copied: %v", err)}}}
 }
 
 func applyOperation(c *WorkDefinition, i int, op *Operation) *FieldError {

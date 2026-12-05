@@ -17,7 +17,7 @@ import (
 // for that, or DecodeAndValidate for both steps.
 func Decode(data []byte) (*WorkDefinition, error) {
 	if len(data) > MaxWorkBytes {
-		return nil, &ValidationError{Details: []FieldError{{
+		return nil, &ValidationError{Phase: PhaseRequest, Details: []FieldError{{
 			Path:    "$",
 			Code:    CodeRequestTooLarge,
 			Message: fmt.Sprintf("work definition is %d bytes, over the %d byte limit", len(data), MaxWorkBytes),
@@ -25,7 +25,7 @@ func Decode(data []byte) (*WorkDefinition, error) {
 	}
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return nil, &ValidationError{Details: []FieldError{{
+		return nil, &ValidationError{Phase: PhaseRequest, Details: []FieldError{{
 			Path:    "$",
 			Code:    CodeMalformedRequest,
 			Message: "work definition must be a JSON object",
@@ -37,7 +37,7 @@ func Decode(data []byte) (*WorkDefinition, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	var def WorkDefinition
 	if err := dec.Decode(&def); err != nil {
-		return nil, &ValidationError{Details: []FieldError{{
+		return nil, &ValidationError{Phase: PhaseRequest, Details: []FieldError{{
 			Path:    "$",
 			Code:    CodeMalformedRequest,
 			Message: fmt.Sprintf("malformed work definition: %v", err),
@@ -45,13 +45,13 @@ func Decode(data []byte) (*WorkDefinition, error) {
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		if err == nil {
-			return nil, &ValidationError{Details: []FieldError{{
+			return nil, &ValidationError{Phase: PhaseRequest, Details: []FieldError{{
 				Path:    "$",
 				Code:    CodeMalformedRequest,
 				Message: "trailing data after the work definition object",
 			}}}
 		}
-		return nil, &ValidationError{Details: []FieldError{{
+		return nil, &ValidationError{Phase: PhaseRequest, Details: []FieldError{{
 			Path:    "$",
 			Code:    CodeMalformedRequest,
 			Message: fmt.Sprintf("malformed work definition: %v", err),
@@ -173,7 +173,7 @@ func CheckDuplicateKeys(data []byte) error {
 func checkDuplicateKeysValue(dec *json.Decoder, path string) error {
 	tok, err := dec.Token()
 	if err != nil {
-		return &ValidationError{Details: []FieldError{{
+		return &ValidationError{Phase: PhaseRequest, Details: []FieldError{{
 			Path:    path,
 			Code:    CodeMalformedRequest,
 			Message: fmt.Sprintf("malformed JSON: %v", err),
@@ -189,7 +189,7 @@ func checkDuplicateKeysValue(dec *json.Decoder, path string) error {
 		for dec.More() {
 			keyTok, err := dec.Token()
 			if err != nil {
-				return &ValidationError{Details: []FieldError{{
+				return &ValidationError{Phase: PhaseRequest, Details: []FieldError{{
 					Path:    path,
 					Code:    CodeMalformedRequest,
 					Message: fmt.Sprintf("malformed JSON: %v", err),
@@ -197,14 +197,14 @@ func checkDuplicateKeysValue(dec *json.Decoder, path string) error {
 			}
 			key, ok := keyTok.(string)
 			if !ok {
-				return &ValidationError{Details: []FieldError{{
+				return &ValidationError{Phase: PhaseRequest, Details: []FieldError{{
 					Path:    path,
 					Code:    CodeMalformedRequest,
 					Message: "malformed JSON: object key is not a string",
 				}}}
 			}
 			if seen[key] {
-				return &ValidationError{Details: []FieldError{{
+				return &ValidationError{Phase: PhaseRequest, Details: []FieldError{{
 					Path:    path + "." + key,
 					Code:    CodeDuplicateKey,
 					Message: fmt.Sprintf("duplicate key %q", key),
@@ -216,7 +216,7 @@ func checkDuplicateKeysValue(dec *json.Decoder, path string) error {
 			}
 		}
 		if _, err := dec.Token(); err != nil {
-			return &ValidationError{Details: []FieldError{{
+			return &ValidationError{Phase: PhaseRequest, Details: []FieldError{{
 				Path:    path,
 				Code:    CodeMalformedRequest,
 				Message: fmt.Sprintf("malformed JSON: %v", err),
@@ -230,7 +230,7 @@ func checkDuplicateKeysValue(dec *json.Decoder, path string) error {
 			}
 		}
 		if _, err := dec.Token(); err != nil {
-			return &ValidationError{Details: []FieldError{{
+			return &ValidationError{Phase: PhaseRequest, Details: []FieldError{{
 				Path:    path,
 				Code:    CodeMalformedRequest,
 				Message: fmt.Sprintf("malformed JSON: %v", err),

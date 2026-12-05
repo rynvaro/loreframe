@@ -118,16 +118,103 @@ func TestDiffElementOrderChange(t *testing.T) {
 	}
 }
 
-func TestDiffAddRemoveIsNotOrderChange(t *testing.T) {
+// Membership changes are order evidence too: the full ordered ID
+// lists are reported so the resulting stacking order is reviewable.
+func TestDiffRemovalReportsFullOrder(t *testing.T) {
 	base := loadBase(t)
 	pageID := pageOf(t, base, "motto")
 	cand := mustApply(t, base, fmt.Sprintf(`[{"op":"remove_element","pageId":%q,"elementId":"motto"}]`, pageID))
 	d := mustDiff(t, base, cand)
-	if len(d.ElementOrder) != 0 {
-		t.Fatalf("removal reported as order change: %+v", d.ElementOrder)
-	}
 	if len(d.Changes) != 1 || d.Changes[0].Status != ChangeRemoved || d.Changes[0].After != nil {
 		t.Fatalf("want one removal, got %+v", d.Changes)
+	}
+	if len(d.ElementOrder) != 1 || d.ElementOrder[0].PageID != pageID {
+		t.Fatalf("want one order entry on %s, got %+v", pageID, d.ElementOrder)
+	}
+	oc := d.ElementOrder[0]
+	if fmt.Sprint(oc.Before) != fmt.Sprint(elementIDs(base.Pages[pageID].Elements)) ||
+		fmt.Sprint(oc.After) != fmt.Sprint(elementIDs(cand.Pages[pageID].Elements)) {
+		t.Fatalf("order = %+v, want full before/after lists", oc)
+	}
+}
+
+func textOp(pageID, id string) string {
+	return fmt.Sprintf(`{"op":"upsert_element","pageId":%q,"element":{"id":%q,"kind":"text","text":"hi"}}`, pageID, id)
+}
+
+// Review P1-2: appending b then c versus c then b yields distinct
+// candidates and must yield distinct diffs.
+func TestDiffAppendOrderIsDistinct(t *testing.T) {
+	base := loadBase(t)
+	pageID := pageOf(t, base, "visit")
+	bc := mustApply(t, base, "["+textOp(pageID, "t_b")+","+textOp(pageID, "t_c")+"]")
+	cb := mustApply(t, base, "["+textOp(pageID, "t_c")+","+textOp(pageID, "t_b")+"]")
+	dbc, dcb := mustDiff(t, base, bc), mustDiff(t, base, cb)
+	if bytes.Equal(mustMarshal(t, dbc), mustMarshal(t, dcb)) {
+		t.Fatal("different append orders produced identical diffs")
+	}
+	for _, tc := range []struct {
+		d    *Diff
+		last []string
+	}{{dbc, []string{"t_b", "t_c"}}, {dcb, []string{"t_c", "t_b"}}} {
+		if len(tc.d.ElementOrder) != 1 {
+			t.Fatalf("want one order entry, got %+v", tc.d.ElementOrder)
+		}
+		after := tc.d.ElementOrder[0].After
+		if fmt.Sprint(after[len(after)-2:]) != fmt.Sprint(tc.last) {
+			t.Fatalf("after = %v, want tail %v", after, tc.last)
+		}
+	}
+}
+
+// Reorder combined with membership change: remove one element and
+// move another to the end in the same batch.
+func TestDiffReorderWithMembershipChange(t *testing.T) {
+	base := loadBase(t)
+	pageID := pageOf(t, base, "visit")
+	els := base.Pages[pageID].Elements
+	visit := els[elementIndex(els, "visit")]
+	ops := []any{
+		map[string]any{"op": "remove_element", "pageId": pageID, "elementId": "motto"},
+		map[string]any{"op": "remove_element", "pageId": pageID, "elementId": "visit"},
+		map[string]any{"op": "upsert_element", "pageId": pageID, "element": visit},
+	}
+	cand := mustApply(t, base, string(mustMarshal(t, ops)))
+	d := mustDiff(t, base, cand)
+	if len(d.ElementOrder) != 1 {
+		t.Fatalf("want one order entry, got %+v", d.ElementOrder)
+	}
+	oc := d.ElementOrder[0]
+	if fmt.Sprint(oc.Before) != fmt.Sprint(elementIDs(els)) || fmt.Sprint(oc.After) != fmt.Sprint(elementIDs(cand.Pages[pageID].Elements)) {
+		t.Fatalf("order = %+v", oc)
+	}
+	if oc.After[len(oc.After)-1] != "visit" {
+		t.Fatalf("after = %v, want visit last", oc.After)
+	}
+}
+
+// A new page with several elements reports an empty before list and
+// the insertion order after.
+func TestDiffNewPageReportsOrder(t *testing.T) {
+	base := loadBase(t)
+	header := mustMarshal(t, PageHeader{Title: "New", Layout: base.Pages[firstPage(t, base)].Layout})
+	src := fmt.Sprintf(`[{"op":"upsert_page","id":"p_new","page":%s},%s,%s]`, header, textOp("p_new", "t_y"), textOp("p_new", "t_x"))
+	cand, err := ApplyBatch(base, mustOps(t, src), nil)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	d := mustDiff(t, base, cand)
+	var found bool
+	for _, oc := range d.ElementOrder {
+		if oc.PageID == "p_new" {
+			found = true
+			if len(oc.Before) != 0 || fmt.Sprint(oc.After) != "[t_y t_x]" {
+				t.Fatalf("new page order = %+v", oc)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no order entry for new page: %+v", d.ElementOrder)
 	}
 }
 

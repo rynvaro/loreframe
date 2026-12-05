@@ -45,9 +45,11 @@ type ResourceChange struct {
 	UnchangedActionID string          `json:"unchangedActionId,omitempty"`
 }
 
-// ElementOrderChange reports that the relative order of elements
-// present in both base and candidate changed on a page. Order affects
-// layout and stacking. Before/After are the full element ID lists.
+// ElementOrderChange reports that the full ordered element ID list of
+// a page differs between base and candidate, including additions and
+// removals, so distinct stacking orders always yield distinct diffs
+// (D5 section 7). Before/After are the full element ID lists; a page
+// present on one side only has an empty list on the other.
 type ElementOrderChange struct {
 	PageID string   `json:"pageId"`
 	Before []string `json:"before"`
@@ -62,14 +64,12 @@ type Diff struct {
 	ElementOrder []ElementOrderChange `json:"elementOrder"`
 }
 
-// MaxDiffBytes bounds the canonical serialized Diff between two
-// definitions that are each within MaxWorkBytes (D7 section 9:
-// candidate/diff storage must be bounded). Every ResourceChange carries
-// full before/after values, so the worst case (every resource replaced)
-// holds the whole base plus the whole candidate; the 64 KiB margin
-// covers change envelopes, field paths and element order lists.
-// It is derived from MaxWorkBytes rather than configured separately,
-// so raising the candidate limit cannot make valid diffs unstorable.
+// MaxDiffBytes is the rejection limit for the canonical serialized
+// Diff (D7 section 9: candidate/diff storage must be bounded). It is
+// not a derived worst case: dense small resources can produce diffs
+// far larger than both definitions combined. ComputeDiff rejects a
+// larger diff with diff_too_large and never truncates. The value
+// scales with MaxWorkBytes so ordinary full rewrites stay storable.
 const MaxDiffBytes = 2*MaxWorkBytes + 64<<10
 
 // Empty reports whether the candidate is identical to the base.
@@ -119,7 +119,23 @@ func ComputeDiff(base, cand *WorkDefinition) (*Diff, error) {
 	if err := diffMap(d, KindAsset, base.Assets, cand.Assets); err != nil {
 		return nil, err
 	}
+	if err := checkDiffSize(d, MaxDiffBytes); err != nil {
+		return nil, err
+	}
 	return d, nil
+}
+
+// checkDiffSize rejects a diff whose canonical form exceeds limit.
+func checkDiffSize(d *Diff, limit int) error {
+	data, err := json.Marshal(d)
+	if err != nil {
+		return fmt.Errorf("diff: %w", err)
+	}
+	if len(data) > limit {
+		return &ValidationError{Phase: PhaseCandidate, Details: []FieldError{{Path: "$", Code: CodeDiffTooLarge,
+			Message: fmt.Sprintf("diff is %d bytes, over the %d byte limit", len(data), limit)}}}
+	}
+	return nil
 }
 
 func pageHeaders(pages map[string]Page) map[string]PageHeader {
@@ -179,30 +195,12 @@ func elementMap(elements []Element) map[string]Element {
 	return m
 }
 
-// orderChange compares the relative order of IDs present on both
-// sides. Pure insertions and removals are not order changes.
+// orderChange reports any difference in the full ordered element ID
+// list, including insertions and removals, so the resulting layout
+// order is always part of the review evidence.
 func orderChange(pageID string, before, after []Element) *ElementOrderChange {
 	bIDs, aIDs := elementIDs(before), elementIDs(after)
-	inA := make(map[string]bool, len(aIDs))
-	for _, id := range aIDs {
-		inA[id] = true
-	}
-	inB := make(map[string]bool, len(bIDs))
-	for _, id := range bIDs {
-		inB[id] = true
-	}
-	var bc, ac []string
-	for _, id := range bIDs {
-		if inA[id] {
-			bc = append(bc, id)
-		}
-	}
-	for _, id := range aIDs {
-		if inB[id] {
-			ac = append(ac, id)
-		}
-	}
-	if reflect.DeepEqual(bc, ac) {
+	if reflect.DeepEqual(bIDs, aIDs) {
 		return nil
 	}
 	return &ElementOrderChange{PageID: pageID, Before: bIDs, After: aIDs}

@@ -2,6 +2,7 @@ package work
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -39,28 +40,57 @@ func fullDef(t *testing.T, varID, fill string) *WorkDefinition {
 	return def
 }
 
-// TestDiffWorstCaseWithinBound replaces the dominant resource of a
-// full base with a different one of a full candidate, so the diff
-// carries both definitions almost entirely.
-func TestDiffWorstCaseWithinBound(t *testing.T) {
-	if MaxDiffBytes != 2*MaxWorkBytes+64<<10 {
-		t.Fatalf("MaxDiffBytes = %d, want 2*MaxWorkBytes + 64 KiB", MaxDiffBytes)
+// denseDef builds 64 chat pages with 64 minimal text elements each,
+// element IDs prefix00..prefix63 (review P1-3 counterexample).
+func denseDef(t *testing.T, prefix string) *WorkDefinition {
+	t.Helper()
+	def := fullDef(t, "v", "a")
+	def.Variables = map[string]Variable{}
+	def.Pages = map[string]Page{}
+	for p := 0; p < 64; p++ {
+		els := make([]Element, 64)
+		for e := range els {
+			els[e] = Element{ID: fmt.Sprintf("%s%02d", prefix, e), Kind: ElementText, Text: "x"}
+		}
+		id := fmt.Sprintf("p%02d", p)
+		def.Pages[id] = Page{Title: "P", Layout: Layout{Kind: LayoutChat, CharacterID: "keeper"}, Elements: els}
 	}
-	base := fullDef(t, "old", "a")
-	cand := fullDef(t, "new", "b")
-	d, err := ComputeDiff(base, cand)
-	if err != nil {
-		t.Fatalf("ComputeDiff: %v", err)
+	def.EntryPageID = "p00"
+	if data := mustMarshal(t, def); len(data) > MaxWorkBytes {
+		t.Fatalf("denseDef is %d bytes, over MaxWorkBytes", len(data))
 	}
-	data, err := json.Marshal(d)
-	if err != nil {
-		t.Fatalf("Marshal diff: %v", err)
+	return def
+}
+
+// An ordinary full rewrite of two maximal definitions stays storable.
+func TestDiffFullRewriteWithinLimit(t *testing.T) {
+	if _, err := ComputeDiff(fullDef(t, "old", "a"), fullDef(t, "new", "b")); err != nil {
+		t.Fatalf("full rewrite rejected: %v", err)
 	}
-	if len(data) > MaxDiffBytes {
-		t.Fatalf("worst-case diff is %d bytes, over MaxDiffBytes %d", len(data), MaxDiffBytes)
+}
+
+// Dense small resources amplify envelope overhead past the limit;
+// ComputeDiff must reject explicitly rather than truncate.
+func TestDiffDenseResourcesRejected(t *testing.T) {
+	d, err := ComputeDiff(denseDef(t, "a"), denseDef(t, "b"))
+	if d != nil || !hasCode(err, CodeDiffTooLarge) {
+		t.Fatalf("want diff_too_large and no diff, got diff=%v err=%v", d != nil, err)
 	}
-	// Guard that the case is really near worst: almost both sides.
-	if len(data) < 2*MaxWorkBytes-4<<10 {
-		t.Fatalf("worst-case diff is only %d bytes; test no longer exercises the bound", len(data))
+}
+
+func TestDiffSizeExactLimit(t *testing.T) {
+	base := loadBase(t)
+	cand := mustApply(t, base, `[{"op":"set_title","title":"Limit"}]`)
+	d := mustDiff(t, base, cand)
+	n := len(mustMarshal(t, d))
+	if err := checkDiffSize(d, n); err != nil {
+		t.Fatalf("diff at limit rejected: %v", err)
+	}
+	err := checkDiffSize(d, n-1)
+	if !hasCode(err, CodeDiffTooLarge) {
+		t.Fatalf("want diff_too_large one byte over, got %v", err)
+	}
+	if dt := firstDetail(t, err); !strings.Contains(dt.Message, fmt.Sprint(n)) {
+		t.Fatalf("message %q should name the size", dt.Message)
 	}
 }

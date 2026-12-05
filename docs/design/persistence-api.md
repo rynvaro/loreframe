@@ -118,17 +118,17 @@ Return successful resource-specific DTOs; use a common error envelope:
 
 | HTTP status | Typical code |
 | --- | --- |
-| 400 | malformed_request / invalid_input / duplicate_key |
+| 400 | malformed_request / invalid_input |
 | 404 | work_not_found / revision_not_found / session_not_found / session_expired / proposal_not_found |
 | 409 | stale_revision / stale_state / busy / idempotency_conflict / proposal_terminal / session_closed |
 | 413 | request_too_large |
-| 422 | invalid_work / invalid_reference / invalid_element / action_not_allowed / context_too_large / candidate_too_large / no_valid_candidate |
+| 422 | invalid_work / invalid_reference / invalid_element / action_not_allowed / context_too_large / candidate_too_large / diff_too_large / no_valid_candidate |
 | 429 | capacity_exceeded |
 | 500 | storage_failed / execution_failed / outcome_unavailable / cleanup_failed |
 | 502 | model_failed |
 | 504 | model_timeout |
 
-Detail codes in error.details may be finer than the top-level code; for example a duplicate_key detail is reported under a 400 malformed_request envelope. request_too_large (413) applies to the raw request or operation batch before decoding; candidate_too_large (422) applies when an acceptable request produces a candidate whose canonical serialized form exceeds the WorkDefinition / candidate limit.
+Work validation errors carry a phase, and the phase, not a detail code alone, selects the envelope. Request phase: the raw body or operation batch exceeds its byte limit (413 request_too_large) or is not well-formed JSON of the expected shape, including duplicate keys and trailing data (400 malformed_request). Operation phase: well-formed operation input is invalid, such as an unknown operation, missing or disallowed fields, invalid target IDs or too many operations (400 invalid_input). Candidate phase: an accepted document or batch cannot produce a valid candidate from its base, including missing operation targets, invalid final content, candidate_too_large and diff_too_large (422). Detail codes in error.details refine the cause and may be finer than the top-level code; for example a duplicate_key detail appears under 400 malformed_request, and an invalid_input detail on an invalid candidate appears under 422. A review diff over its limit is rejected with diff_too_large, never truncated. T09 owns the HTTP mapping.
 
 The optional error.context contains typed operation-specific fields such as proposalId, proposalStatus, currentHeadRevisionId, runRef and runStatus where known; never include fabricated status or raw internal errors. Use explicit typed error codes and safe diagnostics, not raw error strings or HTTP status alone. Tool failure can be corrected inside a completed Run. Never report a committed proposal merely because Run completed. After durable creator proposal replay lookup, use 404 session_not_found for absent/removed sessions (404 session_expired only if known). Active competing requests/close return 409 busy without changing admission; idle expiration skips active operations. Once idle cleanup fences admission, new operations and retained creation replays return 409 session_closed. DELETE retries cleanup only; successful close returns 204, cleanup failure returns 500 cleanup_failed and keeps admission fenced. A missing session on DELETE returns 404 session_not_found; no recreation. A known admitted operation whose outcome cannot be safely reconciled returns 500 outcome_unavailable; its conversation stays fenced against new operations until safe reconciliation, including close if the underlying Run may still be active. Do not use outcome_unavailable for a missing old session or as permission to retry a Run. On client disconnect or deadline, request cancellation as appropriate and keep the D4/D6 gate until actual terminal reconciliation; a cancelled Wait alone does not cancel the Run. Model deadline and HTTP timeouts must permit the configured Run/cleanup lifecycle or return an explicit uncertain result. Never roll back an already committed gameplay action because a later model call fails.
 
