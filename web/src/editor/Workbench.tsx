@@ -226,23 +226,34 @@ export function Workbench() {
     openWorkIdRef.current = openWorkId;
   }, [openWorkId]);
 
-  // One workbench-level mutation/transition gate for save, apply,
-  // restore and their follow-up head synchronization, including
-  // guard actions. A counter, not a boolean: a child engages it
-  // when its head mutation starts and the parent engages it again
-  // for the follow-up head refresh, so the gate never clears
-  // between the two. While any count is held, editing, saving,
-  // navigation and guard actions are frozen.
-  const [mutationCount, setMutationCount] = useState(0);
-  const mutationCountRef = useRef(0);
-  const busy = mutationCount > 0;
-  const beginMutation = useCallback(() => {
-    mutationCountRef.current += 1;
-    setMutationCount(mutationCountRef.current);
+  // One exclusive admission token for head-changing operations
+  // (save, apply, reject, restore, reload), including retries
+  // and clean paths: at most one top-level operation may hold it
+  // at a time. acquireMutation returns the token when the gate is
+  // free and null when another operation owns it — a refusal, not
+  // a queue. The ref is authoritative and the check-and-set is
+  // synchronous, so two operations racing in the same tick cannot
+  // both acquire. releaseMutation drops only the token it is
+  // given, so a late finally cannot release a newer operation's
+  // token. A child hands the token it acquired to the parent's
+  // follow-up head refresh (handleApplied/handleRestored) instead
+  // of the refresh acquiring a second operation; the token is held
+  // until that authoritative read finishes. The state mirror only
+  // drives disabled rendering.
+  const mutationTokenRef = useRef<object | null>(null);
+  const [mutationHeld, setMutationHeld] = useState(false);
+  const busy = mutationHeld;
+  const acquireMutation = useCallback((): object | null => {
+    if (mutationTokenRef.current !== null) return null;
+    const token = {};
+    mutationTokenRef.current = token;
+    setMutationHeld(true);
+    return token;
   }, []);
-  const endMutation = useCallback(() => {
-    mutationCountRef.current = Math.max(0, mutationCountRef.current - 1);
-    setMutationCount(mutationCountRef.current);
+  const releaseMutation = useCallback((token: object) => {
+    if (mutationTokenRef.current !== token) return;
+    mutationTokenRef.current = null;
+    setMutationHeld(false);
   }, []);
   // A ref mirror of the buffer for reads that complete after an
   // await: decisions about the buffer must use its state at
@@ -428,7 +439,7 @@ export function Workbench() {
       // refresh is pending, no new head-dependent action may start
       // (and no guard dialog may open on top of one). The author
       // waits for the in-flight mutation to resolve.
-      if (mutationCountRef.current > 0) {
+      if (mutationTokenRef.current !== null) {
         setError(
           "A save, apply or restore is still in progress; wait for it to finish before starting another action.",
         );
@@ -459,8 +470,18 @@ export function Workbench() {
       }
       const gen = workGenRef.current;
       const workId = openWorkId;
+      // Exclusive admission: a second top-level head mutation
+      // cannot start while one is in flight. The toolbar disables
+      // Save while busy; this synchronous check is the backstop
+      // for programmatic callers and same-tick races.
+      const token = acquireMutation();
+      if (!token) {
+        setError(
+          "A save, apply or restore is still in progress; wait for it to finish before starting another action.",
+        );
+        return;
+      }
       setSaving(true);
-      beginMutation();
       setError(null);
       setLostSave(null);
       setStaleHead(null);
@@ -472,6 +493,13 @@ export function Workbench() {
       const base = bufferBase ?? head.revisionId;
       const effective =
         frozen ?? buildSaveFrozen(workId, base, operationsText);
+      // The dirty-guard continuation runs only after this save's
+      // token is released, and only against a confirmed head: the
+      // continuation's own operation acquires the token
+      // synchronously at its start, in the same task, so no other
+      // operation can interleave between the release and the
+      // acquisition.
+      let continuationRevisionId: string | null = null;
       try {
         const result = await client.saveRevision(workId, effective);
         // The committed revision is not the current head: another
@@ -513,7 +541,7 @@ export function Workbench() {
                 `Saved as revision ${result.revisionId}, but the head has since advanced to ${detail.revisionId}; the requested follow-up did not run. Reload the head and try it again.`,
               );
             } else {
-              after(result.revisionId);
+              continuationRevisionId = result.revisionId;
             }
           }
         } catch (readErr) {
@@ -563,10 +591,13 @@ export function Workbench() {
         }
       } finally {
         setSaving(false);
-        endMutation();
+        releaseMutation(token);
+      }
+      if (after && continuationRevisionId !== null && isCurrent(gen, workId)) {
+        after(continuationRevisionId);
       }
     },
-    [client, openWorkId, head, bufferBase, operationsText, isCurrent, beginMutation, endMutation],
+    [client, openWorkId, head, bufferBase, operationsText, isCurrent, acquireMutation, releaseMutation],
   );
 
   const discard = useCallback(() => {
@@ -592,9 +623,20 @@ export function Workbench() {
 
   const reloadHead = useCallback(async () => {
     if (!openWorkId) return;
+    // Exclusive admission, like save: the reload is a head
+    // operation, and a second head read resolving after the first
+    // would let an older snapshot replace a newer one. The button
+    // is disabled while busy; this synchronous check is the
+    // backstop.
+    const token = acquireMutation();
+    if (!token) {
+      setError(
+        "A save, apply or restore is still in progress; wait for it to finish before starting another action.",
+      );
+      return;
+    }
     const gen = workGenRef.current;
     const workId = openWorkId;
-    beginMutation();
     try {
       const work = await client.getWork(workId);
       const detail = await client.getRevision(workId, work.headRevisionId);
@@ -624,9 +666,9 @@ export function Workbench() {
       if (!isCurrent(gen, workId)) return;
       setError(describeApiError(err));
     } finally {
-      endMutation();
+      releaseMutation(token);
     }
-  }, [client, openWorkId, bufferBase, head, isCurrent, beginMutation, endMutation]);
+  }, [client, openWorkId, bufferBase, head, isCurrent, acquireMutation, releaseMutation]);
 
   const onOperation = useCallback(
     (op: Operation) => {
@@ -636,7 +678,7 @@ export function Workbench() {
       // against a base that no longer holds. The forms are also
       // disabled (fieldset) while busy; this is the backstop for
       // programmatic callers.
-      if (mutationCountRef.current > 0) return;
+      if (mutationTokenRef.current !== null) return;
       // The first operation pins the buffer's base to the current
       // head: its revision id and its definition together, so the
       // working definition never mixes old-base operations with a
@@ -672,7 +714,7 @@ export function Workbench() {
 
   const onRemoveElement = useCallback(
     (pageId: string, elementId: string) => {
-      if (mutationCountRef.current > 0) return;
+      if (mutationTokenRef.current !== null) return;
       // Removing a resource routes through the same draft guard as
       // selection and adding: an invalid form must be fixed or
       // discarded first, or the removal would unmount the form and
@@ -715,7 +757,7 @@ export function Workbench() {
 
   const onAdd = useCallback(
     (kind: AddKind, pageId?: string) => {
-      if (!workingDefinition || mutationCountRef.current > 0) return;
+      if (!workingDefinition || mutationTokenRef.current !== null) return;
       // Adding a resource switches the selection, which unmounts
       // the current form: an invalid form must be fixed or
       // discarded first, or its invalid text is silently lost.
@@ -856,12 +898,12 @@ export function Workbench() {
   );
 
   const handleApplied = useCallback(
-    async (gen: number, workId: string, appliedRevisionId: string) => {
-      // The gate is engaged here for the follow-up head refresh:
-      // the child already engaged it when the apply started, so
-      // the counter never drops to zero between the apply and its
-      // refresh, and no edit can start against the old head.
-      beginMutation();
+    async (gen: number, workId: string, appliedRevisionId: string, token: object) => {
+      // The child hands off the token it acquired when the apply
+      // started: this follow-up head refresh continues the same
+      // operation, it does not acquire a second one. The token is
+      // held until the authoritative read finishes and released
+      // here, even when this session is no longer current.
       try {
         if (!isCurrent(gen, workId)) return;
         // The apply is gated on a clean buffer, so nothing is
@@ -890,10 +932,10 @@ export function Workbench() {
         setSelectedProposal(null);
         await loadProposals(workId, gen);
       } finally {
-        endMutation();
+        releaseMutation(token);
       }
     },
-    [client, loadProposals, isCurrent, beginMutation, endMutation],
+    [client, loadProposals, isCurrent, releaseMutation],
   );
 
   const handleRejected = useCallback(
@@ -911,8 +953,10 @@ export function Workbench() {
   );
 
   const handleRestored = useCallback(
-    async (gen: number, workId: string, revisionId: string) => {
-      beginMutation();
+    async (gen: number, workId: string, revisionId: string, token: object) => {
+      // Same handoff as the apply refresh: the child hands off
+      // the token it acquired when the restore started, and it is
+      // held until this authoritative read finishes.
       try {
         if (!isCurrent(gen, workId)) return;
         // Same head discipline as save/apply: re-read the
@@ -937,10 +981,10 @@ export function Workbench() {
           );
         }
       } finally {
-        endMutation();
+        releaseMutation(token);
       }
     },
-    [client, isCurrent, beginMutation, endMutation],
+    [client, isCurrent, releaseMutation],
   );
 
   // A failed session close reported by an unmounted panel: one
@@ -1148,8 +1192,9 @@ export function Workbench() {
                   onPreview={(proposalId) =>
                     setPreviewChoice({ kind: "proposal", proposalId })
                   }
-                  onMutationStart={beginMutation}
-                  onMutationEnd={endMutation}
+                  busy={busy}
+                  onAcquireMutation={acquireMutation}
+                  onReleaseMutation={releaseMutation}
                 />
               </>
             ) : null}
@@ -1318,6 +1363,7 @@ export function Workbench() {
               <button
                 type="button"
                 className="ed-button"
+                disabled={busy}
                 onClick={() => void reloadHead()}
               >
                 Reload head{staleHead ? ` ${staleHead}` : ""}
@@ -1505,8 +1551,9 @@ export function Workbench() {
               )
             }
             onRestored={handleRestored}
-            onMutationStart={beginMutation}
-            onMutationEnd={endMutation}
+            busy={busy}
+            onAcquireMutation={acquireMutation}
+            onReleaseMutation={releaseMutation}
           />
 
           {playRevisionId ? (

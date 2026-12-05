@@ -117,6 +117,8 @@ class FakeBackend {
   playCounter = 0;
   /** Number of upcoming save attempts that fail at transport level. */
   saveTransportFailures = 0;
+  /** Number of upcoming work reads (GET /api/works/:id) that fail at transport level. */
+  workReadFailures = 0;
   /** When set, the next creator message with this input fails this way. */
   creatorFailure:
     | "none"
@@ -256,6 +258,10 @@ class FakeBackend {
       if (!head) return errorResponse(404, "revision_not_found", "head not found");
 
       if (rest === "" && method === "GET") {
+        if (this.workReadFailures > 0) {
+          this.workReadFailures -= 1;
+          throw new TypeError("network down");
+        }
         const delay = this.delaysByWork.get(workId) ?? 0;
         if (delay > 0) {
           await new Promise((resolve) => setTimeout(resolve, delay));
@@ -698,6 +704,29 @@ async function createWorkThroughUi(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("button", { name: "Create work" }));
   await waitFor(() =>
     expect(screen.getByText("The Quiet Bookshop", { selector: "h2" })).toBeInTheDocument(),
+  );
+}
+
+// A second saved revision (so the first is historical) and a
+// pending proposal against the new head, for interleaving tests.
+async function saveSecondRevisionAndPropose(
+  user: ReturnType<typeof userEvent.setup>,
+) {
+  await user.click(screen.getByRole("button", { name: "Title" }));
+  const titleInput = screen.getByLabelText("Title") as HTMLInputElement;
+  await user.clear(titleInput);
+  await user.type(titleInput, "The Quiet Bookshop, Revised");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(screen.getByText(/Saved as revision rev_2/)).toBeInTheDocument(),
+  );
+  await user.type(
+    screen.getByLabelText("Message to the creator"),
+    "please make a proposal to add a new page",
+  );
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() =>
+    expect(screen.getByText("Proposal review")).toBeInTheDocument(),
   );
 }
 
@@ -2135,5 +2164,212 @@ describe("workbench", () => {
       expect(screen.getByText(/Starting a new creator conversation/)).toBeInTheDocument(),
     );
     expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+  });
+
+  it("does not start a restore while an apply is pending", async () => {
+    const user = userEvent.setup();
+    const { backend, calls } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+    await saveSecondRevisionAndPropose(user);
+
+    // Delay the apply: while it is pending, a restore from
+    // History must not start — the counter used to let both
+    // POSTs run on a clean work.
+    backend.delaysByUrl.set("POST /api/proposals/", 300);
+    await user.click(screen.getByRole("button", { name: "Apply proposal" }));
+    await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Restore as new head" }),
+      ).toBeInTheDocument(),
+    );
+    expect(
+      screen.getByRole("button", { name: "Restore as new head" }),
+    ).toBeDisabled();
+    await waitFor(() =>
+      expect(
+        screen.getByText(/Proposal applied as revision rev_3/),
+      ).toBeInTheDocument(),
+    );
+    // No restore request ever started, and the head is the
+    // applied revision, not a restored one.
+    expect(
+      calls.filter((c) => c.url.endsWith("/restore") && c.method === "POST"),
+    ).toHaveLength(0);
+    expect(
+      screen.getByText("The Quiet Bookshop, Revised", { selector: "h2" }),
+    ).toBeInTheDocument();
+  });
+
+  it("does not start an apply while a restore is pending", async () => {
+    const user = userEvent.setup();
+    const { backend, calls } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+    await saveSecondRevisionAndPropose(user);
+
+    await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Restore as new head" }),
+      ).toBeInTheDocument(),
+    );
+    // Delay the restore: while it is pending, the proposal apply
+    // must not start — the counter used to let both POSTs run.
+    backend.delaysByUrl.set("POST /api/works/work_1/restore", 300);
+    await user.click(
+      screen.getByRole("button", { name: "Restore as new head" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Apply proposal" }),
+    ).toBeDisabled();
+    await waitFor(() =>
+      expect(
+        screen.getByText(/Restored as new head revision rev_3/),
+      ).toBeInTheDocument(),
+    );
+    // No apply request ever started, and the head is the restored
+    // revision (the first revision's title), not an applied one.
+    expect(
+      calls.filter(
+        (c) =>
+          c.url.includes("/api/proposals/") &&
+          c.url.endsWith("/apply") &&
+          c.method === "POST",
+      ),
+    ).toHaveLength(0);
+    expect(
+      screen.getByText("The Quiet Bookshop", { selector: "h2" }),
+    ).toBeInTheDocument();
+  });
+
+  it("does not retry a lost apply while a restore is pending", async () => {
+    const user = userEvent.setup();
+    const { backend, calls } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+    await saveSecondRevisionAndPropose(user);
+
+    // Lose the apply response: the panel keeps the exact frozen
+    // request for an explicit retry.
+    backend.applyTransportFailures = 1;
+    await user.click(screen.getByRole("button", { name: "Apply proposal" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: /Retry the same apply/ }),
+      ).toBeInTheDocument(),
+    );
+    await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Restore as new head" }),
+      ).toBeInTheDocument(),
+    );
+    // Delay the restore: while it is pending, the lost-apply
+    // retry must not start — it used to bypass the gate entirely.
+    backend.delaysByUrl.set("POST /api/works/work_1/restore", 300);
+    await user.click(
+      screen.getByRole("button", { name: "Restore as new head" }),
+    );
+    expect(
+      screen.getByRole("button", { name: /Retry the same apply/ }),
+    ).toBeDisabled();
+    await waitFor(() =>
+      expect(
+        screen.getByText(/Restored as new head revision rev_3/),
+      ).toBeInTheDocument(),
+    );
+    const applyCalls = () =>
+      calls.filter(
+        (c) =>
+          c.url.includes("/api/proposals/") &&
+          c.url.endsWith("/apply") &&
+          c.method === "POST",
+      );
+    expect(applyCalls()).toHaveLength(1);
+    expect(
+      calls.filter((c) => c.url.endsWith("/restore") && c.method === "POST"),
+    ).toHaveLength(1);
+    // The retry handle survived the refused attempt: retrying
+    // after the restore sends exactly one more apply, which the
+    // server rejects as stale (the restore moved the head past
+    // the proposal's base).
+    await user.click(
+      screen.getByRole("button", { name: /Retry the same apply/ }),
+    );
+    await waitFor(() =>
+      expect(screen.getByText(/Stale base/)).toBeInTheDocument(),
+    );
+    expect(applyCalls()).toHaveLength(2);
+  });
+
+  it("does not run a head reload while an apply is pending", async () => {
+    const user = userEvent.setup();
+    const { backend, calls } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+
+    // A save that commits but whose follow-up head read fails:
+    // the committed revision is reported and the reload button
+    // stays visible against a clean buffer.
+    await user.click(screen.getByRole("button", { name: "Title" }));
+    const titleInput = screen.getByLabelText("Title") as HTMLInputElement;
+    await user.clear(titleInput);
+    await user.type(titleInput, "The Quiet Bookshop, Revised");
+    backend.workReadFailures = 1;
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(screen.getByText(/could not be reloaded/)).toBeInTheDocument(),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: /Reload head/ }),
+      ).toBeInTheDocument(),
+    );
+    // A proposal against the committed head. (The review's
+    // "reload during save" form is not directly reachable: save()
+    // clears the sync markers synchronously when it starts, so
+    // the reload button unmounts for the save's duration. The
+    // same defect — an enabled Reload button during a mutation —
+    // is directly reachable during an apply, which does not clear
+    // the marker; the fix covers save as well, since reloadHead
+    // refuses whenever the token is held.)
+    await user.type(
+      screen.getByLabelText("Message to the creator"),
+      "please make a proposal to add a new page",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.getByText("Proposal review")).toBeInTheDocument(),
+    );
+    // Delay the apply: while it is pending, the reload must not
+    // start a second head read — two reads could resolve in
+    // reverse order and let the older snapshot replace the newer
+    // one.
+    backend.delaysByUrl.set("POST /api/proposals/", 300);
+    await user.click(screen.getByRole("button", { name: "Apply proposal" }));
+    const reloadButton = screen.getByRole("button", { name: /Reload head/ });
+    expect(reloadButton).toBeDisabled();
+    const readsBefore = calls.filter(
+      (c) => c.url === "/api/works/work_1" && c.method === "GET",
+    ).length;
+    await user.click(reloadButton);
+    // The apply POST is still in flight (300 ms delay): no reload
+    // read may have started.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(
+      calls.filter(
+        (c) => c.url === "/api/works/work_1" && c.method === "GET",
+      ),
+    ).toHaveLength(readsBefore);
+    await waitFor(() =>
+      expect(
+        screen.getByText(/Proposal applied as revision rev_3/),
+      ).toBeInTheDocument(),
+    );
+    expect(
+      screen.getByText("The Quiet Bookshop, Revised", { selector: "h2" }),
+    ).toBeInTheDocument();
   });
 });

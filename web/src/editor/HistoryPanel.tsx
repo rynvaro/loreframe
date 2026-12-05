@@ -36,10 +36,17 @@ export interface HistoryPanelProps {
   onPreviewRevision: (revisionId: string) => void;
   onPlayRevision: (revisionId: string) => void;
   /** The generation and work are the ones captured when the restore started. */
-  onRestored: (gen: number, workId: string, revisionId: string) => void;
-  /** Engage/release the workbench-level mutation gate around a restore. */
-  onMutationStart: () => void;
-  onMutationEnd: () => void;
+  onRestored: (gen: number, workId: string, revisionId: string, token: object) => void;
+  /** True while another head-changing operation holds the exclusive admission token. */
+  busy: boolean;
+  /**
+   * Exclusive admission for a head-changing operation: returns
+   * the token when the gate is free, null when another operation
+   * owns it (a refusal, not a queue).
+   */
+  onAcquireMutation: () => object | null;
+  /** Release a token acquired here; drops only that exact token. */
+  onReleaseMutation: (token: object) => void;
 }
 
 const LIST_PAGE_SIZE = 20;
@@ -54,8 +61,9 @@ export function HistoryPanel({
   onPreviewRevision,
   onPlayRevision,
   onRestored,
-  onMutationStart,
-  onMutationEnd,
+  busy,
+  onAcquireMutation,
+  onReleaseMutation,
 }: HistoryPanelProps) {
   const [revisions, setRevisions] = useState<RevisionSummary[]>([]);
   const [revisionsCursor, setRevisionsCursor] = useState<string | undefined>(undefined);
@@ -120,20 +128,36 @@ export function HistoryPanel({
     if (!selected) return;
     // Bind the operation at its start: the generation and work
     // captured here travel with the restored callback, so a late
-    // response cannot write into a newer session.
+    // response cannot write into a newer session. Exclusive
+    // admission first: a second head mutation cannot start while
+    // one is in flight, including the clean path (which used to
+    // call restore directly, bypassing the dirty guard) and the
+    // lost-restore retry. The buttons are disabled while busy;
+    // this synchronous refusal is the backstop.
+    const token = onAcquireMutation();
+    if (!token) {
+      setError(
+        "A save, apply or restore is still in progress; wait for it to finish before starting another action.",
+      );
+      return;
+    }
     const gen = generation;
     const wid = workId;
+    // The token is handed to the parent's follow-up head refresh
+    // when the restore lands; only then must this finally skip
+    // releasing it.
+    let handedOff = false;
     setPending(true);
     setError(null);
     setNotice(null);
-    onMutationStart();
     const request =
       frozen ??
       freezeRestore(workId, baseRevisionId ?? headRevisionId, selected.revisionId);
     try {
       const result = await client.restoreRevision(workId, request);
       setLostFrozen(null);
-      onRestored(gen, wid, result.revisionId);
+      handedOff = true;
+      onRestored(gen, wid, result.revisionId, token);
     } catch (err) {
       if (err instanceof TransportError) {
         setLostFrozen(request);
@@ -151,7 +175,7 @@ export function HistoryPanel({
         setError(describeApiError(err));
       }
     } finally {
-      onMutationEnd();
+      if (!handedOff) onReleaseMutation(token);
       setPending(false);
     }
   };
@@ -244,7 +268,7 @@ export function HistoryPanel({
             <button
               type="button"
               className="ed-button ed-button-primary"
-              disabled={pending || lostFrozen !== null || selected.revisionId === headRevisionId}
+              disabled={pending || busy || lostFrozen !== null || selected.revisionId === headRevisionId}
               onClick={requestRestore}
             >
               {pending ? "Restoring…" : "Restore as new head"}
@@ -254,7 +278,7 @@ export function HistoryPanel({
                 <button
                   type="button"
                   className="ed-button"
-                  disabled={pending}
+                  disabled={pending || busy}
                   onClick={() => void restore(lostFrozen)}
                 >
                   Retry the same restore

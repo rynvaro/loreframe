@@ -49,15 +49,29 @@ export interface ProposalReviewProps {
   /**
    * The generation and work are the ones captured when the action
    * started, not the workbench's current ones: the parent ignores
-   * a callback whose generation no longer matches.
+   * a callback whose generation no longer matches. The token is
+   * the one the action acquired when it started: the parent holds
+   * it for the follow-up head refresh and releases it there.
    */
-  onApplied: (gen: number, workId: string, appliedRevisionId: string) => void;
+  onApplied: (
+    gen: number,
+    workId: string,
+    appliedRevisionId: string,
+    token: object,
+  ) => void;
   onRejected: (gen: number, workId: string) => void;
   onRefreshed: (gen: number, workId: string, proposal: ProposalDetail) => void;
   onPreview: (proposalId: string) => void;
-  /** Engage/release the workbench-level mutation gate around a head mutation. */
-  onMutationStart: () => void;
-  onMutationEnd: () => void;
+  /** True while another head-changing operation holds the exclusive admission token. */
+  busy: boolean;
+  /**
+   * Exclusive admission for a head-changing operation: returns
+   * the token when the gate is free, null when another operation
+   * owns it (a refusal, not a queue).
+   */
+  onAcquireMutation: () => object | null;
+  /** Release a token acquired here; drops only that exact token. */
+  onReleaseMutation: (token: object) => void;
 }
 
 function prettyJson(value: unknown): string {
@@ -77,8 +91,9 @@ export function ProposalReview({
   onRejected,
   onRefreshed,
   onPreview,
-  onMutationStart,
-  onMutationEnd,
+  busy,
+  onAcquireMutation,
+  onReleaseMutation,
 }: ProposalReviewProps) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -106,13 +121,16 @@ export function ProposalReview({
   // authoritative proposal, never assumed: terminal means the
   // action landed (handled as terminal); still pending means the
   // action is frozen for an explicit retry of the same proposal ID
-  // with the same frozen request.
+  // with the same frozen request. Returns true when the token was
+  // handed off to onApplied (the parent holds it for the
+  // follow-up head refresh); the caller must not release it then.
   const reconcileLost = async (
     action: "apply" | "reject",
     frozen: FrozenRequest,
     gen: number,
     wid: string,
-  ) => {
+    token: object,
+  ): Promise<boolean> => {
     try {
       const detail = await client.getProposal(proposal.proposalId);
       onRefreshed(gen, wid, detail);
@@ -121,48 +139,68 @@ export function ProposalReview({
         setError(
           `The ${action} response was lost; the proposal is still pending. Retry the same ${action} to replay it against the exact proposal ID.`,
         );
+        return false;
       } else if (detail.status === "applied" && detail.appliedRevisionId) {
         setLostAction(null);
-        onApplied(gen, wid, detail.appliedRevisionId);
+        onApplied(gen, wid, detail.appliedRevisionId, token);
+        return true;
       } else if (detail.status === "rejected") {
         setLostAction(null);
         onRejected(gen, wid);
+        return false;
       } else {
         setLostAction(null);
         setError(
           `The ${action} response was lost; the proposal is now ${detail.status}. No revision was created by this ${action}.`,
         );
+        return false;
       }
     } catch (err) {
       setLostAction({ action, proposalId: proposal.proposalId, frozen });
       setError(
         `The ${action} response was lost and the proposal could not be refetched: ${describeApiError(err)} Retry the same ${action}.`,
       );
+      return false;
     }
   };
 
   const doApply = async (frozenArg?: FrozenRequest) => {
     // Bind the operation at its start: the generation and work
     // captured here travel with every callback below, so a late
-    // response cannot write into a newer session.
+    // response cannot write into a newer session. Exclusive
+    // admission first: a second head mutation cannot start while
+    // one is in flight, including the clean path (which used to
+    // bypass the dirty guard entirely). The buttons are disabled
+    // while busy; this synchronous refusal is the backstop.
+    const token = onAcquireMutation();
+    if (!token) {
+      setError(
+        "A save, apply or restore is still in progress; wait for it to finish before starting another action.",
+      );
+      return;
+    }
     const gen = generation;
     const wid = workId;
     const frozen =
       frozenArg ?? freezeProposalAction(proposal.proposalId, "apply");
+    // The token is handed to the parent's follow-up head refresh
+    // when the apply lands; only then must this finally skip
+    // releasing it.
+    let handedOff = false;
     setPending(true);
     setError(null);
     setLostAction(null);
-    onMutationStart();
     try {
       const outcome = await client.applyProposal(frozen);
       if (outcome.appliedRevisionId) {
-        onApplied(gen, wid, outcome.appliedRevisionId);
+        handedOff = true;
+        onApplied(gen, wid, outcome.appliedRevisionId, token);
       } else {
         await refresh(gen, wid);
       }
     } catch (err) {
       if (err instanceof TransportError) {
-        await reconcileLost("apply", frozen, gen, wid);
+        handedOff = await reconcileLost("apply", frozen, gen, wid, token);
       } else if (err instanceof ApiError && err.code === "stale_revision") {
         // The head moved: the server committed pending ->
         // conflicted with no new revision. Refetch the
@@ -178,7 +216,7 @@ export function ProposalReview({
         setError(describeApiError(err));
       }
     } finally {
-      onMutationEnd();
+      if (!handedOff) onReleaseMutation(token);
       setPending(false);
     }
   };
@@ -200,20 +238,32 @@ export function ProposalReview({
   };
 
   const doReject = async (frozenArg?: FrozenRequest) => {
+    // Same exclusive admission as apply: a second head mutation
+    // cannot start while one is in flight.
+    const token = onAcquireMutation();
+    if (!token) {
+      setError(
+        "A save, apply or restore is still in progress; wait for it to finish before starting another action.",
+      );
+      return;
+    }
     const gen = generation;
     const wid = workId;
     const frozen =
       frozenArg ?? freezeProposalAction(proposal.proposalId, "reject");
+    // A lost reject reconciles to applied only when another actor
+    // applied the proposal meanwhile; then the token is handed to
+    // the parent's follow-up head refresh, as in doApply.
+    let handedOff = false;
     setPending(true);
     setError(null);
     setLostAction(null);
-    onMutationStart();
     try {
       await client.rejectProposal(frozen);
       onRejected(gen, wid);
     } catch (err) {
       if (err instanceof TransportError) {
-        await reconcileLost("reject", frozen, gen, wid);
+        handedOff = await reconcileLost("reject", frozen, gen, wid, token);
       } else if (err instanceof ApiError && err.code === "proposal_terminal") {
         setError(`Already terminal: ${describeApiError(err)}`);
         await refresh(gen, wid);
@@ -221,7 +271,7 @@ export function ProposalReview({
         setError(describeApiError(err));
       }
     } finally {
-      onMutationEnd();
+      if (!handedOff) onReleaseMutation(token);
       setPending(false);
     }
   };
@@ -306,7 +356,7 @@ export function ProposalReview({
         <button
           type="button"
           className="ed-button ed-button-primary"
-          disabled={pending || !isPending || lostAction !== null}
+          disabled={pending || busy || !isPending || lostAction !== null}
           onClick={apply}
         >
           {pending ? "Applying…" : "Apply proposal"}
@@ -314,7 +364,7 @@ export function ProposalReview({
         <button
           type="button"
           className="ed-button ed-button-danger"
-          disabled={pending || !isPending || lostAction !== null}
+          disabled={pending || busy || !isPending || lostAction !== null}
           onClick={reject}
         >
           {pending ? "Rejecting…" : "Reject proposal"}
@@ -323,7 +373,7 @@ export function ProposalReview({
           <button
             type="button"
             className="ed-button"
-            disabled={pending}
+            disabled={pending || busy}
             onClick={() =>
               lostAction.action === "apply" ? apply() : reject()
             }
