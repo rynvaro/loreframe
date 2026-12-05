@@ -48,6 +48,26 @@ const (
 	// carried in one dialogue TurnSnapshot: the most recent events
 	// only, in committed order.
 	DefaultMaxTurnSnapshotEvents = 32
+	// DefaultMaxCreationRecords bounds the retained session
+	// creation retry records (D7 section 4). Creation idempotency
+	// is only guaranteed while the record is retained; once the
+	// bound evicts the oldest record there is no deduplication
+	// promise for that request ID.
+	DefaultMaxCreationRecords = 64
+	// MaxRequestIDLength bounds opaque request IDs (D7 section 4:
+	// request IDs are bounded strings). An overlong ID is
+	// rejected as invalid input before any session work.
+	MaxRequestIDLength = 128
+	// MaxTargetIDLength bounds client-supplied target IDs
+	// (pageId, elementId) the same way: they are retained in
+	// request records, so an unbounded ID would defeat the
+	// retained record byte budget.
+	MaxTargetIDLength = 128
+	// MaxRecordedFailureMessageBytes bounds a retained failure
+	// message. A longer message is truncated on retention (the
+	// code is what clients match on); the live return keeps the
+	// full message.
+	MaxRecordedFailureMessageBytes = 512
 	// DefaultIdleTimeout bounds play session idleness (D7 section
 	// 9). An idle session past this deadline is reclaimed; an
 	// active operation is never expired as idle.
@@ -56,13 +76,15 @@ const (
 
 // Config tunes one player Service. Zero values select the defaults
 // from DefaultConfig. Clock and NewSessionID are test hooks; the
-// production defaults are time.Now and crypto-random IDs. Dialogue
-// is the character dialogue boundary; a nil Dialogue means player
-// messages are unavailable and SendMessage fails with
-// execution_failed. Catalog is the approved asset catalog used to
-// resolve display-safe asset references in PageViews and to
-// validate pinned definitions at session start; a nil Catalog
-// means structural validation only and no asset resolution.
+// production defaults are time.Now and crypto-random IDs (which
+// fail closed when the host RNG fails). Dialogue is the character
+// dialogue boundary; a nil Dialogue means player messages are
+// unavailable and SendMessage fails with execution_failed.
+// Catalog is the approved asset catalog used to resolve
+// display-safe asset references in PageViews and to validate pinned
+// definitions at session start; a nil Catalog means structural
+// validation only, and asset-bearing views fail clearly instead of
+// silently omitting asset metadata.
 type Config struct {
 	MaxSessions           int
 	MaxActionsPerSession  int
@@ -73,9 +95,10 @@ type Config struct {
 	MaxTurnsPerSession    int
 	MaxDialogueInputBytes int
 	MaxTurnSnapshotEvents int
+	MaxCreationRecords    int
 	IdleTimeout           time.Duration
 	Clock                 func() time.Time
-	NewSessionID          func() string
+	NewSessionID          func() (string, error)
 	Dialogue              DialogueService
 	Catalog               work.Catalog
 }
@@ -92,6 +115,7 @@ func DefaultConfig() Config {
 		MaxTurnsPerSession:    DefaultMaxTurnsPerSession,
 		MaxDialogueInputBytes: DefaultMaxDialogueInputBytes,
 		MaxTurnSnapshotEvents: DefaultMaxTurnSnapshotEvents,
+		MaxCreationRecords:    DefaultMaxCreationRecords,
 		IdleTimeout:           DefaultIdleTimeout,
 		Clock:                 time.Now,
 		NewSessionID:          newSessionID,
@@ -128,6 +152,9 @@ func (c Config) applyDefaults() Config {
 	if c.MaxTurnSnapshotEvents <= 0 {
 		c.MaxTurnSnapshotEvents = d.MaxTurnSnapshotEvents
 	}
+	if c.MaxCreationRecords <= 0 {
+		c.MaxCreationRecords = d.MaxCreationRecords
+	}
 	if c.IdleTimeout <= 0 {
 		c.IdleTimeout = d.IdleTimeout
 	}
@@ -140,14 +167,13 @@ func (c Config) applyDefaults() Config {
 	return c
 }
 
-// newSessionID returns a fresh opaque session identity.
-func newSessionID() string {
+// newSessionID returns a fresh opaque session identity. A host
+// RNG failure is an execution failure, not a reason to mint a
+// predictable time-based identity: the caller fails closed.
+func newSessionID() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		// crypto/rand failing is a host failure, not a gameplay
-		// outcome; fall back to a time-based value rather than
-		// reusing an identity.
-		return "play-" + time.Now().UTC().Format("20060102150405.000000000")
+		return "", err
 	}
-	return "play-" + hex.EncodeToString(b[:])
+	return "play-" + hex.EncodeToString(b[:]), nil
 }

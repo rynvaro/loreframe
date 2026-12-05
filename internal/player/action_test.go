@@ -2,6 +2,7 @@ package player
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -332,7 +333,7 @@ func TestConflictingIDReuse(t *testing.T) {
 		t.Fatalf("err = %v, want idempotency_conflict", err)
 	}
 	// Same ID, different kind: an action ID reused for dialogue.
-	_, err = svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "shared", Input: "hello"})
+	_, err = svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "shared", ExpectedStateSequence: 0, Input: "hello"})
 	if !hasCode(err, CodeIdempotencyConflict) {
 		t.Fatalf("cross-kind err = %v, want idempotency_conflict", err)
 	}
@@ -353,7 +354,7 @@ func TestCompetingOperationsBusy(t *testing.T) {
 	dlg.mu.Unlock()
 	done := make(chan error, 1)
 	go func() {
-		_, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", Input: "hello"})
+		_, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
 		done <- err
 	}()
 	deadline := time.Now().Add(2 * time.Second)
@@ -522,4 +523,51 @@ func TestActionResultIsolation(t *testing.T) {
 	if replayed.View.Page.Title != "Bookshop" {
 		t.Fatalf("replayed view title = %q, want Bookshop", replayed.View.Page.Title)
 	}
+}
+
+// Request and target IDs are bounded: they are retained in request
+// records, so an unbounded ID would defeat the byte budget.
+func TestActivateIDLengthValidation(t *testing.T) {
+	svc, _, _, _ := testService(t, Config{})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	long := strings.Repeat("x", MaxRequestIDLength+1)
+	_, err := svc.Activate(context.Background(), res.SessionID, ActivateRequest{PageID: "chat", ElementID: "visit", ExpectedStateSequence: 0, RequestID: long})
+	if !hasCode(err, CodeInvalidInput) {
+		t.Fatalf("oversize requestId = %v, want invalid_input", err)
+	}
+	_, err = svc.Activate(context.Background(), res.SessionID, ActivateRequest{PageID: "chat", ElementID: strings.Repeat("e", MaxTargetIDLength+1), ExpectedStateSequence: 0, RequestID: "a-1"})
+	if !hasCode(err, CodeInvalidInput) {
+		t.Fatalf("oversize elementId = %v, want invalid_input", err)
+	}
+}
+
+// When even a minimal terminal outcome does not fit the retained
+// record budget, admission is rejected without creating a record:
+// the rejection is retryable with the same ID.
+func TestActivateCapacityReservationRejectsWithoutRecord(t *testing.T) {
+	svc, _, _, _ := testService(t, Config{MaxSessionRecordBytes: 100})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	_, err := svc.Activate(context.Background(), res.SessionID, visitReq(0, "a-1"))
+	if !hasCode(err, CodeCapacityExceeded) {
+		t.Fatalf("err = %v, want capacity_exceeded", err)
+	}
+	// No record was created, so the same ID is still retryable
+	// rather than conflicting.
+	_, err = svc.Activate(context.Background(), res.SessionID, visitReq(0, "a-1"))
+	if !hasCode(err, CodeCapacityExceeded) {
+		t.Fatalf("retry err = %v, want capacity_exceeded (no record, retryable)", err)
+	}
+}
+
+// Validation rejections create no record and consume no budget.
+func TestActivateInvalidRequestsConsumeNoBudget(t *testing.T) {
+	svc, _, _, _ := testService(t, Config{MaxSessionRecordBytes: 512})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	for i := 0; i < 10; i++ {
+		_, err := svc.Activate(context.Background(), res.SessionID, ActivateRequest{PageID: "chat", ElementID: "visit", ExpectedStateSequence: 0, RequestID: ""})
+		if !hasCode(err, CodeInvalidInput) {
+			t.Fatalf("invalid request %d = %v, want invalid_input", i, err)
+		}
+	}
+	mustActivate(t, svc, res.SessionID, visitReq(0, "a-1"))
 }

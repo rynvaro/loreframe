@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,16 +76,19 @@ func (f *fakeRevisionReader) ReadRevision(ctx context.Context, workID, revisionI
 // every snapshot it receives, returns a canned reply, and can be
 // made to fail sends or closes. When blockSend is non-nil,
 // SendTurn blocks until the channel is closed, which holds the
-// session gate and models an in-flight turn.
+// session gate and models an in-flight turn; blockClose does the
+// same for CloseSession, modelling an in-flight cleanup.
 type fakeDialogue struct {
-	mu        sync.Mutex
-	snapshots []*TurnSnapshot
-	sendCalls int
-	closed    []string
-	replyText string
-	sendErr   error
-	closeErr  error
-	blockSend chan struct{}
+	mu         sync.Mutex
+	snapshots  []*TurnSnapshot
+	sendCalls  int
+	closeCalls int
+	closed     []string
+	replyText  string
+	sendErr    error
+	closeErr   error
+	blockSend  chan struct{}
+	blockClose chan struct{}
 }
 
 func newFakeDialogue() *fakeDialogue {
@@ -114,9 +118,27 @@ func (f *fakeDialogue) SendTurn(ctx context.Context, snap *TurnSnapshot) (*Dialo
 
 func (f *fakeDialogue) CloseSession(ctx context.Context, dialogueSessionID string) error {
 	f.mu.Lock()
+	f.closeCalls++
+	block := f.blockClose
+	err := f.closeErr
+	f.mu.Unlock()
+	if block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.closed = append(f.closed, dialogueSessionID)
-	return f.closeErr
+	return err
+}
+
+func (f *fakeDialogue) closeCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.closeCalls
 }
 
 func (f *fakeDialogue) calls() int {
@@ -175,11 +197,11 @@ func testService(t *testing.T, cfg Config) (*Service, *fakeRevisionReader, *fake
 		cfg.Clock = clock.Now
 	}
 	if cfg.NewSessionID == nil {
-		cfg.NewSessionID = func() string {
+		cfg.NewSessionID = func() (string, error) {
 			idMu.Lock()
 			defer idMu.Unlock()
 			idCounter++
-			return "play-" + itoa(idCounter)
+			return "play-" + itoa(idCounter), nil
 		}
 	}
 	if cfg.Dialogue == nil {
@@ -209,9 +231,15 @@ func itoa(n int) string {
 	return string(b[i:])
 }
 
+// startCounter issues unique creation request IDs for
+// mustStart. Every Start call in tests uses a fresh ID, so
+// creation replay never fires by accident.
+var startCounter int64
+
 func mustStart(t *testing.T, svc *Service, workID, revisionID string) *StartResult {
 	t.Helper()
-	res, err := svc.Start(context.Background(), workID, revisionID)
+	id := atomic.AddInt64(&startCounter, 1)
+	res, err := svc.Start(context.Background(), StartRequest{WorkID: workID, RevisionID: revisionID, RequestID: "start-" + itoa(int(id))})
 	if err != nil {
 		t.Fatalf("Start(%s/%s): %v", workID, revisionID, err)
 	}

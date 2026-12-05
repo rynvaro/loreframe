@@ -30,7 +30,11 @@ const (
 	// retained for retry.
 	CodeCleanupFailed = "cleanup_failed"
 	// CodeOutcomeUnavailable covers an admitted operation whose
-	// terminal outcome cannot be safely reconciled.
+	// terminal outcome cannot be safely reconciled. A dialogue
+	// turn recorded with this code fences its session: new
+	// operations and Close return it until T10 reconciliation
+	// resolves the Run outcome. The same-ID retry returns the
+	// recorded uncertain outcome and never re-executes the turn.
 	CodeOutcomeUnavailable = "outcome_unavailable"
 	// CodeInvalidElement covers an element that cannot be activated
 	// as addressed: missing from the current page, on a different

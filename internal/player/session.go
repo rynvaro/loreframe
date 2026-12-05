@@ -100,10 +100,17 @@ const (
 // conflict, not a new record. Records are never evicted while the
 // session is usable; the record count and byte budgets bound them
 // instead.
+//
+// The retained content is bounded: requestID and payload are
+// bounded at the request boundary, and every outcome field is
+// measured by recordBytes. A dialogue record retains only the
+// bounded reply plus correlation (state sequence, character and
+// page at admission) — never a full TurnSnapshot copy.
 type requestRecord struct {
-	kind    requestKind
-	payload string // normalized request fields; for dialogue, the raw input
-	done    bool   // true once the terminal outcome is retained
+	kind      requestKind
+	requestID string // the map key, retained for byte accounting
+	payload   string // normalized request fields; for dialogue, the canonical {expectedSequence, input}
+	done      bool   // true once the terminal outcome is retained
 
 	// Success outcome: the committed event and the committed state
 	// snapshot the result was derived from. The PageView is rebuilt
@@ -111,41 +118,126 @@ type requestRecord struct {
 	event    *ActionEvent
 	snapshot GameState
 
-	// Dialogue success outcome: the reply and the immutable turn
-	// snapshot it was produced from.
-	reply    *DialogueReply
-	turnSnap *TurnSnapshot
+	// Dialogue success outcome: the bounded reply plus the
+	// correlation needed to replay it. The full TurnSnapshot is
+	// preserved through the admitted call only; it is not retained
+	// per record.
+	reply             *DialogueReply
+	dialogueSequence  int64
+	dialogueCharacter string
+	dialoguePage      string
 
 	// Failure outcome: the terminal error of a confirmed failure.
-	err *RuntimeError
+	// uncertain is true when the outcome is outcome_unavailable:
+	// the admitted operation may or may not have committed, so it
+	// must never be re-executed and the session is fenced until
+	// T10 reconciliation.
+	err       *RuntimeError
+	uncertain bool
 }
 
-// recordBytes measures one record as canonical JSON of its retained
-// outcome, for the retained record byte budget.
+// retainedError is the canonical JSON form of a retained failure.
+type retainedError struct {
+	Code    string `json:"code"`
+	Phase   string `json:"phase"`
+	Message string `json:"message"`
+}
+
+// retainedDialogue is the canonical JSON form of a retained
+// dialogue success: the bounded reply plus correlation.
+type retainedDialogue struct {
+	Reply     string `json:"reply"`
+	Sequence  int64  `json:"sequence"`
+	Character string `json:"character"`
+	Page      string `json:"page"`
+}
+
+// retainedRecord is the canonical JSON form of a retained request
+// record. recordBytes measures exactly this: every retained field
+// (request identity, payload and outcome) is counted, so the
+// session record byte budget bounds the real retained size.
+type retainedRecord struct {
+	Kind      requestKind       `json:"kind"`
+	Request   string            `json:"requestId"`
+	Payload   string            `json:"payload"`
+	Error     *retainedError    `json:"error,omitempty"`
+	Reply     *retainedDialogue `json:"reply,omitempty"`
+	Event     *ActionEvent      `json:"event,omitempty"`
+	Values    map[string]any    `json:"values,omitempty"`
+	Uncertain bool              `json:"uncertain,omitempty"`
+}
+
+// retainedJSON returns the canonical JSON of the retained record.
+func (r *requestRecord) retainedJSON() ([]byte, error) {
+	rec := retainedRecord{
+		Kind:      r.kind,
+		Request:   r.requestID,
+		Payload:   r.payload,
+		Uncertain: r.uncertain,
+	}
+	if r.err != nil {
+		rec.Error = &retainedError{Code: r.err.Code, Phase: r.err.Phase, Message: r.err.Message}
+	} else if r.reply != nil {
+		rec.Reply = &retainedDialogue{
+			Reply:     r.reply.Text,
+			Sequence:  r.dialogueSequence,
+			Character: r.dialogueCharacter,
+			Page:      r.dialoguePage,
+		}
+	} else {
+		rec.Event = r.event
+		rec.Values = r.snapshot.Values
+	}
+	return json.Marshal(rec)
+}
+
+// recordBytesFloor sums the retained string lengths plus a fixed
+// envelope allowance. It is the fallback when the canonical JSON
+// cannot be produced (unreachable for validated retained data);
+// it never returns zero for a done record.
+func (r *requestRecord) recordBytesFloor() int {
+	n := len(string(r.kind)) + len(r.requestID) + len(r.payload) + 64
+	if r.err != nil {
+		n += len(r.err.Code) + len(r.err.Phase) + len(r.err.Message)
+	}
+	if r.reply != nil {
+		n += len(r.reply.Text) + len(r.dialogueCharacter) + len(r.dialoguePage) + 16
+	}
+	if r.event != nil {
+		n += eventBytes(r.event)
+	}
+	n += len(r.snapshot.Values) * 64
+	return n
+}
+
+// recordBytes measures one record as canonical JSON of everything
+// it retains: request identity, normalized payload and the full
+// outcome (event + snapshot values, bounded reply + correlation,
+// or error code + phase + message). A failed marshal never counts
+// zero: the summed field lengths are used instead.
 func (r *requestRecord) recordBytes() int {
 	if r == nil || !r.done {
 		return 0
 	}
-	if r.err != nil {
-		return len(r.err.Message)
+	if data, err := r.retainedJSON(); err == nil {
+		return len(data)
 	}
-	if r.reply != nil {
-		n := len(r.reply.Text)
-		if r.turnSnap != nil {
-			if data, err := json.Marshal(r.turnSnap); err == nil {
-				n += len(data)
-			}
-		}
-		return n
+	return r.recordBytesFloor()
+}
+
+// minimalOutcomeBytes measures the smallest terminal outcome this
+// request can retain: its identity and payload plus a short fixed
+// failure. Admission reserves this much before creating the
+// record, so a confirmed failure always fits afterwards.
+func minimalOutcomeBytes(kind requestKind, requestID, payload string) int {
+	rec := &requestRecord{
+		kind:      kind,
+		requestID: requestID,
+		payload:   payload,
+		done:      true,
+		err:       &RuntimeError{Code: CodeCapacityExceeded, Phase: work.PhaseOperation, Message: "capacity exceeded"},
 	}
-	n := 0
-	if r.event != nil {
-		n += eventBytes(r.event)
-	}
-	if data, err := json.Marshal(r.snapshot.Values); err == nil {
-		n += len(data)
-	}
-	return n
+	return rec.recordBytes()
 }
 
 // sessionState is the mutable gameplay state of one session. It is
@@ -166,8 +258,16 @@ type sessionState struct {
 // admitted operation per session; competing operations return busy)
 // and is never held across model I/O. mu protects the mutable
 // fields and is only held for short critical sections. Lock order
-// is always gate, then mu. State is staged on copies and published
-// wholesale under mu.
+// is always gate, then mu; the service mutex is never taken while
+// holding the gate, and the gate is never taken while holding mu.
+//
+// Lifecycle flags (closing, cleanupFailed, closed, uncertain) are
+// written only while holding the gate (and under mu, so a reader
+// without the gate sees a consistent value). They are read either
+// under the gate or under mu alone. The registry maps live under
+// the service mutex only; a gate holder never touches them, so a
+// session removed between lookup and gate acquisition is detected
+// by rechecking the flags after acquiring the gate.
 type Session struct {
 	gate sync.Mutex // exclusive logical operation gate
 	mu   sync.Mutex // protects the mutable fields below
@@ -186,9 +286,27 @@ type Session struct {
 	actionCount int
 	turnCount   int
 
-	closing       bool // close in progress; admission fenced
+	closing       bool // cleanup executing or its registry update pending; admission fenced
 	cleanupFailed bool // cleanup failed; admission fenced, retry close only
+	closed        bool // cleanup succeeded; the session is removed or being removed, never resurrected
+	uncertain     bool // an admitted dialogue outcome is unreconciled; fenced until T10 reconciliation
 	lastActivity  time.Time
+}
+
+// lifecycleState reports the session lifecycle flags. It may be
+// called with or without the gate; the flags are read under mu.
+func (s *Session) lifecycleState() (closed, fenced, uncertain bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed, s.cleanupFailed, s.uncertain
+}
+
+// isClosing reports whether a cleanup is executing. It may be
+// called with or without the gate; the flag is read under mu.
+func (s *Session) isClosing() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closing
 }
 
 // ID returns the unique play session ID.

@@ -141,7 +141,9 @@ func assertGolden(t *testing.T, name string, got *PageView) {
 
 // R-09: a missing approved asset fails clearly at projection
 // time instead of exposing a misleading hotspot over missing art.
-// Without a catalog no resolution is attempted.
+// An asset-bearing view requires a resolving catalog: without one
+// the view fails instead of silently omitting asset metadata.
+// A view with no asset references still builds without a catalog.
 func TestPageViewMissingAsset(t *testing.T) {
 	fix := loadFixture(t)
 	def := *fix.def
@@ -156,8 +158,14 @@ func TestPageViewMissingAsset(t *testing.T) {
 	if !hasCode(err, CodeExecutionFailed) {
 		t.Fatalf("err = %v, want execution_failed for an unapproved asset", err)
 	}
-	// Without a catalog the view builds without resolution.
-	if _, err := BuildPageView(&def, "rev_1", "shop", state, nil); err != nil {
-		t.Fatalf("view without a catalog: %v", err)
+	// Without a catalog an asset-bearing view fails clearly.
+	if _, err := BuildPageView(&def, "rev_1", "shop", state, nil); !hasCode(err, CodeExecutionFailed) {
+		t.Fatalf("view without a catalog = %v, want execution_failed for an asset-bearing page", err)
+	}
+	// The chat page carries no asset references (the keeper has no
+	// avatar), so it still builds without a catalog.
+	chat := GameState{CurrentPageID: "chat", Values: map[string]any{"parcelDelivered": false}, StateSequence: 0}
+	if _, err := BuildPageView(&def, "rev_1", "chat", chat, nil); err != nil {
+		t.Fatalf("asset-free view without a catalog: %v", err)
 	}
 }

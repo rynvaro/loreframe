@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -46,11 +47,11 @@ func TestStartAtExactRevision(t *testing.T) {
 
 func TestStartUnknownRevision(t *testing.T) {
 	svc, _, _, _ := testService(t, Config{})
-	_, err := svc.Start(context.Background(), "work_1", "rev_missing")
+	_, err := svc.Start(context.Background(), StartRequest{WorkID: "work_1", RevisionID: "rev_missing", RequestID: "start-missing"})
 	if !hasCode(err, CodeRevisionNotFound) || !hasPhase(err, work.PhaseRequest) {
 		t.Fatalf("err = %v, want revision_not_found in request phase", err)
 	}
-	_, err = svc.Start(context.Background(), "", "rev_1")
+	_, err = svc.Start(context.Background(), StartRequest{WorkID: "", RevisionID: "rev_1", RequestID: "start-empty"})
 	if !hasCode(err, CodeInvalidInput) {
 		t.Fatalf("err = %v, want invalid_input for an empty workId", err)
 	}
@@ -62,7 +63,7 @@ func TestStartInvalidDefinition(t *testing.T) {
 	bad := *fix.def
 	bad.EntryPageID = "no_such_page"
 	reader.put(&Revision{WorkID: "work_1", RevisionID: "rev_bad", Definition: &bad})
-	_, err := svc.Start(context.Background(), "work_1", "rev_bad")
+	_, err := svc.Start(context.Background(), StartRequest{WorkID: "work_1", RevisionID: "rev_bad", RequestID: "start-bad"})
 	var ve *work.ValidationError
 	if !errors.As(err, &ve) {
 		t.Fatalf("err = %v, want a work validation error", err)
@@ -132,7 +133,7 @@ func TestCloseRejectsLaterOps(t *testing.T) {
 	if !hasCode(err, CodeSessionNotFound) {
 		t.Fatalf("Activate after close = %v, want session_not_found", err)
 	}
-	_, err = svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "x", Input: "hi"})
+	_, err = svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "x", ExpectedStateSequence: 0, Input: "hi"})
 	if !hasCode(err, CodeSessionNotFound) {
 		t.Fatalf("SendMessage after close = %v, want session_not_found", err)
 	}
@@ -155,7 +156,7 @@ func TestCloseWhileActiveReturnsBusy(t *testing.T) {
 	dlg.mu.Unlock()
 	done := make(chan error, 1)
 	go func() {
-		_, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", Input: "hello"})
+		_, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
 		done <- err
 	}()
 	// Wait until the turn is admitted and blocked inside the fake.
@@ -236,7 +237,7 @@ func TestExpireIdleSkipsActiveOperation(t *testing.T) {
 	dlg.mu.Unlock()
 	done := make(chan error, 1)
 	go func() {
-		_, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", Input: "hello"})
+		_, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
 		done <- err
 	}()
 	deadline := time.Now().Add(2 * time.Second)
@@ -328,7 +329,7 @@ func TestSessionCapacity(t *testing.T) {
 	svc, _, _, _ := testService(t, Config{MaxSessions: 2})
 	mustStart(t, svc, "work_1", "rev_1")
 	mustStart(t, svc, "work_1", "rev_1")
-	_, err := svc.Start(context.Background(), "work_1", "rev_1")
+	_, err := svc.Start(context.Background(), StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "start-cap-3"})
 	if !hasCode(err, CodeCapacityExceeded) {
 		t.Fatalf("third Start = %v, want capacity_exceeded", err)
 	}
@@ -342,7 +343,7 @@ func TestSessionCapacity(t *testing.T) {
 	if err := svc2.Close(context.Background(), first.SessionID); !hasCode(err, CodeCleanupFailed) {
 		t.Fatalf("Close with failing cleanup = %v, want cleanup_failed", err)
 	}
-	if _, err := svc2.Start(context.Background(), "work_1", "rev_1"); !hasCode(err, CodeCapacityExceeded) {
+	if _, err := svc2.Start(context.Background(), StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "start-fenced"}); !hasCode(err, CodeCapacityExceeded) {
 		t.Fatalf("Start while fenced = %v, want capacity_exceeded", err)
 	}
 	dlg2.mu.Lock()
@@ -352,4 +353,253 @@ func TestSessionCapacity(t *testing.T) {
 		t.Fatalf("Close retry: %v", err)
 	}
 	mustStart(t, svc2, "work_1", "rev_1")
+}
+
+// D7 section 4: creation is idempotent within the bounded
+// process-local record. The same request ID with the same scope
+// replays the original session; a different scope conflicts; after
+// close the record reports the closed outcome, never resurrecting
+// the session.
+func TestStartCreationReplayAndConflict(t *testing.T) {
+	svc, _, _, _ := testService(t, Config{})
+	first, err := svc.Start(context.Background(), StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "create-1"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	replayed, err := svc.Start(context.Background(), StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "create-1"})
+	if err != nil {
+		t.Fatalf("replay Start: %v", err)
+	}
+	if replayed.SessionID != first.SessionID || replayed.DialogueSessionID != first.DialogueSessionID {
+		t.Fatalf("replayed = %+v, want the original session identities", replayed)
+	}
+	if replayed.State.CurrentPageID != "chat" || replayed.View.Page.ID != "chat" {
+		t.Fatalf("replayed = %+v, want the original initial state and view", replayed)
+	}
+	// The replay does not consume capacity: a second distinct
+	// session still fits in a capacity-2 service.
+	svc2, _, _, _ := testService(t, Config{MaxSessions: 2})
+	if _, err := svc2.Start(context.Background(), StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "create-1"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if _, err := svc2.Start(context.Background(), StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "create-1"}); err != nil {
+		t.Fatalf("replay Start: %v", err)
+	}
+	if _, err := svc2.Start(context.Background(), StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "create-2"}); err != nil {
+		t.Fatalf("second session Start: %v", err)
+	}
+	// The same ID with a different revision conflicts.
+	if _, err := svc.Start(context.Background(), StartRequest{WorkID: "work_1", RevisionID: "rev_2", RequestID: "create-1"}); !hasCode(err, CodeIdempotencyConflict) {
+		t.Fatalf("conflicting Start = %v, want idempotency_conflict", err)
+	}
+	// After close, the retained record reports the closed outcome.
+	if err := svc.Close(context.Background(), first.SessionID); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := svc.Start(context.Background(), StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "create-1"}); !hasCode(err, CodeSessionClosed) {
+		t.Fatalf("replay after close = %v, want session_closed", err)
+	}
+}
+
+// Creation request identity is required and bounded.
+func TestStartRequestIDValidation(t *testing.T) {
+	svc, _, _, _ := testService(t, Config{})
+	if _, err := svc.Start(context.Background(), StartRequest{WorkID: "work_1", RevisionID: "rev_1"}); !hasCode(err, CodeInvalidInput) {
+		t.Fatalf("Start without requestId = %v, want invalid_input", err)
+	}
+	long := make([]byte, MaxRequestIDLength+1)
+	for i := range long {
+		long[i] = 'x'
+	}
+	if _, err := svc.Start(context.Background(), StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: string(long)}); !hasCode(err, CodeInvalidInput) {
+		t.Fatalf("Start with an oversize requestId = %v, want invalid_input", err)
+	}
+}
+
+// Start validates the exact revision identity the reader returns.
+func TestStartRevisionIdentityMismatch(t *testing.T) {
+	fix := loadFixture(t)
+	reader := &mismatchedRevisionReader{rev: &Revision{WorkID: "work_2", RevisionID: "rev_1", Definition: fix.def}}
+	svc, err := NewService(reader, Config{Clock: newFakeClock().Now, Catalog: fix.catalog, Dialogue: newFakeDialogue()})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if _, err := svc.Start(context.Background(), StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "start-mismatch"}); !hasCode(err, CodeExecutionFailed) {
+		t.Fatalf("Start with a mismatched revision = %v, want execution_failed", err)
+	}
+}
+
+// mismatchedRevisionReader always returns the same revision
+// regardless of the requested identity.
+type mismatchedRevisionReader struct {
+	rev *Revision
+}
+
+func (r *mismatchedRevisionReader) ReadRevision(ctx context.Context, workID, revisionID string) (*Revision, error) {
+	return r.rev, nil
+}
+
+// Session ID allocation fails closed on collision: no silent reuse
+// and no time-based fallback. The allocator hands out one distinct
+// pair, then keeps returning the already-used play ID.
+func TestSessionIDCollisionFailsClosed(t *testing.T) {
+	fix := loadFixture(t)
+	reader := newFakeRevisionReader()
+	reader.put(&Revision{WorkID: "work_1", RevisionID: "rev_1", Definition: fix.def})
+	var calls int
+	var idMu sync.Mutex
+	svc, err := NewService(reader, Config{
+		Clock:    newFakeClock().Now,
+		Catalog:  fix.catalog,
+		Dialogue: newFakeDialogue(),
+		NewSessionID: func() (string, error) {
+			idMu.Lock()
+			defer idMu.Unlock()
+			calls++
+			switch calls {
+			case 1:
+				return "play-1", nil
+			case 2:
+				return "dlg-1", nil
+			default:
+				return "play-1", nil
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if _, err := svc.Start(context.Background(), StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "start-1"}); err != nil {
+		t.Fatalf("first Start: %v", err)
+	}
+	if _, err := svc.Start(context.Background(), StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "start-2"}); !hasCode(err, CodeExecutionFailed) {
+		t.Fatalf("second Start with a colliding ID = %v, want execution_failed", err)
+	}
+}
+
+// A failing ID allocator fails Start instead of minting a
+// time-based ID.
+func TestSessionIDAllocationErrorFailsStart(t *testing.T) {
+	fix := loadFixture(t)
+	reader := newFakeRevisionReader()
+	reader.put(&Revision{WorkID: "work_1", RevisionID: "rev_1", Definition: fix.def})
+	svc, err := NewService(reader, Config{
+		Clock:        newFakeClock().Now,
+		Catalog:      fix.catalog,
+		Dialogue:     newFakeDialogue(),
+		NewSessionID: func() (string, error) { return "", errors.New("rand unavailable") },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if _, err := svc.Start(context.Background(), StartRequest{WorkID: "work_1", RevisionID: "rev_1", RequestID: "start-1"}); !hasCode(err, CodeExecutionFailed) {
+		t.Fatalf("Start with a failing allocator = %v, want execution_failed", err)
+	}
+}
+
+// Inspect during a blocked cleanup reports session_closed, never a
+// busy view for a closing session.
+func TestInspectDuringBlockedCleanup(t *testing.T) {
+	svc, _, dlg, _ := testService(t, Config{})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	dlg.mu.Lock()
+	dlg.blockClose = make(chan struct{})
+	dlg.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- svc.Close(context.Background(), res.SessionID) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		dlg.mu.Lock()
+		blocked := dlg.closeCalls == 1
+		dlg.mu.Unlock()
+		if blocked {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("cleanup was not entered")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := svc.Inspect(context.Background(), res.SessionID); !hasCode(err, CodeSessionClosed) {
+		t.Fatalf("Inspect during cleanup = %v, want session_closed", err)
+	}
+	dlg.mu.Lock()
+	close(dlg.blockClose)
+	dlg.mu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if dlg.closeCount() != 1 {
+		t.Fatalf("close calls = %d, want 1", dlg.closeCount())
+	}
+	if _, err := svc.Inspect(context.Background(), res.SessionID); !hasCode(err, CodeSessionNotFound) {
+		t.Fatalf("Inspect after close = %v, want session_not_found", err)
+	}
+}
+
+// Concurrent closes: exactly one succeeds, CloseSession runs once,
+// and the session is gone afterwards.
+func TestConcurrentCloses(t *testing.T) {
+	svc, _, dlg, _ := testService(t, Config{})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	results := make(chan error, 2)
+	go func() { results <- svc.Close(context.Background(), res.SessionID) }()
+	go func() { results <- svc.Close(context.Background(), res.SessionID) }()
+	errs := []error{<-results, <-results}
+	var ok, other int
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case hasCode(err, CodeBusy) || hasCode(err, CodeSessionNotFound):
+			other++
+		default:
+			t.Fatalf("unexpected Close error: %v", err)
+		}
+	}
+	if ok != 1 || other != 1 {
+		t.Fatalf("Close results = %v, want exactly one success and one busy/not-found", errs)
+	}
+	if dlg.closeCount() != 1 {
+		t.Fatalf("close calls = %d, want 1", dlg.closeCount())
+	}
+	if _, err := svc.Inspect(context.Background(), res.SessionID); !hasCode(err, CodeSessionNotFound) {
+		t.Fatalf("Inspect after concurrent closes = %v, want session_not_found", err)
+	}
+}
+
+// White-box stale-pointer interleavings: a concurrent close's
+// phase 1 has run (flags set under the session mutex) between
+// another goroutine's lookup and gate acquisition. Activate must
+// refuse on the flags, with no state change.
+func TestActivateOnStalePointerFlags(t *testing.T) {
+	cases := []struct {
+		name string
+		set  func(sess *Session)
+		code string
+	}{
+		{"closed", func(sess *Session) { sess.closed = true }, CodeSessionNotFound},
+		{"cleanupFailed", func(sess *Session) { sess.cleanupFailed = true }, CodeSessionClosed},
+		{"uncertain", func(sess *Session) { sess.uncertain = true }, CodeOutcomeUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _, _, _ := testService(t, Config{})
+			res := mustStart(t, svc, "work_1", "rev_1")
+			sess, status := svc.lookup(res.SessionID)
+			if status != lookupOK {
+				t.Fatalf("lookup status = %v, want ok", status)
+			}
+			sess.mu.Lock()
+			tc.set(sess)
+			sess.mu.Unlock()
+			_, err := svc.Activate(context.Background(), res.SessionID, ActivateRequest{PageID: "chat", ElementID: "visit", ExpectedStateSequence: 0, RequestID: "a-1"})
+			if !hasCode(err, tc.code) {
+				t.Fatalf("Activate = %v, want %s", err, tc.code)
+			}
+			if got := svc.sessions[res.SessionID]; got == nil {
+				t.Fatal("the session must still be listed after a refused operation")
+			}
+		})
+	}
 }

@@ -143,13 +143,15 @@ func actionEnabled(def *work.WorkDefinition, actionID string, values map[string]
 }
 
 // resolveAsset resolves one work-local asset ID to its display-safe
-// reference. A nil catalog skips resolution (no Assets entry); a
-// provided catalog must resolve every exposed asset, so a missing
-// approved asset fails clearly instead of exposing a misleading
-// interactive target over missing art.
+// reference. A page or definition that references an asset
+// requires a catalog: with a nil catalog the view fails with
+// execution_failed instead of silently omitting the asset
+// metadata. A provided catalog must resolve every exposed asset,
+// so a missing approved asset fails clearly instead of exposing a
+// misleading interactive target over missing art.
 func resolveAsset(def *work.WorkDefinition, catalog work.Catalog, assets map[string]AssetDisplay, assetID string) error {
 	if catalog == nil {
-		return nil
+		return errCandidate(CodeExecutionFailed, "asset %q cannot be resolved without a catalog", assetID)
 	}
 	if _, ok := assets[assetID]; ok {
 		return nil

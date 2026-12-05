@@ -2,6 +2,8 @@ package player
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 
 	"github.com/rynvaro/loreframe/internal/work"
 )
@@ -13,16 +15,22 @@ import (
 // never mutates a captured snapshot. The same snapshot is used
 // across model invocations for the admitted turn. No gameplay
 // mutation tools are exposed through the character path.
+//
+// DialogueSessionID is the stable host dialogue identity: the same
+// value is passed to SendTurn (via this snapshot) and to
+// CloseSession, and it never changes across navigation. It is the
+// play session's dialogue identity, not a model-chosen value.
 type TurnSnapshot struct {
-	PlaySessionID string
-	WorkID        string
-	RevisionID    string
-	CharacterID   string
-	CurrentPageID string
-	StateSequence int64
-	Values        map[string]any
-	Events        []ActionEvent
-	Input         string
+	PlaySessionID     string
+	DialogueSessionID string
+	WorkID            string
+	RevisionID        string
+	CharacterID       string
+	CurrentPageID     string
+	StateSequence     int64
+	Values            map[string]any
+	Events            []ActionEvent
+	Input             string
 }
 
 // clone returns an owned copy of the snapshot.
@@ -52,6 +60,15 @@ type DialogueReply struct {
 // identity after terminal outcomes are reconciled; it is the
 // cleanup hook the player service invokes on close and idle
 // expiration.
+//
+// Error classification is the service's contract: a confirmed
+// terminal failure is a *RuntimeError with a terminal code (for
+// example model_failed); an uncertain outcome is a *RuntimeError
+// with CodeOutcomeUnavailable, or a cancelled/deadline context
+// (the Run may still commit). The player records an uncertain
+// outcome without re-executing it and fences the session until
+// T10 reconciliation. A plain non-RuntimeError failure is a
+// confirmed model failure.
 type DialogueService interface {
 	// SendTurn runs one admitted turn. ctx governs the turn
 	// lifetime; the service holds the session gate until SendTurn
@@ -67,7 +84,11 @@ type DialogueService interface {
 // DialogueResult is the outcome of one admitted dialogue turn: the
 // provider reply and the immutable snapshot it was produced from.
 // Replayed is true when the result is a replay of a recorded
-// outcome rather than a fresh turn.
+// outcome rather than a fresh turn. A replayed snapshot carries
+// the recorded correlation (identities, character, page, sequence
+// and input); the full admission-time values and events are
+// preserved through the admitted call only, not retained per
+// record.
 type DialogueResult struct {
 	Reply    *DialogueReply `json:"reply"`
 	Snapshot *TurnSnapshot  `json:"-"`
@@ -91,10 +112,47 @@ func (r *DialogueResult) clone() *DialogueResult {
 // SendMessageRequest is one player message. RequestID shares the
 // session-scoped request record space with actions: an identical
 // retry replays the recorded reply, and a reused ID with a
-// different input is an idempotency conflict.
+// different input or expected sequence is an idempotency conflict.
+// ExpectedStateSequence is required by D7 section 4: a delayed
+// message from before an action must not run against newer
+// gameplay facts.
 type SendMessageRequest struct {
-	RequestID string
-	Input     string
+	RequestID             string
+	ExpectedStateSequence int64
+	Input                 string
+}
+
+// dialoguePayload is the normalized request payload used for replay
+// identity: the expected sequence and the raw input.
+func dialoguePayload(req SendMessageRequest) string {
+	data, _ := json.Marshal(struct {
+		ExpectedSequence int64  `json:"expectedSequence"`
+		Input            string `json:"input"`
+	}{ExpectedSequence: req.ExpectedStateSequence, Input: req.Input})
+	return string(data)
+}
+
+// validateSendMessageRequest checks the request fields before any
+// session work. The request ID is bounded like every retained
+// request identity; the input is bounded at the dialogue limit.
+// The message never echoes untrusted values.
+func validateSendMessageRequest(cfg Config, req SendMessageRequest) error {
+	if req.RequestID == "" {
+		return errRequest(CodeInvalidInput, "requestId is required")
+	}
+	if len(req.RequestID) > MaxRequestIDLength {
+		return errRequest(CodeInvalidInput, "requestId is over the %d byte limit", MaxRequestIDLength)
+	}
+	if req.Input == "" {
+		return errRequest(CodeInvalidInput, "input is required")
+	}
+	if len(req.Input) > cfg.MaxDialogueInputBytes {
+		return errRequest(CodeRequestTooLarge, "input is %d bytes, over the %d byte limit", len(req.Input), cfg.MaxDialogueInputBytes)
+	}
+	if req.ExpectedStateSequence < 0 {
+		return errRequest(CodeInvalidInput, "expectedStateSequence must not be negative")
+	}
+	return nil
 }
 
 // SendMessage admits one player message on a chat page. It acquires
@@ -106,20 +164,23 @@ type SendMessageRequest struct {
 // start while a turn is in flight and no new run is admitted on the
 // same dialogue identity while the old turn may still commit.
 //
+// Admission order: replay/conflict lookup first, then the
+// current-sequence check under the gate before admitting the model
+// turn. A stale message returns stale_state with no provider call;
+// a confirmed failure is recorded like any admitted operation.
 // Only chat layouts admit player messages. The character path
 // exposes no gameplay mutation tools: a turn never changes
 // GameState and never increments StateSequence. A model failure
-// preserves previously committed gameplay actions and state. No
-// terminal reconciliation is simulated here; that is T07/T10's job.
+// preserves previously committed gameplay actions and state.
+//
+// An uncertain turn outcome (outcome_unavailable, or a cancelled
+// wait) is recorded, never re-executed, and fences the session:
+// new operations return outcome_unavailable and Close returns
+// outcome_unavailable until T10 reconciles the Run. No terminal
+// reconciliation is simulated here; that is T07/T10's job.
 func (s *Service) SendMessage(ctx context.Context, sessionID string, req SendMessageRequest) (*DialogueResult, error) {
-	if req.RequestID == "" {
-		return nil, errRequest(CodeInvalidInput, "requestId is required")
-	}
-	if req.Input == "" {
-		return nil, errRequest(CodeInvalidInput, "input is required")
-	}
-	if len(req.Input) > s.cfg.MaxDialogueInputBytes {
-		return nil, errRequest(CodeRequestTooLarge, "input is %d bytes, over the %d byte limit", len(req.Input), s.cfg.MaxDialogueInputBytes)
+	if err := validateSendMessageRequest(s.cfg, req); err != nil {
+		return nil, err
 	}
 	sess, status := s.lookup(sessionID)
 	switch status {
@@ -131,27 +192,26 @@ func (s *Service) SendMessage(ctx context.Context, sessionID string, req SendMes
 	if !sess.gate.TryLock() {
 		return nil, errOperation(CodeBusy, "session %q has an operation in flight", sessionID)
 	}
-	defer sess.gate.Unlock()
+	// expireIfIdle returns nil with the gate held, or an error
+	// with the gate released.
 	if err := s.expireIfIdle(ctx, sess); err != nil {
 		return nil, err
 	}
+	defer sess.gate.Unlock()
 	if s.cfg.Dialogue == nil {
 		return nil, errCandidate(CodeExecutionFailed, "dialogue service is not configured")
 	}
 	now := s.cfg.Clock()
+	payload := dialoguePayload(req)
 
 	sess.mu.Lock()
-	if sess.closing || sess.cleanupFailed {
-		sess.mu.Unlock()
-		return nil, errRequest(CodeSessionClosed, "session %q is closed for cleanup", sessionID)
-	}
 	// The request record check precedes all mutable preconditions.
 	if rec, ok := sess.records[req.RequestID]; ok {
 		if !rec.done {
 			sess.mu.Unlock()
 			return nil, errOperation(CodeBusy, "request %q is already in flight", req.RequestID)
 		}
-		if rec.kind != requestKindDialogue || rec.payload != req.Input {
+		if rec.kind != requestKindDialogue || rec.payload != payload {
 			sess.mu.Unlock()
 			return nil, errOperation(CodeIdempotencyConflict, "requestId %q was used with a different operation", req.RequestID)
 		}
@@ -160,44 +220,80 @@ func (s *Service) SendMessage(ctx context.Context, sessionID string, req SendMes
 			sess.mu.Unlock()
 			return nil, &err
 		}
+		reply := *rec.reply
+		corr := dialogueCorrelation{sequence: rec.dialogueSequence, character: rec.dialogueCharacter, page: rec.dialoguePage}
 		sess.mu.Unlock()
-		return s.replayDialogue(sess, req.RequestID)
+		return s.replayDialogue(sess, req.RequestID, req.Input, &reply, corr)
+	}
+	// An uncertain session is fenced against new operations, but
+	// the record lookup above still replays recorded outcomes.
+	if sess.uncertain {
+		sess.mu.Unlock()
+		return nil, errRequest(CodeOutcomeUnavailable, "session %q has an unreconciled dialogue outcome", sessionID)
 	}
 	if len(sess.records) >= s.cfg.MaxRequestRecords {
 		sess.mu.Unlock()
 		return nil, errOperation(CodeCapacityExceeded, "request record capacity %d reached", s.cfg.MaxRequestRecords)
 	}
+	// Reserve capacity for a safe terminal outcome before
+	// admission, like actions: a rejection here creates no
+	// record and is retryable with the same ID.
+	if sess.recordBytes+minimalOutcomeBytes(requestKindDialogue, req.RequestID, payload) > s.cfg.MaxSessionRecordBytes {
+		sess.mu.Unlock()
+		return nil, errOperation(CodeCapacityExceeded, "request record byte capacity %d reached", s.cfg.MaxSessionRecordBytes)
+	}
 	if sess.turnCount >= s.cfg.MaxTurnsPerSession {
 		sess.mu.Unlock()
 		return nil, errOperation(CodeCapacityExceeded, "turn capacity %d reached", s.cfg.MaxTurnsPerSession)
 	}
+	// Admit the request: create the record before any mutable
+	// precondition, so confirmed failures (wrong page, stale
+	// sequence, model failure) are retained like actions.
+	sess.records[req.RequestID] = &requestRecord{kind: requestKindDialogue, requestID: req.RequestID, payload: payload}
 	state := sess.snapshotState()
+	events := recentEvents(sess.events, s.cfg.MaxTurnSnapshotEvents)
+	sess.mu.Unlock()
+
+	// Validate preconditions against the pinned definition and
+	// authoritative state. Failures are recorded (the record
+	// exists); no provider call is made.
 	page, ok := sess.def.Pages[state.CurrentPageID]
 	if !ok {
-		sess.mu.Unlock()
-		return nil, errCandidate(CodeExecutionFailed, "current page %q does not exist", state.CurrentPageID)
+		err := errCandidate(CodeExecutionFailed, "current page %q does not exist", state.CurrentPageID)
+		s.recordFailure(sess, req.RequestID, err)
+		return nil, err
 	}
 	if page.Layout.Kind != work.LayoutChat {
-		sess.mu.Unlock()
-		return nil, errOperation(CodeActionNotAllowed, "only chat layouts admit player messages")
+		err := errOperation(CodeActionNotAllowed, "only chat layouts admit player messages")
+		s.recordFailure(sess, req.RequestID, err)
+		return nil, err
 	}
 	characterID := page.Layout.CharacterID
 	if _, ok := sess.def.Characters[characterID]; !ok {
-		sess.mu.Unlock()
-		return nil, errCandidate(CodeExecutionFailed, "character %q does not exist", characterID)
+		err := errCandidate(CodeExecutionFailed, "character %q does not exist", characterID)
+		s.recordFailure(sess, req.RequestID, err)
+		return nil, err
+	}
+	if req.ExpectedStateSequence != state.StateSequence {
+		err := errOperation(CodeStaleState, "expected state sequence %d, current is %d", req.ExpectedStateSequence, state.StateSequence)
+		s.recordFailure(sess, req.RequestID, err)
+		return nil, err
 	}
 	snap := &TurnSnapshot{
-		PlaySessionID: sess.id,
-		WorkID:        sess.workID,
-		RevisionID:    sess.revisionID,
-		CharacterID:   characterID,
-		CurrentPageID: state.CurrentPageID,
-		StateSequence: state.StateSequence,
-		Values:        copyValues(state.Values),
-		Events:        recentEvents(sess.events, s.cfg.MaxTurnSnapshotEvents),
-		Input:         req.Input,
+		PlaySessionID:     sess.id,
+		DialogueSessionID: sess.dialogueSessionID,
+		WorkID:            sess.workID,
+		RevisionID:        sess.revisionID,
+		CharacterID:       characterID,
+		CurrentPageID:     state.CurrentPageID,
+		StateSequence:     state.StateSequence,
+		Values:            copyValues(state.Values),
+		Events:            events,
+		Input:             req.Input,
 	}
-	sess.records[req.RequestID] = &requestRecord{kind: requestKindDialogue, payload: req.Input}
+	// The turn is admitted to the model only now: a stale or
+	// misaddressed message never counts as a turn attempt.
+	sess.mu.Lock()
 	sess.turnCount++
 	sess.touch(now)
 	sess.mu.Unlock()
@@ -206,24 +302,41 @@ func (s *Service) SendMessage(ctx context.Context, sessionID string, req SendMes
 	// alone serializes the session, and the snapshot is immutable.
 	reply, err := s.cfg.Dialogue.SendTurn(ctx, snap.clone())
 	if err != nil {
-		modelErr := errCandidate(CodeModelFailed, "dialogue turn failed")
-		if re, ok := err.(*RuntimeError); ok {
-			modelErr = re
-		}
-		s.recordFailure(sess, req.RequestID, modelErr)
-		return nil, modelErr
+		return nil, s.recordDialogueError(sess, req.RequestID, err)
 	}
 	if reply == nil {
-		modelErr := errCandidate(CodeModelFailed, "dialogue turn failed")
-		s.recordFailure(sess, req.RequestID, modelErr)
-		return nil, modelErr
+		err := errCandidate(CodeModelFailed, "dialogue turn failed")
+		s.recordFailure(sess, req.RequestID, err)
+		return nil, err
 	}
-
+	// The full outcome must fit the retained record budget. If it
+	// does not, record a bounded capacity outcome instead of the
+	// reply: the turn ran exactly once and is never re-run.
+	prospective := &requestRecord{
+		kind: requestKindDialogue, requestID: req.RequestID, payload: payload, done: true,
+		reply: &DialogueReply{Text: reply.Text}, dialogueSequence: state.StateSequence,
+		dialogueCharacter: characterID, dialoguePage: state.CurrentPageID,
+	}
+	if _, err := prospective.retainedJSON(); err != nil {
+		err := errCandidate(CodeExecutionFailed, "dialogue outcome cannot be serialized: %v", err)
+		s.recordFailure(sess, req.RequestID, err)
+		return nil, err
+	}
+	sess.mu.Lock()
+	fits := sess.recordBytes+prospective.recordBytes() <= s.cfg.MaxSessionRecordBytes
+	sess.mu.Unlock()
+	if !fits {
+		err := errOperation(CodeCapacityExceeded, "request record byte capacity %d reached", s.cfg.MaxSessionRecordBytes)
+		s.recordFailure(sess, req.RequestID, err)
+		return nil, err
+	}
 	sess.mu.Lock()
 	if rec, ok := sess.records[req.RequestID]; ok {
 		rec.done = true
 		rec.reply = &DialogueReply{Text: reply.Text}
-		rec.turnSnap = snap.clone()
+		rec.dialogueSequence = state.StateSequence
+		rec.dialogueCharacter = characterID
+		rec.dialoguePage = state.CurrentPageID
 		sess.recordBytes += rec.recordBytes()
 	}
 	sess.touch(s.cfg.Clock())
@@ -231,21 +344,82 @@ func (s *Service) SendMessage(ctx context.Context, sessionID string, req SendMes
 	return &DialogueResult{Reply: &DialogueReply{Text: reply.Text}, Snapshot: snap}, nil
 }
 
-// replayDialogue rebuilds a recorded dialogue result. The
-// TurnSnapshot is retained in the record, so the replayed result
-// carries the snapshot the reply was produced from.
-func (s *Service) replayDialogue(sess *Session, requestID string) (*DialogueResult, error) {
-	sess.mu.Lock()
-	rec := sess.records[requestID]
-	sess.mu.Unlock()
-	if rec == nil || !rec.done || rec.reply == nil || rec.turnSnap == nil {
-		return nil, errCandidate(CodeOutcomeUnavailable, "recorded dialogue outcome cannot be replayed")
-	}
+// dialogueCorrelation is the replay correlation retained for a
+// dialogue success: the admission sequence, character and page.
+// The full TurnSnapshot is not retained per record.
+type dialogueCorrelation struct {
+	sequence  int64
+	character string
+	page      string
+}
+
+// replayDialogue rebuilds a recorded dialogue result from the
+// retained bounded reply plus correlation. The replayed snapshot
+// carries the recorded correlation and the request input; the full
+// admission-time values and events are preserved through the
+// admitted call only.
+func (s *Service) replayDialogue(sess *Session, requestID, input string, reply *DialogueReply, corr dialogueCorrelation) (*DialogueResult, error) {
 	return &DialogueResult{
-		Reply:    &DialogueReply{Text: rec.reply.Text},
-		Snapshot: rec.turnSnap.clone(),
+		Reply: &DialogueReply{Text: reply.Text},
+		Snapshot: &TurnSnapshot{
+			PlaySessionID:     sess.id,
+			DialogueSessionID: sess.dialogueSessionID,
+			WorkID:            sess.workID,
+			RevisionID:        sess.revisionID,
+			CharacterID:       corr.character,
+			CurrentPageID:     corr.page,
+			StateSequence:     corr.sequence,
+			Input:             input,
+		},
 		Replayed: true,
 	}, nil
+}
+
+// recordDialogueError records a dialogue turn failure and returns
+// the error to report. A typed uncertain error is recorded as an
+// uncertain outcome and fences the session until T10
+// reconciliation; it is never re-executed. Any other error is a
+// confirmed failure, recorded like any admitted operation.
+//
+// Extension point (T10): reconciliation verifies the actual Axiom
+// Run terminal state for the recorded turn and either replaces the
+// uncertain outcome with the confirmed outcome or clears the
+// fence. Nothing here invents a terminal Run status.
+func (s *Service) recordDialogueError(sess *Session, requestID string, err error) error {
+	if isUncertainDialogueError(err) {
+		uncertainErr := errCandidate(CodeOutcomeUnavailable, "dialogue outcome is uncertain; the turn must be reconciled before new operations")
+		sess.mu.Lock()
+		if rec, ok := sess.records[requestID]; ok {
+			rec.done = true
+			rec.err = uncertainErr
+			rec.uncertain = true
+			sess.recordBytes += rec.recordBytes()
+		}
+		sess.uncertain = true
+		sess.touch(s.cfg.Clock())
+		sess.mu.Unlock()
+		return uncertainErr
+	}
+	modelErr := errCandidate(CodeModelFailed, "dialogue turn failed")
+	if re, ok := err.(*RuntimeError); ok {
+		modelErr = re
+	}
+	s.recordFailure(sess, requestID, modelErr)
+	return modelErr
+}
+
+// isUncertainDialogueError reports whether a SendTurn error means
+// the turn outcome is unknown: the provider reported
+// outcome_unavailable, or the wait was cancelled or timed out
+// while the Run may still commit. A plain provider error is a
+// confirmed model failure; the dialogue service is responsible for
+// classifying its errors.
+func isUncertainDialogueError(err error) bool {
+	var re *RuntimeError
+	if errors.As(err, &re) && re.Code == CodeOutcomeUnavailable {
+		return true
+	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // recentEvents returns owned copies of the most recent events, in

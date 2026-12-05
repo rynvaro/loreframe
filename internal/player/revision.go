@@ -28,6 +28,13 @@ var ErrRevisionNotFound = errors.New("player: revision not found")
 // immutable revisions: the same work/revision pair always yields
 // the same definition, and the definition is never mutated after
 // it is returned.
+//
+// The service enforces the immutable-return contract by
+// composition: Start checks that the returned revision carries the
+// exact requested work/revision identity, validates the definition
+// once, and treats it as read-only from then on. All mutable state
+// is staged on copies of the definition's default values, never on
+// the definition itself.
 type RevisionReader interface {
 	// ReadRevision returns the exact work/revision pair, or
 	// ErrRevisionNotFound (wrapped or not) when it does not exist.

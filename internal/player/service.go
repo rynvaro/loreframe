@@ -2,6 +2,9 @@ package player
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"sync"
 	"time"
@@ -14,19 +17,38 @@ import (
 // A Service is safe for concurrent use. Sessions are independent:
 // one session's operations never block another session's.
 //
-// Lock discipline: the service mutex protects the registry maps
-// only; a session gate serializes that session's operations; a
-// session mutex protects that session's mutable fields and is only
-// held for short critical sections, never across model I/O. Lock
-// order is always service mutex, then session gate, then session
-// mutex; a session mutex is never held while taking the service
-// mutex.
+// Lock discipline. Three locks, one order, never nested the other
+// way:
+//
+//   - createMu serializes session creation (Start), so two Starts
+//     with the same request ID cannot both pass the creation
+//     replay check. It is the outermost lock: it may be held
+//     while taking the service mutex, never the reverse.
+//   - The service mutex protects the registry maps (sessions,
+//     fenced, creation records) only. It is never taken while
+//     holding a session gate, and the gate is never taken while
+//     holding it: lookup releases it before any gate operation.
+//   - A session gate serializes that session's operations. The
+//     session mutex protects that session's mutable fields and is
+//     only held for short critical sections, never across model
+//     I/O. Lock order is always gate, then session mutex.
+//
+// Lifecycle flags (closing, cleanupFailed, closed, uncertain) are
+// written only while holding the session gate (and under the
+// session mutex, so a reader without the gate sees a consistent
+// value). A session removed between registry lookup and gate
+// acquisition is detected by rechecking the flags after acquiring
+// the gate: a closed session reports session_not_found, a fenced
+// one session_closed, an uncertain one outcome_unavailable.
 type Service struct {
-	mu       sync.Mutex
-	cfg      Config
-	reader   RevisionReader
-	sessions map[string]*Session
-	fenced   map[string]*Session // cleanup-failed sessions, admission fenced
+	mu            sync.Mutex
+	createMu      sync.Mutex
+	cfg           Config
+	reader        RevisionReader
+	sessions      map[string]*Session
+	fenced        map[string]*Session // cleanup-failed sessions, admission fenced
+	creations     map[string]*creationRecord
+	creationOrder []string // FIFO creation record order, for bounded eviction
 }
 
 // NewService builds a player Service over a revision reader. The
@@ -36,11 +58,23 @@ func NewService(reader RevisionReader, cfg Config) (*Service, error) {
 		return nil, errCandidate(CodeExecutionFailed, "revision reader is required")
 	}
 	return &Service{
-		cfg:      cfg.applyDefaults(),
-		reader:   reader,
-		sessions: make(map[string]*Session),
-		fenced:   make(map[string]*Session),
+		cfg:       cfg.applyDefaults(),
+		reader:    reader,
+		sessions:  make(map[string]*Session),
+		fenced:    make(map[string]*Session),
+		creations: make(map[string]*creationRecord),
 	}, nil
+}
+
+// StartRequest is one session creation request. RequestID is
+// required: it keys the bounded process-local creation retry
+// record (D7 section 4). An identical retry returns the original
+// session; the same ID with a different work or revision
+// conflicts.
+type StartRequest struct {
+	WorkID     string
+	RevisionID string
+	RequestID  string
 }
 
 // StartResult is the outcome of starting play: the new session
@@ -54,31 +88,93 @@ type StartResult struct {
 	View              *PageView `json:"view"`
 }
 
+// creationRecord is one retained session creation retry mapping
+// (D7 section 4): the fingerprint of the creation request scope
+// and the session it created. It is retained while the session is
+// retained and after close, so a retry after response loss
+// reports the closed outcome instead of resurrecting the session.
+// Eviction ends the deduplication promise for that request ID.
+type creationRecord struct {
+	fingerprint string
+	sessionID   string
+}
+
+// creationFingerprint is the deterministic fingerprint of a
+// creation request scope: the kind plus the exact work/revision
+// pair. The same request ID with a different fingerprint is a
+// conflict, not a replay.
+func creationFingerprint(workID, revisionID string) (string, error) {
+	data, err := json.Marshal(struct {
+		Kind       string `json:"kind"`
+		WorkID     string `json:"workId"`
+		RevisionID string `json:"revisionId"`
+	}{Kind: "play", WorkID: workID, RevisionID: revisionID})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}
+
 // Start loads an exact work/revision pair, verifies the definition,
 // pins it and publishes a new session. The latest work head never
 // changes an active session; a new revision or restart creates a
 // new session with fresh defaults. The session is published only
 // after initialization succeeds.
-func (s *Service) Start(ctx context.Context, workID, revisionID string) (*StartResult, error) {
-	if workID == "" || revisionID == "" {
+//
+// Creation is idempotent within the bounded process-local record:
+// the same RequestID with the same work/revision scope replays the
+// original session identities and initial view, and after the
+// session is closed it reports session_closed instead of
+// resurrecting it. The same ID with a different scope conflicts.
+func (s *Service) Start(ctx context.Context, req StartRequest) (*StartResult, error) {
+	if req.WorkID == "" || req.RevisionID == "" {
 		return nil, errRequest(CodeInvalidInput, "workId and revisionId are required")
 	}
-	rev, err := s.reader.ReadRevision(ctx, workID, revisionID)
+	if req.RequestID == "" {
+		return nil, errRequest(CodeInvalidInput, "requestId is required")
+	}
+	if len(req.RequestID) > MaxRequestIDLength {
+		return nil, errRequest(CodeInvalidInput, "requestId is over the %d byte limit", MaxRequestIDLength)
+	}
+	// Serialize creation: two Starts with the same request ID
+	// must not both pass the replay check.
+	s.createMu.Lock()
+	defer s.createMu.Unlock()
+	fingerprint, err := creationFingerprint(req.WorkID, req.RevisionID)
+	if err != nil {
+		return nil, errCandidate(CodeExecutionFailed, "creation request cannot be fingerprinted: %v", err)
+	}
+	if rec, ok := s.creations[req.RequestID]; ok {
+		if rec.fingerprint != fingerprint {
+			return nil, errOperation(CodeIdempotencyConflict, "requestId %q was used with a different work or revision", req.RequestID)
+		}
+		return s.replayCreation(rec)
+	}
+	rev, err := s.reader.ReadRevision(ctx, req.WorkID, req.RevisionID)
 	if err != nil {
 		if errors.Is(err, ErrRevisionNotFound) {
-			return nil, errRequest(CodeRevisionNotFound, "revision %q of work %q does not exist", revisionID, workID)
+			return nil, errRequest(CodeRevisionNotFound, "revision %q of work %q does not exist", req.RevisionID, req.WorkID)
 		}
-		return nil, errCandidate(CodeExecutionFailed, "revision %q of work %q cannot be read: %v", revisionID, workID, err)
+		return nil, errCandidate(CodeExecutionFailed, "revision %q of work %q cannot be read: %v", req.RevisionID, req.WorkID, err)
 	}
 	if rev == nil || rev.Definition == nil {
-		return nil, errCandidate(CodeExecutionFailed, "revision %q of work %q has no definition", revisionID, workID)
+		return nil, errCandidate(CodeExecutionFailed, "revision %q of work %q has no definition", req.RevisionID, req.WorkID)
+	}
+	// The reader must return the exact requested identity. A
+	// mismatched revision is a composition failure, not a
+	// playable session. The pinned definition is treated as
+	// immutable from here on: the service never mutates it, all
+	// mutable state is staged on copies.
+	if rev.WorkID != req.WorkID || rev.RevisionID != req.RevisionID {
+		return nil, errCandidate(CodeExecutionFailed, "revision reader returned a different work/revision identity")
 	}
 	if err := work.Validate(rev.Definition, s.cfg.Catalog); err != nil {
 		return nil, err
 	}
 	values, err := rev.Definition.DefaultValues()
 	if err != nil {
-		return nil, errCandidate(CodeExecutionFailed, "revision %q defaults cannot be initialized: %v", revisionID, err)
+		return nil, errCandidate(CodeExecutionFailed, "revision %q defaults cannot be initialized: %v", req.RevisionID, err)
 	}
 	initial := GameState{
 		CurrentPageID: rev.Definition.EntryPageID,
@@ -89,17 +185,27 @@ func (s *Service) Start(ctx context.Context, workID, revisionID string) (*StartR
 	// initial view cannot be projected is not a usable session,
 	// so Start fails here instead of publishing a session that
 	// can never render.
-	view, err := BuildPageView(rev.Definition, revisionID, initial.CurrentPageID, initial, s.cfg.Catalog)
+	view, err := BuildPageView(rev.Definition, req.RevisionID, initial.CurrentPageID, initial, s.cfg.Catalog)
 	if err != nil {
 		return nil, err
 	}
 	now := s.cfg.Clock()
+	s.mu.Lock()
+	if len(s.sessions)+len(s.fenced) >= s.cfg.MaxSessions {
+		s.mu.Unlock()
+		return nil, errRequest(CodeCapacityExceeded, "session capacity %d reached", s.cfg.MaxSessions)
+	}
+	playID, dialogueID, err := s.allocateSessionIDsLocked()
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
 	sess := &Session{
-		id:                s.cfg.NewSessionID(),
-		workID:            workID,
-		revisionID:        revisionID,
+		id:                playID,
+		workID:            req.WorkID,
+		revisionID:        req.RevisionID,
 		def:               rev.Definition,
-		dialogueSessionID: s.cfg.NewSessionID(),
+		dialogueSessionID: dialogueID,
 		state: sessionState{
 			currentPageID: initial.CurrentPageID,
 			values:        copyValues(initial.Values),
@@ -108,22 +214,106 @@ func (s *Service) Start(ctx context.Context, workID, revisionID string) (*StartR
 		records:      make(map[string]*requestRecord),
 		lastActivity: now,
 	}
-	s.mu.Lock()
-	if len(s.sessions)+len(s.fenced) >= s.cfg.MaxSessions {
-		s.mu.Unlock()
-		return nil, errRequest(CodeCapacityExceeded, "session capacity %d reached", s.cfg.MaxSessions)
-	}
-	s.sessions[sess.id] = sess
+	s.sessions[playID] = sess
 	s.mu.Unlock()
+	s.storeCreation(req.RequestID, fingerprint, playID)
 
 	return &StartResult{
-		SessionID:         sess.id,
-		DialogueSessionID: sess.dialogueSessionID,
-		WorkID:            workID,
-		RevisionID:        revisionID,
+		SessionID:         playID,
+		DialogueSessionID: dialogueID,
+		WorkID:            req.WorkID,
+		RevisionID:        req.RevisionID,
 		State:             initial,
 		View:              view,
 	}, nil
+}
+
+// replayCreation returns the original outcome of a creation
+// request: the original session identities and the initial view
+// rebuilt from the pinned definition. A session that is gone or
+// fenced reports session_closed rather than resurrecting.
+func (s *Service) replayCreation(rec *creationRecord) (*StartResult, error) {
+	sess, status := s.lookup(rec.sessionID)
+	switch status {
+	case lookupNotFound, lookupFenced:
+		return nil, errRequest(CodeSessionClosed, "session %q is closed", rec.sessionID)
+	}
+	values, err := sess.def.DefaultValues()
+	if err != nil {
+		return nil, errCandidate(CodeExecutionFailed, "revision defaults cannot be initialized: %v", err)
+	}
+	initial := GameState{
+		CurrentPageID: sess.def.EntryPageID,
+		Values:        values,
+		StateSequence: 0,
+	}
+	view, err := BuildPageView(sess.def, sess.revisionID, initial.CurrentPageID, initial, s.cfg.Catalog)
+	if err != nil {
+		return nil, err
+	}
+	return &StartResult{
+		SessionID:         sess.id,
+		DialogueSessionID: sess.dialogueSessionID,
+		WorkID:            sess.workID,
+		RevisionID:        sess.revisionID,
+		State:             initial,
+		View:              view,
+	}, nil
+}
+
+// storeCreation retains a creation retry record, evicting the
+// oldest when the bound is reached. The caller must hold
+// createMu. Eviction ends the deduplication promise for that
+// request ID (D7 section 4).
+func (s *Service) storeCreation(requestID, fingerprint, sessionID string) {
+	if _, ok := s.creations[requestID]; ok {
+		return
+	}
+	for len(s.creationOrder) >= s.cfg.MaxCreationRecords {
+		oldest := s.creationOrder[0]
+		s.creationOrder = s.creationOrder[1:]
+		delete(s.creations, oldest)
+	}
+	s.creations[requestID] = &creationRecord{fingerprint: fingerprint, sessionID: sessionID}
+	s.creationOrder = append(s.creationOrder, requestID)
+}
+
+// maxSessionIDAttempts bounds ID regeneration on collision. A
+// collision after this many attempts is an execution failure,
+// never a silent reuse.
+const maxSessionIDAttempts = 8
+
+// allocateSessionIDsLocked allocates a fresh play ID and dialogue
+// ID that are non-empty, distinct and unused in either registry
+// map. The caller must hold the service mutex.
+func (s *Service) allocateSessionIDsLocked() (playID, dialogueID string, err error) {
+	for i := 0; i < maxSessionIDAttempts; i++ {
+		play, err := s.cfg.NewSessionID()
+		if err != nil {
+			return "", "", errCandidate(CodeExecutionFailed, "session ID cannot be allocated: %v", err)
+		}
+		dlg, err := s.cfg.NewSessionID()
+		if err != nil {
+			return "", "", errCandidate(CodeExecutionFailed, "session ID cannot be allocated: %v", err)
+		}
+		if play == "" || dlg == "" || play == dlg {
+			continue
+		}
+		if _, ok := s.sessions[play]; ok {
+			continue
+		}
+		if _, ok := s.fenced[play]; ok {
+			continue
+		}
+		if _, ok := s.sessions[dlg]; ok {
+			continue
+		}
+		if _, ok := s.fenced[dlg]; ok {
+			continue
+		}
+		return play, dlg, nil
+	}
+	return "", "", errCandidate(CodeExecutionFailed, "session ID cannot be allocated without collision")
 }
 
 // SessionSnapshot is a coherent committed snapshot of one session
@@ -145,6 +335,9 @@ type SessionSnapshot struct {
 // Inspect returns a coherent committed snapshot of one session. A
 // competing operation is reported as busy rather than blocking;
 // the snapshot is still returned. Inspect does not reset idleness.
+// A closing, fenced, closed or uncertain session never returns an
+// active view: closing/fenced report session_closed, a removed one
+// session_not_found, an uncertain one outcome_unavailable.
 func (s *Service) Inspect(ctx context.Context, sessionID string) (*SessionSnapshot, error) {
 	if sessionID == "" {
 		return nil, errRequest(CodeInvalidInput, "sessionId is required")
@@ -156,14 +349,33 @@ func (s *Service) Inspect(ctx context.Context, sessionID string) (*SessionSnapsh
 	case lookupFenced:
 		return nil, errRequest(CodeSessionClosed, "session %q is closed for cleanup", sessionID)
 	}
-	// Idle expiry is checked under the gate: an expired session is
-	// reclaimed and reported as expired when distinguishable.
 	if !sess.gate.TryLock() {
+		// Busy: distinguish a cleanup in flight (or a fenced,
+		// closed or uncertain session) from a plain in-flight
+		// operation, using the lifecycle flags under the session
+		// mutex. Only a live session with an operation in flight
+		// returns a busy view.
+		closed, fenced, uncertain := sess.lifecycleState()
+		if closed {
+			return nil, errRequest(CodeSessionNotFound, "session %q does not exist", sessionID)
+		}
+		if fenced || sess.isClosing() {
+			return nil, errRequest(CodeSessionClosed, "session %q is closed for cleanup", sessionID)
+		}
+		if uncertain {
+			return nil, errRequest(CodeOutcomeUnavailable, "session %q has an unreconciled dialogue outcome", sessionID)
+		}
 		return s.snapshot(sess, true)
 	}
-	defer sess.gate.Unlock()
+	// expireIfIdle returns nil with the gate held, or an error
+	// with the gate released (cleanup ran or the session was
+	// already closed/fenced).
 	if err := s.expireIfIdle(ctx, sess); err != nil {
 		return nil, err
+	}
+	defer sess.gate.Unlock()
+	if _, _, uncertain := sess.lifecycleState(); uncertain {
+		return nil, errRequest(CodeOutcomeUnavailable, "session %q has an unreconciled dialogue outcome", sessionID)
 	}
 	return s.snapshot(sess, false)
 }
@@ -202,33 +414,56 @@ func (s *Service) snapshot(sess *Session, busy bool) (*SessionSnapshot, error) {
 // retry. On cleanup failure admission stays fenced, the cleanup
 // record is retained and only a close retry is admitted. A
 // successful close removes the session; later operations report
-// session_not_found, never resurrecting it.
+// session_not_found, never resurrecting it. A session with an
+// unreconciled dialogue outcome returns outcome_unavailable:
+// its Run may still be active, so cleanup must wait for T10
+// reconciliation.
 func (s *Service) Close(ctx context.Context, sessionID string) error {
 	if sessionID == "" {
 		return errRequest(CodeInvalidInput, "sessionId is required")
 	}
 	sess, status := s.lookup(sessionID)
-	switch status {
-	case lookupNotFound:
+	if status == lookupNotFound {
 		return errRequest(CodeSessionNotFound, "session %q does not exist", sessionID)
-	case lookupFenced:
-		// Retry the fenced cleanup.
-		if !sess.gate.TryLock() {
-			return errOperation(CodeBusy, "session %q has an operation in flight", sessionID)
-		}
-		defer sess.gate.Unlock()
-		return s.cleanupSession(ctx, sess)
 	}
 	if !sess.gate.TryLock() {
 		return errOperation(CodeBusy, "session %q has an operation in flight", sessionID)
 	}
-	defer sess.gate.Unlock()
-	return s.cleanupSession(ctx, sess)
+	// Recheck the lifecycle flags: a concurrent close may have
+	// removed or fenced the session between lookup and gate
+	// acquisition. Never clean a successfully removed session
+	// twice, and never clean an uncertain session.
+	closed, _, uncertain := sess.lifecycleState()
+	if closed {
+		sess.gate.Unlock()
+		return errRequest(CodeSessionNotFound, "session %q does not exist", sessionID)
+	}
+	if uncertain {
+		sess.gate.Unlock()
+		return errRequest(CodeOutcomeUnavailable, "session %q has an unreconciled dialogue outcome", sessionID)
+	}
+	return s.closeLocked(ctx, sess)
 }
 
-// cleanupSession runs the session cleanup: fence admission, release
-// the dialogue identity, then remove the session on success or
-// fence it on failure. The caller must hold the session gate.
+// closeLocked runs the full cleanup for a session whose gate is
+// held by the caller. It runs the fence and dialogue release under
+// the gate, releases the gate, then updates the registry maps. The
+// caller must not hold the gate after this returns.
+func (s *Service) closeLocked(ctx context.Context, sess *Session) error {
+	err := s.cleanupSession(ctx, sess)
+	sess.gate.Unlock()
+	s.finishCleanup(sess, err != nil)
+	return err
+}
+
+// cleanupSession runs the session cleanup fence and dialogue
+// release: it fences admission, releases the dialogue identity,
+// and records the outcome in the session flags. The caller must
+// hold the session gate. It never touches the registry maps: the
+// caller runs finishCleanup after releasing the gate. On failure
+// admission stays fenced and the cleanup record is retained for
+// retry; on success the session is flagged closed and never
+// resurrected.
 func (s *Service) cleanupSession(ctx context.Context, sess *Session) error {
 	sess.mu.Lock()
 	sess.closing = true
@@ -236,28 +471,45 @@ func (s *Service) cleanupSession(ctx context.Context, sess *Session) error {
 	sess.mu.Unlock()
 	if s.cfg.Dialogue != nil {
 		if err := s.cfg.Dialogue.CloseSession(ctx, dialogueID); err != nil {
-			s.mu.Lock()
-			delete(s.sessions, sess.id)
-			s.fenced[sess.id] = sess
-			s.mu.Unlock()
 			sess.mu.Lock()
-			sess.closing = false
 			sess.cleanupFailed = true
 			sess.mu.Unlock()
 			return errCandidate(CodeCleanupFailed, "session %q cleanup failed: %v", sess.id, err)
 		}
 	}
-	s.mu.Lock()
-	delete(s.sessions, sess.id)
-	delete(s.fenced, sess.id)
-	s.mu.Unlock()
+	sess.mu.Lock()
+	sess.closed = true
+	sess.cleanupFailed = false
+	sess.mu.Unlock()
 	return nil
+}
+
+// finishCleanup updates the registry maps after a cleanup. It runs
+// without the session gate: the session flags already record the
+// outcome, so a concurrent operation that acquires the gate first
+// sees the flags and refuses. A failed cleanup moves the session
+// to fenced only if it is still listed; a concurrent successful
+// retry may already have removed it, and must not be re-fenced.
+func (s *Service) finishCleanup(sess *Session, failed bool) {
+	s.mu.Lock()
+	if failed {
+		if _, ok := s.sessions[sess.id]; ok {
+			delete(s.sessions, sess.id)
+			s.fenced[sess.id] = sess
+		}
+	} else {
+		delete(s.sessions, sess.id)
+		delete(s.fenced, sess.id)
+	}
+	s.mu.Unlock()
 }
 
 // ExpireIdle reclaims idle sessions past the idle deadline and
 // retries fenced cleanups. It never expires an active operation:
-// a session with an operation in flight is skipped. It returns the
-// IDs whose cleanup failed; those sessions stay fenced.
+// a session with an operation in flight is skipped. Uncertain
+// sessions are skipped as well: their Run may still be active
+// until T10 reconciliation. It returns the IDs whose cleanup
+// failed; those sessions stay fenced.
 func (s *Service) ExpireIdle(ctx context.Context) []string {
 	now := s.cfg.Clock()
 	s.mu.Lock()
@@ -274,31 +526,31 @@ func (s *Service) ExpireIdle(ctx context.Context) []string {
 		if !sess.gate.TryLock() {
 			continue
 		}
+		// expireOne always releases the gate before returning.
 		failed = s.expireOne(ctx, sess, now, failed)
-		sess.gate.Unlock()
 	}
 	return failed
 }
 
-// expireOne handles one ExpireIdle candidate under its gate. A
-// fenced session gets its cleanup retried; an active session past
-// its idle deadline is reclaimed. It returns the failed list,
-// extended when this session's cleanup failed.
+// expireOne handles one ExpireIdle candidate. The gate is held on
+// entry and released on every path. A removed session is skipped
+// (its cleanup already ran); a fenced session gets its cleanup
+// retried; an idle live session is reclaimed. A cleanup failure is
+// reported in the failed list.
 func (s *Service) expireOne(ctx context.Context, sess *Session, now time.Time, failed []string) []string {
+	closed, fenced, uncertain := sess.lifecycleState()
+	if closed || uncertain {
+		sess.gate.Unlock()
+		return failed
+	}
 	sess.mu.Lock()
-	fenced := sess.cleanupFailed
 	idle := now.Sub(sess.lastActivity) > s.cfg.IdleTimeout
 	sess.mu.Unlock()
-	if fenced {
-		if err := s.cleanupSession(ctx, sess); err != nil {
-			return append(failed, sess.id)
-		}
+	if !fenced && !idle {
+		sess.gate.Unlock()
 		return failed
 	}
-	if !idle {
-		return failed
-	}
-	if err := s.cleanupSession(ctx, sess); err != nil {
+	if err := s.closeLocked(ctx, sess); err != nil {
 		return append(failed, sess.id)
 	}
 	return failed
@@ -315,7 +567,10 @@ const (
 
 // lookup finds a session by ID without taking its gate. A session
 // whose cleanup failed is reported as fenced; its operations return
-// session_closed and only a close retry is admitted.
+// session_closed and only a close retry is admitted. The returned
+// pointer may be stale: a concurrent close can remove the session
+// after lookup returns, so callers must recheck the lifecycle
+// flags after acquiring the gate.
 func (s *Service) lookup(sessionID string) (*Session, lookupStatus) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -329,20 +584,38 @@ func (s *Service) lookup(sessionID string) (*Session, lookupStatus) {
 }
 
 // expireIfIdle reclaims a session that is past its idle deadline.
-// The caller must hold the session gate, so no operation is active
-// and the session cannot be expired mid-operation. A reclaimed
-// session is reported as expired when distinguishable. When cleanup
-// fails the session is fenced instead and the expiry is still
-// reported; the cleanup is retried by ExpireIdle or Close.
+// The caller must hold the session gate.
+//
+// It returns nil with the gate still held when the session is live
+// and not idle. On every error path the gate is released before
+// returning: a stale pointer reports session_not_found instead of
+// being expired, a fenced session reports session_closed, and an
+// idle session runs the full cleanup and reports session_expired
+// on success or cleanup_failed on failure (the session stays
+// fenced, retryable via Close). An uncertain session is never
+// expired: it returns nil and the caller fences it via the
+// lifecycle check.
 func (s *Service) expireIfIdle(ctx context.Context, sess *Session) error {
+	closed, fenced, uncertain := sess.lifecycleState()
+	if closed {
+		sess.gate.Unlock()
+		return errRequest(CodeSessionNotFound, "session %q does not exist", sess.id)
+	}
+	if fenced || sess.isClosing() {
+		sess.gate.Unlock()
+		return errRequest(CodeSessionClosed, "session %q is closed for cleanup", sess.id)
+	}
+	if uncertain {
+		return nil
+	}
 	sess.mu.Lock()
 	idle := s.cfg.Clock().Sub(sess.lastActivity) > s.cfg.IdleTimeout
 	sess.mu.Unlock()
 	if !idle {
 		return nil
 	}
-	// The outcome is expiry either way: cleanup success removes
-	// the session, cleanup failure fences it for retry.
-	_ = s.cleanupSession(ctx, sess)
+	if err := s.closeLocked(ctx, sess); err != nil {
+		return err
+	}
 	return errRequest(CodeSessionExpired, "session %q expired", sess.id)
 }

@@ -112,11 +112,11 @@ func TestDialogueFailureRecorded(t *testing.T) {
 	dlg.mu.Lock()
 	dlg.sendErr = errors.New("provider unavailable")
 	dlg.mu.Unlock()
-	_, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", Input: "hello"})
+	_, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 2, Input: "hello"})
 	if !hasCode(err, CodeModelFailed) {
 		t.Fatalf("err = %v, want model_failed", err)
 	}
-	_, err = svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", Input: "hello"})
+	_, err = svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 2, Input: "hello"})
 	if !hasCode(err, CodeModelFailed) {
 		t.Fatalf("retry err = %v, want the recorded model_failed", err)
 	}
@@ -126,7 +126,7 @@ func TestDialogueFailureRecorded(t *testing.T) {
 	dlg.mu.Lock()
 	dlg.sendErr = nil
 	dlg.mu.Unlock()
-	mustSend(t, svc, res.SessionID, SendMessageRequest{RequestID: "d-2", Input: "hello"})
+	mustSend(t, svc, res.SessionID, SendMessageRequest{RequestID: "d-2", ExpectedStateSequence: 2, Input: "hello"})
 	// The earlier actions are untouched by the failed turn.
 	if got := mustInspect(t, svc, res.SessionID); got.State.CurrentPageID != "chat" || got.State.StateSequence != 2 || got.TurnCount != 2 {
 		t.Fatalf("state = %+v, want chat/sequence 2 with 2 turn attempts", got.State)
@@ -154,9 +154,12 @@ func TestNavigationPreservesDialogueIdentity(t *testing.T) {
 	mustActivate(t, svc, res.SessionID, visitReq(0, "a-1"))
 	mustActivate(t, svc, res.SessionID, deliverReq(1, "a-2"))
 	mustActivate(t, svc, res.SessionID, ActivateRequest{PageID: "shop", ElementID: "return", ExpectedStateSequence: 2, RequestID: "a-3"})
-	got := mustSend(t, svc, res.SessionID, SendMessageRequest{RequestID: "d-1", Input: "thanks"})
+	got := mustSend(t, svc, res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 3, Input: "thanks"})
 	if got.Snapshot.CurrentPageID != "chat" || got.Snapshot.StateSequence != 3 {
 		t.Fatalf("snapshot = %+v, want chat/sequence 3", got.Snapshot)
+	}
+	if got.Snapshot.DialogueSessionID != res.DialogueSessionID {
+		t.Fatalf("snapshot dialogue session ID = %q, want %q", got.Snapshot.DialogueSessionID, res.DialogueSessionID)
 	}
 	if len(got.Snapshot.Events) != 3 {
 		t.Fatalf("snapshot events = %d, want the 3 committed events", len(got.Snapshot.Events))
@@ -166,6 +169,9 @@ func TestNavigationPreservesDialogueIdentity(t *testing.T) {
 	}
 	if dlg.lastSnapshot().PlaySessionID != res.SessionID {
 		t.Fatal("dialogue identity must be the play session identity")
+	}
+	if dlg.lastSnapshot().DialogueSessionID != res.DialogueSessionID {
+		t.Fatal("the snapshot must carry the stable host dialogue identity")
 	}
 	snap := mustInspect(t, svc, res.SessionID)
 	if snap.DialogueSessionID != res.DialogueSessionID {
@@ -210,5 +216,214 @@ func TestDialogueUnconfigured(t *testing.T) {
 	_, err = svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", Input: "hi"})
 	if !hasCode(err, CodeExecutionFailed) {
 		t.Fatalf("err = %v, want execution_failed for an unconfigured dialogue service", err)
+	}
+}
+
+// A stale message returns stale_state with no provider call and no
+// turn attempt; the same ID with the corrected sequence conflicts
+// (the stale rejection is recorded), and a new ID succeeds.
+func TestDialogueStaleMessage(t *testing.T) {
+	svc, _, dlg, _ := testService(t, Config{})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	mustSend(t, svc, res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
+	mustActivate(t, svc, res.SessionID, visitReq(0, "a-1"))
+	mustActivate(t, svc, res.SessionID, ActivateRequest{PageID: "shop", ElementID: "return", ExpectedStateSequence: 1, RequestID: "a-2"})
+	_, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-2", ExpectedStateSequence: 0, Input: "late"})
+	if !hasCode(err, CodeStaleState) {
+		t.Fatalf("err = %v, want stale_state", err)
+	}
+	if dlg.calls() != 1 {
+		t.Fatalf("dialogue calls = %d, want 1 (no provider call for a stale message)", dlg.calls())
+	}
+	if got := mustInspect(t, svc, res.SessionID); got.TurnCount != 1 {
+		t.Fatalf("turn count = %d, want 1 (a stale rejection is not an attempted turn)", got.TurnCount)
+	}
+	// The same ID with the corrected sequence conflicts: the stale
+	// rejection was recorded.
+	_, err = svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-2", ExpectedStateSequence: 2, Input: "late"})
+	if !hasCode(err, CodeIdempotencyConflict) {
+		t.Fatalf("err = %v, want idempotency_conflict", err)
+	}
+	mustSend(t, svc, res.SessionID, SendMessageRequest{RequestID: "d-3", ExpectedStateSequence: 2, Input: "late"})
+	if dlg.calls() != 2 {
+		t.Fatalf("dialogue calls = %d, want 2", dlg.calls())
+	}
+}
+
+// The same request ID with a different expected sequence conflicts,
+// even when the input is identical.
+func TestDialogueChangedSequenceConflict(t *testing.T) {
+	svc, _, dlg, _ := testService(t, Config{})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	mustSend(t, svc, res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
+	_, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 1, Input: "hello"})
+	if !hasCode(err, CodeIdempotencyConflict) {
+		t.Fatalf("err = %v, want idempotency_conflict", err)
+	}
+	if dlg.calls() != 1 {
+		t.Fatalf("dialogue calls = %d, want 1", dlg.calls())
+	}
+}
+
+// An original dialogue reply replays after an action advances the
+// state: the replay carries the admission-time sequence.
+func TestDialogueReplayAfterActionAdvancesState(t *testing.T) {
+	svc, _, dlg, _ := testService(t, Config{})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	first := mustSend(t, svc, res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
+	mustActivate(t, svc, res.SessionID, visitReq(0, "a-1"))
+	replayed := mustSend(t, svc, res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
+	if !replayed.Replayed || replayed.Reply.Text != first.Reply.Text {
+		t.Fatalf("replayed = %+v, want the original reply with Replayed", replayed)
+	}
+	if replayed.Snapshot.StateSequence != 0 {
+		t.Fatalf("replayed snapshot sequence = %d, want the admission-time 0", replayed.Snapshot.StateSequence)
+	}
+	if dlg.calls() != 1 {
+		t.Fatalf("dialogue calls = %d, want 1", dlg.calls())
+	}
+}
+
+// An uncertain turn outcome is recorded, never re-executed, and
+// fences the session: new operations and Close return
+// outcome_unavailable until reconciliation.
+func TestDialogueUncertainOutcomeFencesSession(t *testing.T) {
+	svc, _, dlg, _ := testService(t, Config{})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	dlg.mu.Lock()
+	dlg.sendErr = errCandidate(CodeOutcomeUnavailable, "run outcome unknown")
+	dlg.mu.Unlock()
+	_, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
+	if !hasCode(err, CodeOutcomeUnavailable) {
+		t.Fatalf("err = %v, want outcome_unavailable", err)
+	}
+	// Same-ID retry returns the recorded uncertain outcome with no
+	// second provider call.
+	_, err = svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
+	if !hasCode(err, CodeOutcomeUnavailable) {
+		t.Fatalf("retry err = %v, want the recorded outcome_unavailable", err)
+	}
+	if dlg.calls() != 1 {
+		t.Fatalf("dialogue calls = %d, want 1 (never re-executed)", dlg.calls())
+	}
+	// New operations are fenced.
+	_, err = svc.Activate(context.Background(), res.SessionID, ActivateRequest{PageID: "chat", ElementID: "visit", ExpectedStateSequence: 0, RequestID: "a-1"})
+	if !hasCode(err, CodeOutcomeUnavailable) {
+		t.Fatalf("Activate on an uncertain session = %v, want outcome_unavailable", err)
+	}
+	_, err = svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-2", ExpectedStateSequence: 0, Input: "again"})
+	if !hasCode(err, CodeOutcomeUnavailable) {
+		t.Fatalf("SendMessage on an uncertain session = %v, want outcome_unavailable", err)
+	}
+	if _, err := svc.Inspect(context.Background(), res.SessionID); !hasCode(err, CodeOutcomeUnavailable) {
+		t.Fatalf("Inspect on an uncertain session = %v, want outcome_unavailable", err)
+	}
+	if err := svc.Close(context.Background(), res.SessionID); !hasCode(err, CodeOutcomeUnavailable) {
+		t.Fatalf("Close on an uncertain session = %v, want outcome_unavailable", err)
+	}
+	if dlg.closeCount() != 0 {
+		t.Fatalf("close calls = %d, want 0 (no cleanup while the Run may be active)", dlg.closeCount())
+	}
+	// ExpireIdle skips uncertain sessions: the session stays.
+	if failed := svc.ExpireIdle(context.Background()); len(failed) != 0 {
+		t.Fatalf("ExpireIdle failures = %v, want none", failed)
+	}
+	if _, err := svc.Inspect(context.Background(), res.SessionID); !hasCode(err, CodeOutcomeUnavailable) {
+		t.Fatalf("Inspect after sweep = %v, want outcome_unavailable (still fenced)", err)
+	}
+}
+
+// A cancelled wait is uncertain too: the Run may still commit.
+func TestDialogueCancelledWaitIsUncertain(t *testing.T) {
+	svc, _, dlg, _ := testService(t, Config{})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	dlg.mu.Lock()
+	dlg.sendErr = context.Canceled
+	dlg.mu.Unlock()
+	_, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
+	if !hasCode(err, CodeOutcomeUnavailable) {
+		t.Fatalf("err = %v, want outcome_unavailable for a cancelled wait", err)
+	}
+	_, err = svc.Activate(context.Background(), res.SessionID, ActivateRequest{PageID: "chat", ElementID: "visit", ExpectedStateSequence: 0, RequestID: "a-1"})
+	if !hasCode(err, CodeOutcomeUnavailable) {
+		t.Fatalf("Activate after an uncertain turn = %v, want outcome_unavailable", err)
+	}
+}
+
+// A reply that does not fit the retained record budget is recorded
+// as a bounded capacity outcome, never re-run.
+func TestDialogueLargeReplyBoundedCapacity(t *testing.T) {
+	svc, _, dlg, _ := testService(t, Config{MaxSessionRecordBytes: 256})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	dlg.mu.Lock()
+	dlg.replyText = strings.Repeat("x", 1000)
+	dlg.mu.Unlock()
+	_, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
+	if !hasCode(err, CodeCapacityExceeded) {
+		t.Fatalf("err = %v, want capacity_exceeded for an oversize reply", err)
+	}
+	if dlg.calls() != 1 {
+		t.Fatalf("dialogue calls = %d, want 1 (the turn ran exactly once)", dlg.calls())
+	}
+	// Same-ID retry replays the bounded capacity outcome.
+	_, err = svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
+	if !hasCode(err, CodeCapacityExceeded) {
+		t.Fatalf("retry err = %v, want the recorded capacity_exceeded", err)
+	}
+	if dlg.calls() != 1 {
+		t.Fatalf("dialogue calls = %d, want 1 (no re-run)", dlg.calls())
+	}
+}
+
+// Repeated validation rejections consume no record budget: a valid
+// turn still fits afterwards.
+func TestDialogueInvalidRequestsConsumeNoBudget(t *testing.T) {
+	svc, _, dlg, _ := testService(t, Config{MaxSessionRecordBytes: 256})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	for i := 0; i < 10; i++ {
+		if _, err := svc.SendMessage(context.Background(), res.SessionID, SendMessageRequest{RequestID: "bad", ExpectedStateSequence: 0, Input: ""}); !hasCode(err, CodeInvalidInput) {
+			t.Fatalf("invalid request %d = %v, want invalid_input", i, err)
+		}
+	}
+	mustSend(t, svc, res.SessionID, SendMessageRequest{RequestID: "d-1", ExpectedStateSequence: 0, Input: "hello"})
+	if dlg.calls() != 1 {
+		t.Fatalf("dialogue calls = %d, want 1", dlg.calls())
+	}
+}
+
+// A recorded failure message is truncated to the remaining budget
+// on retention, while the live error keeps the full message.
+// White-box: recordFailure is fed a long error directly.
+func TestDialogueRecordedFailureMessageTruncated(t *testing.T) {
+	svc, _, _, _ := testService(t, Config{MaxSessionRecordBytes: 300})
+	res := mustStart(t, svc, "work_1", "rev_1")
+	sess, status := svc.lookup(res.SessionID)
+	if status != lookupOK {
+		t.Fatalf("lookup status = %v, want ok", status)
+	}
+	sess.mu.Lock()
+	sess.records["r-1"] = &requestRecord{kind: requestKindDialogue, requestID: "r-1", payload: dialoguePayload(SendMessageRequest{RequestID: "r-1", ExpectedStateSequence: 0, Input: "hello"})}
+	sess.mu.Unlock()
+	long := errors.New(strings.Repeat("y", 2000))
+	svc.recordFailure(sess, "r-1", long)
+	// The live error keeps the full message.
+	if len(long.Error()) < 2000 {
+		t.Fatalf("live error = %d bytes, want the full message retained", len(long.Error()))
+	}
+	sess.mu.Lock()
+	rec := sess.records["r-1"]
+	used := sess.recordBytes
+	sess.mu.Unlock()
+	if rec == nil || rec.err == nil {
+		t.Fatal("the failure must be recorded")
+	}
+	if len(rec.err.Message) >= 2000 {
+		t.Fatalf("retained message = %d bytes, want it truncated", len(rec.err.Message))
+	}
+	if used > 300 {
+		t.Fatalf("recorded bytes = %d, want within the 300 byte budget", used)
+	}
+	if !strings.HasSuffix(rec.err.Message, "…(truncated)") {
+		t.Fatalf("retained message = %q, want the truncation marker", rec.err.Message)
 	}
 }
