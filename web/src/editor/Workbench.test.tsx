@@ -689,14 +689,14 @@ function setupBackend() {
   // Hold an individual GET response after the backend has produced it.
   // This makes selection/mutation interleavings deterministic without sleeps.
   const heldReads = new Map<string, () => Promise<void>>();
-  const holdNextRead = (url: string) => {
+  const holdNextResponse = (method: string, url: string) => {
     let release!: () => void;
     let started!: () => void;
     let finished!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const requested = new Promise<void>((resolve) => { started = resolve; });
     const returned = new Promise<void>((resolve) => { finished = resolve; });
-    heldReads.set(url, async () => {
+    heldReads.set(method + " " + url, async () => {
       started();
       await gate;
       finished();
@@ -710,14 +710,16 @@ function setupBackend() {
       method,
       body: typeof init?.body === "string" ? init.body : undefined,
     });
-    const hold = method === "GET" ? heldReads.get(url) : undefined;
-    if (hold) heldReads.delete(url);
+    const key = method + " " + url;
+    const hold = heldReads.get(key);
+    if (hold) heldReads.delete(key);
     const response = await backend.handle(url, init);
     if (hold) await hold();
     return response;
   });
   vi.stubGlobal("fetch", fetchFn);
-  return { backend, calls, fetchFn, holdNextRead };
+  const holdNextRead = (url: string) => holdNextResponse("GET", url);
+  return { backend, calls, fetchFn, holdNextRead, holdNextResponse };
 }
 
 async function createWorkThroughUi(user: ReturnType<typeof userEvent.setup>) {
@@ -855,19 +857,15 @@ describe("workbench", () => {
         screen.getByText(/The current head is rev_external/),
       ).toBeInTheDocument(),
     );
-    // Inspect only: the buffer stays tied to its original base, so
-    // the next save still fences with stale_revision instead of
-    // silently rebasing onto the new head.
-    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe(
-      "Stale Edit",
-    );
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() =>
-      expect(screen.getByText(/Stale base/)).toBeInTheDocument(),
-    );
-    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe(
-      "Stale Edit",
-    );
+    // The authoritative head is installed separately from the pinned
+    // draft. A known stale draft must not issue another save.
+    expect(screen.getByLabelText("Title")).toHaveValue("Stale Edit");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(screen.queryByText(/Head sync required/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    await user.click(screen.getByRole("button", { name: "Discard and continue" }));
+    expect(screen.getByLabelText("Title")).toHaveValue("External Title");
+    expect(screen.queryByText("● Unsaved edits")).not.toBeInTheDocument();
   });
 
   it("ignores a delayed load of a work that is no longer open", async () => {
@@ -1514,6 +1512,134 @@ describe("workbench", () => {
     await waitFor(() =>
       expect(screen.getByText(/Saved as revision rev_/)).toBeInTheDocument(),
     );
+  });
+
+  it.each(["creator", "play"] as const)(
+    "retains the same %s creation after a committed response is lost and departure is cancelled",
+    async (kind) => {
+      const user = userEvent.setup();
+      const { backend, calls } = setupBackend();
+      render(<Workbench />);
+      await createWorkThroughUi(user);
+      const url = kind === "creator" ? "/api/works/work_1/creator-sessions" : "/api/play-sessions";
+      const original = backend.handle.bind(backend);
+      let committed: Response | undefined;
+      let originalBody: RequestInit["body"];
+      backend.handle = async (requestUrl, init) => {
+        if (requestUrl === url && init?.method === "POST") {
+          if (committed && init.body === originalBody) return committed.clone();
+          if (!committed) {
+            const response = await original(requestUrl, init);
+            committed = response.clone();
+            originalBody = init.body;
+            throw new TypeError("response lost after commit");
+          }
+        }
+        return original(requestUrl, init);
+      };
+      const confirmation = vi.spyOn(window, "confirm").mockReturnValue(false);
+      try {
+        if (kind === "creator") {
+          await user.type(screen.getByLabelText("Message to the creator"), "hello creator");
+          await user.click(screen.getByRole("button", { name: "Send" }));
+          await waitFor(() => expect(screen.getByRole("button", { name: "Retry the same message" })).toBeInTheDocument());
+        } else {
+          await user.click(screen.getByRole("button", { name: "Inspect" }));
+          await waitFor(() => expect(screen.getByRole("button", { name: "Play this revision" })).toBeInTheDocument());
+          await user.click(screen.getByRole("button", { name: "Play this revision" }));
+          await waitFor(() => expect(screen.getByRole("button", { name: "Retry the same request" })).toBeInTheDocument());
+        }
+        expect(kind === "creator" ? backend.sessionCounter : backend.playCounter).toBe(1);
+        await user.click(screen.getByRole("button", { name: "New work" }));
+        expect(confirmation).toHaveBeenCalledWith(expect.stringContaining("idle expiry"));
+        expect(screen.getByRole("heading", { name: "The Quiet Bookshop", exact: true })).toBeInTheDocument();
+        if (kind === "play") {
+          await user.click(screen.getByRole("button", { name: "Close play session" }));
+          expect(screen.getByRole("button", { name: "Retry the same request" })).toBeInTheDocument();
+        }
+        await user.click(screen.getByRole("button", {
+          name: kind === "creator" ? "Retry the same message" : "Retry the same request",
+        }));
+        await waitFor(() => expect(screen.getByText(
+          kind === "creator" ? "Sure, here is a thought." : /Play session play_1/
+        )).toBeInTheDocument());
+        const creates = calls.filter(c => c.url === url && c.method === "POST");
+        expect(creates).toHaveLength(2);
+        expect(creates[1]).toEqual(creates[0]);
+        expect(kind === "creator" ? backend.sessionCounter : backend.playCounter).toBe(1);
+      } finally {
+        confirmation.mockRestore();
+      }
+    },
+  );
+
+  it.each(["creator", "play"] as const)(
+    "requires explicit abandonment of an unknown %s creation",
+    async (kind) => {
+      const user = userEvent.setup();
+      const { backend, calls } = setupBackend();
+      render(<Workbench />);
+      await createWorkThroughUi(user);
+      const url = kind === "creator" ? "/api/works/work_1/creator-sessions" : "/api/play-sessions";
+      const original = backend.handle.bind(backend);
+      backend.handle = async (requestUrl, init) => {
+        const response = await original(requestUrl, init);
+        if (requestUrl === url && init?.method === "POST") {
+          throw new TypeError("response lost after commit");
+        }
+        return response;
+      };
+      const confirmation = vi.spyOn(window, "confirm").mockReturnValue(true);
+      try {
+        if (kind === "creator") {
+          await user.type(screen.getByLabelText("Message to the creator"), "hello creator");
+          await user.click(screen.getByRole("button", { name: "Send" }));
+          await waitFor(() => expect(screen.getByRole("button", { name: "Retry the same message" })).toBeInTheDocument());
+          await user.click(screen.getByRole("button", { name: "Discard lost request" }));
+          expect(screen.queryByRole("button", { name: "Retry the same message" })).not.toBeInTheDocument();
+        } else {
+          await user.click(screen.getByRole("button", { name: "Inspect" }));
+          await waitFor(() => expect(screen.getByRole("button", { name: "Play this revision" })).toBeInTheDocument());
+          await user.click(screen.getByRole("button", { name: "Play this revision" }));
+          await waitFor(() => expect(screen.getByRole("button", { name: "Retry the same request" })).toBeInTheDocument());
+          await user.click(screen.getByRole("button", { name: "Close play session" }));
+          expect(screen.queryByText("Play entry")).not.toBeInTheDocument();
+        }
+        expect(confirmation).toHaveBeenCalledWith(expect.stringContaining("idle expiry"));
+        expect(calls.filter(c => c.url === url && c.method === "POST")).toHaveLength(1);
+        expect(kind === "creator" ? backend.sessionCounter : backend.playCounter).toBe(1);
+        expect(backend.closedCreatorSessions).toHaveLength(0);
+        expect(backend.closedPlaySessions).toHaveLength(0);
+      } finally {
+        confirmation.mockRestore();
+      }
+    },
+  );
+
+  it("closes a known play session that arrives after confirmed pending departure", async () => {
+    const user = userEvent.setup();
+    const { backend, holdNextResponse } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Play this revision" })).toBeInTheDocument());
+    const held = holdNextResponse("POST", "/api/play-sessions");
+    const confirmation = vi.spyOn(window, "confirm").mockReturnValue(true);
+    try {
+      await user.click(screen.getByRole("button", { name: "Play this revision" }));
+      await held.requested;
+      await user.click(screen.getByRole("button", { name: "Close play session" }));
+      expect(confirmation).toHaveBeenCalledWith(expect.stringContaining("idle expiry"));
+      expect(screen.queryByText("Play entry")).not.toBeInTheDocument();
+      await act(async () => {
+        held.release();
+        await held.returned;
+      });
+      await waitFor(() => expect(backend.closedPlaySessions).toEqual(["play_1"]));
+    } finally {
+      held.release();
+      confirmation.mockRestore();
+    }
   });
 
   it("creates exactly one play session under StrictMode", async () => {
@@ -2263,7 +2389,7 @@ describe("workbench", () => {
 
   it("does not dispatch a creator message after a delayed creation resolves on a switched-away panel", async () => {
     const user = userEvent.setup();
-    const { backend, calls } = setupBackend();
+    const { backend, calls, holdNextResponse } = setupBackend();
     const workBId = "work_2";
     backend.works.set(workBId, {
       id: workBId,
@@ -2280,24 +2406,38 @@ describe("workbench", () => {
     // is in flight. The creation resolves on an unmounted panel,
     // so it must not proceed to dispatch its message; the
     // unmount cleanup closes the just-created session instead.
-    backend.delaysByUrl.set("POST /api/works/work_1/creator-sessions", 300);
-    await user.type(
-      screen.getByLabelText("Message to the creator"),
-      "please make a proposal to add a new page",
-    );
-    await user.click(screen.getByRole("button", { name: "Send" }));
-    await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
-    await waitFor(() =>
-      expect(screen.getByText("Second Work", { selector: "h2" })).toBeInTheDocument(),
-    );
-    await waitFor(() =>
-      expect(backend.closedCreatorSessions).toHaveLength(1),
-    );
-    const messageCalls = calls.filter(
-      (c) => c.url.includes("/creator-sessions/") && c.url.endsWith("/messages"),
-    );
-    expect(messageCalls).toHaveLength(0);
-    expect(screen.queryByText("Proposal review")).not.toBeInTheDocument();
+    const held = holdNextResponse("POST", "/api/works/work_1/creator-sessions");
+    const confirmation = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      await user.type(
+        screen.getByLabelText("Message to the creator"),
+        "please make a proposal to add a new page",
+      );
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await held.requested;
+      await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
+      expect(confirmation).toHaveBeenCalledWith(expect.stringContaining("idle expiry"));
+      expect(screen.getByRole("heading", { name: "The Quiet Bookshop", exact: true })).toBeInTheDocument();
+      confirmation.mockReturnValue(true);
+      await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
+      await waitFor(() =>
+        expect(screen.getByText("Second Work", { selector: "h2" })).toBeInTheDocument(),
+      );
+      await act(async () => {
+        held.release();
+        await held.returned;
+      });
+      await waitFor(() =>
+        expect(backend.closedCreatorSessions).toHaveLength(1),
+      );
+      expect(calls.filter(c =>
+        c.url.includes("/creator-sessions/") && c.url.endsWith("/messages")
+      )).toHaveLength(0);
+      expect(screen.queryByText("Proposal review")).not.toBeInTheDocument();
+    } finally {
+      held.release();
+      confirmation.mockRestore();
+    }
   });
 
   it("surfaces a failed session close on work switch with a retry handle", async () => {
@@ -2519,73 +2659,135 @@ describe("workbench", () => {
     ).toHaveLength(1);
   });
 
-  it("does not run a head reload while an apply is pending", async () => {
+  it("holds exclusive admission through the authoritative post-apply read", async () => {
+    const user = userEvent.setup();
+    const { backend, calls, holdNextRead } = setupBackend();
+    render(<Workbench />);
+    await createWorkThroughUi(user);
+    await saveSecondRevisionAndPropose(user);
+    await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Restore as new head" })).toBeEnabled(),
+    );
+    const held = holdNextRead("/api/works/work_1");
+    try {
+      await user.click(screen.getByRole("button", { name: "Apply proposal" }));
+      await held.requested;
+      // The POST has committed but its authoritative read has not returned.
+      expect(backend.works.get("work_1")?.headRevisionId).toBe("rev_3");
+      expect(screen.getByLabelText("Title")).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Restore as new head" })).toBeDisabled();
+      await user.click(screen.getByRole("button", { name: "Restore as new head" }));
+      expect(calls.filter(c => c.method === "POST" && c.url.endsWith("/restore"))).toHaveLength(0);
+      await act(async () => {
+        held.release();
+        await held.returned;
+      });
+      await waitFor(() =>
+        expect(screen.getByText(/Proposal applied as revision rev_3/)).toBeInTheDocument(),
+      );
+      expect(screen.getByLabelText("Title")).toBeEnabled();
+    } finally {
+      held.release();
+    }
+  });
+
+  it.each(["save", "apply", "restore"] as const)(
+    "blocks stale-head actions after %s commits but head refresh fails",
+    async (operation) => {
+      const user = userEvent.setup();
+      const { backend, calls } = setupBackend();
+      render(<Workbench />);
+      await createWorkThroughUi(user);
+      await saveSecondRevisionAndPropose(user);
+      await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Restore as new head" })).toBeEnabled(),
+      );
+      await user.type(screen.getByLabelText("Message to the creator"), "another message");
+      if (operation === "save") {
+        await user.type(screen.getByLabelText("Title"), ", updated again");
+      }
+      backend.workReadFailures = 1;
+      const action = operation === "save" ? "Save" :
+        operation === "apply" ? "Apply proposal" : "Restore as new head";
+      await user.click(screen.getByRole("button", { name: action }));
+      await waitFor(() =>
+        expect(screen.getByText(/Head sync required/)).toBeInTheDocument(),
+      );
+      expect(backend.works.get("work_1")?.headRevisionId).toBe("rev_3");
+      expect(screen.getByText(/Last loaded revision rev_2/)).toBeInTheDocument();
+      expect(screen.getByLabelText("Title")).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Restore as new head" })).toBeDisabled();
+      const posts = calls.filter(c => c.method === "POST").length;
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await user.click(screen.getByRole("button", { name: "Restore as new head" }));
+      expect(calls.filter(c => c.method === "POST")).toHaveLength(posts);
+
+      backend.workReadFailures = 1;
+      await user.click(screen.getByRole("button", { name: /Reload head/ }));
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: /Reload head/ })).toBeEnabled(),
+      );
+      expect(screen.getByText(/Head sync required/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+      await user.click(screen.getByRole("button", { name: /Reload head/ }));
+      await waitFor(() =>
+        expect(screen.queryByText(/Head sync required/)).not.toBeInTheDocument(),
+      );
+      expect(screen.getByText(/Head revision rev_3/)).toBeInTheDocument();
+      expect(screen.queryByText(/Committed revision .* is saved/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Reload head/ })).not.toBeInTheDocument();
+      expect(screen.getByLabelText("Title")).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+    },
+  );
+
+  it("cancels a local element against its pinned base after head advances", async () => {
     const user = userEvent.setup();
     const { backend, calls } = setupBackend();
     render(<Workbench />);
     await createWorkThroughUi(user);
-
-    // A save that commits but whose follow-up head read fails:
-    // the committed revision is reported and the reload button
-    // stays visible against a clean buffer.
-    await user.click(screen.getByRole("button", { name: "Title" }));
-    const titleInput = screen.getByLabelText("Title") as HTMLInputElement;
-    await user.clear(titleInput);
-    await user.type(titleInput, "The Quiet Bookshop, Revised");
-    backend.workReadFailures = 1;
+    await user.click(screen.getByRole("button", { name: "Add element to chat" }));
+    const local = screen.getByRole("button", { name: /text: element_/ });
+    const id = local.textContent?.match(/element_[a-z0-9]+/)?.[0];
+    if (!id) throw new Error("missing local element id");
+    const work = backend.works.get("work_1");
+    const original = work?.revisions.find(r => r.id === work.headRevisionId);
+    if (!work || !original) throw new Error("missing work");
+    const definition = {
+      ...original.definition,
+      pages: {
+        ...original.definition.pages,
+        chat: {
+          ...original.definition.pages.chat,
+          elements: [...original.definition.pages.chat.elements,
+            { id, kind: "text" as const, text: "External element" }],
+        },
+      },
+    };
+    work.revisions.push({ ...original, id: "rev_external", parentId: original.id, definition });
+    work.headRevisionId = "rev_external";
     await user.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() =>
-      expect(screen.getByText(/could not be reloaded/)).toBeInTheDocument(),
-    );
-    await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: /Reload head/ }),
-      ).toBeInTheDocument(),
-    );
-    // A proposal against the committed head. (The review's
-    // "reload during save" form is not directly reachable: save()
-    // clears the sync markers synchronously when it starts, so
-    // the reload button unmounts for the save's duration. The
-    // same defect — an enabled Reload button during a mutation —
-    // is directly reachable during an apply, which does not clear
-    // the marker; the fix covers save as well, since reloadHead
-    // refuses whenever the token is held.)
-    await user.type(
-      screen.getByLabelText("Message to the creator"),
-      "please make a proposal to add a new page",
-    );
-    await user.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() =>
-      expect(screen.getByText("Proposal review")).toBeInTheDocument(),
-    );
-    // Delay the apply: while it is pending, the reload must not
-    // start a second head read — two reads could resolve in
-    // reverse order and let the older snapshot replace the newer
-    // one.
-    backend.delaysByUrl.set("POST /api/proposals/", 300);
-    await user.click(screen.getByRole("button", { name: "Apply proposal" }));
-    const reloadButton = screen.getByRole("button", { name: /Reload head/ });
-    expect(reloadButton).toBeDisabled();
-    const readsBefore = calls.filter(
-      (c) => c.url === "/api/works/work_1" && c.method === "GET",
-    ).length;
-    await user.click(reloadButton);
-    // The apply POST is still in flight (300 ms delay): no reload
-    // read may have started.
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(
-      calls.filter(
-        (c) => c.url === "/api/works/work_1" && c.method === "GET",
-      ),
-    ).toHaveLength(readsBefore);
-    await waitFor(() =>
-      expect(
-        screen.getByText(/Proposal applied as revision rev_3/),
-      ).toBeInTheDocument(),
-    );
-    expect(
-      screen.getByText("The Quiet Bookshop, Revised", { selector: "h2" }),
-    ).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(/Stale base/)).toBeInTheDocument());
+    await user.click(screen.getByRole("button", { name: /Reload head/ }));
+    await waitFor(() => expect(screen.getByText(/The current head is rev_external/)).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    // The element was absent in the original base, even though the new
+    // authoritative head has an element with that ID. Cancel, don't remove.
+    await user.click(screen.getByRole("button", { name: "Remove element" }));
+    expect(screen.queryByText("● Unsaved edits")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /text: element_/ })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Title" }));
+    await user.type(screen.getByLabelText("Title"), ", new draft");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.getByText(/Saved as revision/)).toBeInTheDocument());
+    const saves = calls.filter(c => c.method === "POST" && c.url.endsWith("/revisions"));
+    const body = JSON.parse(saves[saves.length - 1].body ?? "{}");
+    expect(body.baseRevisionId).toBe("rev_external");
+    expect(body.operations.map((op: Operation) => op.op)).toEqual(["set_title"]);
   });
 
   it("blocks restore and apply while a lost save is unresolved, then retries the save", async () => {
