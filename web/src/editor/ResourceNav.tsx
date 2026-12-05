@@ -6,7 +6,7 @@
 // immediately; nothing is saved until the author saves.
 
 import type { WorkDefinition } from "../api";
-import type { ResourceSelection } from "./PropertyForms";
+import type { ResourceSelection } from "./domain/editor-contracts";
 
 import type { AddKind } from "./domain/editor-contracts";
 export type { AddKind } from "./domain/editor-contracts";
