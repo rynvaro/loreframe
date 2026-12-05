@@ -1,3 +1,4 @@
+import { useStudioText } from "../studio-copy";
 import type { AssetRef, AssetSummary, Character } from "../../api";
 import { Field, AssetKeySelect } from "./fields";
 
@@ -12,9 +13,10 @@ export function CharacterForm({
   assets: AssetSummary[];
   onChange: (next: Character) => void;
 }) {
+  const t = useStudioText();
   return (
     <>
-      <Field label="Name">
+      <Field label={t("Name")}>
         <input
           type="text"
           value={character.name}
@@ -23,7 +25,7 @@ export function CharacterForm({
           }
         />
       </Field>
-      <Field label="Persona">
+      <Field label={t("Persona")}>
         <textarea
           rows={4}
           value={character.persona}
@@ -33,12 +35,12 @@ export function CharacterForm({
         />
       </Field>
       <AssetKeySelect
-        label="Avatar asset (optional)"
+        label={t("Avatar asset (optional)")}
         value={character.avatarAssetId}
         assetRefs={assetRefs}
         catalog={assets}
         allowEmpty
-        emptyLabel="No avatar"
+        emptyLabel={t("No avatar")}
         onChange={(value) =>
           onChange({ ...character, avatarAssetId: value })
         }

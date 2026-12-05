@@ -1,7 +1,7 @@
+import { studioOperation, studioStatus, useStudioText } from "../studio-copy";
 import type { ReactNode } from "react";
 import type { RevisionDetail } from "../../api";
 import type { CleanupFailure } from "../../sessions/cleanup";
-import { describeHeadOperation } from "../domain/head-operation";
 import type { EditorSnapshot } from "../domain/workbench-state";
 
 type Status = Pick<EditorSnapshot,
@@ -26,52 +26,47 @@ export function RevisionStatus({
   staleHead, busy, formInvalid, cleanupFailure, abandonArmed, onSetAbandonArmed, onRetryRecovery,
   onAbandonRecovery, onRetryCleanup, onReload, children,
 }: RevisionStatusProps) {
+  const t = useStudioText();
   return (
     <div className="ed-panel">
       <h2>{head.title}</h2>
       <p className="ed-status">
-        {recovery.kind === "sync-required" ? "Last loaded revision" : "Head revision"} {head.revisionId} ({head.source});{" "}
-        {operationCount} buffered operation(s).
-        {operationCount > 0 && bufferBase && bufferBase !== head.revisionId
-          ? ` Buffer is based on ${bufferBase}; the head has advanced.`
+        {recovery.kind === "sync-required" ? t("Last loaded revision") : t("Head revision")} {head.revisionId} ({t(head.source)});{" "}
+        {operationCount} {" " + t("buffered operation(s).")}{operationCount > 0 && bufferBase && bufferBase !== head.revisionId
+          ? " " + t("Buffer is based on {id}; the head has advanced.", { id: bufferBase })
           : ""}
       </p>
       {notice ? (
         <p className="ed-status ed-status-success" role="status">
-          {notice}
+          {studioStatus(t, notice)}
         </p>
       ) : null}
       {error ? (
         <p className="ed-status ed-status-error" role="alert">
-          {error}
+          {studioStatus(t, error)}
         </p>
       ) : null}
       {inspectedHead ? (
         <p className="ed-status" role="status">
-          Current head is {inspectedHead}; your edits are based on{" "}
+          {t("Current head is") + " "}{inspectedHead}{t("; your edits are based on")}{" "}
           {bufferBase ?? head.revisionId}.
         </p>
       ) : null}
       {recovery.kind === "unknown" ? (
         <p className="ed-status ed-status-error" role="alert">
-          Unresolved {describeHeadOperation(recovery.operation)}: the
-          response was lost. The outcome is unknown — the request
-          may have committed. Retry the exact request, or abandon
-          it. Abandoning does not roll it back; reload the head
-          to reconcile.{" "}
+          {t("Unresolved") + " "}{studioOperation(t, recovery.operation)}{t(": the response was lost. The outcome is unknown — the request may have committed. Retry the exact request, or abandon it. Abandoning does not roll it back; reload the head to reconcile.")}{" "}
           <button
             type="button"
             className="ed-button"
             disabled={busy}
             onClick={onRetryRecovery}
           >
-            Retry the same {recovery.operation.kind}
+            {t("Retry the same") + " "}{t(recovery.operation.kind)}
           </button>{" "}
           {abandonArmed ? (
             <>
               <span>
-                The server may have committed this request.
-                Abandoning drops the retry handle.{" "}
+                {t("The server may have committed this request. Abandoning drops the retry handle.")}{" "}
               </span>
               <button
                 type="button"
@@ -79,15 +74,13 @@ export function RevisionStatus({
                 disabled={busy}
                 onClick={onAbandonRecovery}
               >
-                Confirm abandon
-              </button>{" "}
+                {t("Confirm abandon")}</button>{" "}
               <button
                 type="button"
                 className="ed-button"
                 onClick={() => onSetAbandonArmed(false)}
               >
-                Cancel
-              </button>
+                {t("Cancel")}</button>
             </>
           ) : (
             <button
@@ -96,34 +89,29 @@ export function RevisionStatus({
               disabled={busy}
               onClick={() => onSetAbandonArmed(true)}
             >
-              Abandon
-            </button>
+              {t("Abandon")}</button>
           )}
         </p>
       ) : null}
       {recovery.kind === "sync-required" ? (
         <p className="ed-status" role="status">
-          Head sync required: {recovery.reason}
+          {t("Head sync required:") + " "}{studioStatus(t, recovery.reason)}
         </p>
       ) : null}
       {committedRevisionId ? (
         <p className="ed-status" role="status">
-          Committed revision {committedRevisionId} is saved; reload the
-          head to see it.
-        </p>
+          {t("Committed revision") + " "}{committedRevisionId} {" " + t("is saved; reload the head to see it.")}</p>
       ) : null}
       {cleanupFailure ? (
         <p className="ed-status ed-status-error" role="alert">
-          Could not close the {cleanupFailure.kind} session{" "}
-          {cleanupFailure.sessionId}: {cleanupFailure.message}. The
-          session may still be alive on the server.{" "}
+          {t("Could not close the") + " "}{t(cleanupFailure.kind)} {" " + t("session")}{" "}
+          {cleanupFailure.sessionId}: {studioStatus(t, cleanupFailure.message)}{t(". The session may still be alive on the server.")}{" "}
           <button
             type="button"
             className="ed-button"
             onClick={onRetryCleanup}
           >
-            Retry close
-          </button>
+            {t("Retry close")}</button>
         </p>
       ) : null}
       {staleHead || committedRevisionId || recovery.kind === "sync-required" ? (
@@ -133,7 +121,7 @@ export function RevisionStatus({
           disabled={busy || recovery.kind === "unknown" || formInvalid}
           onClick={onReload}
         >
-          Reload head{staleHead ? ` ${staleHead}` : ""}
+          {t("Reload head")}{staleHead ? ` ${staleHead}` : ""}
         </button>
       ) : null}
       {children}
@@ -149,11 +137,12 @@ export function DraftConfirmation({ message, saveBlocked, discardBlocked, onSave
   onDiscard: () => void;
   onCancel: () => void;
 }) {
+  const t = useStudioText();
   return (
     <div
       className="ed-confirm"
       role="alertdialog"
-      aria-label="Unsaved edits"
+      aria-label={t("Unsaved edits")}
     >
       <p>{message}</p>
       <div className="ed-actions">
@@ -164,8 +153,7 @@ export function DraftConfirmation({ message, saveBlocked, discardBlocked, onSave
             disabled={saveBlocked}
             onClick={onSave}
           >
-            Save and continue
-          </button>
+            {t("Save and continue")}</button>
         ) : null}
         <button
           type="button"
@@ -173,15 +161,13 @@ export function DraftConfirmation({ message, saveBlocked, discardBlocked, onSave
           disabled={discardBlocked}
           onClick={onDiscard}
         >
-          Discard and continue
-        </button>
+          {t("Discard and continue")}</button>
         <button
           type="button"
           className="ed-button"
           onClick={onCancel}
         >
-          Cancel
-        </button>
+          {t("Cancel")}</button>
       </div>
     </div>
   );

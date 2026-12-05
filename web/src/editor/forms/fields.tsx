@@ -1,3 +1,4 @@
+import { studioStatus, useStudioText } from "../studio-copy";
 import { useEffect, useState } from "react";
 import type { AssetRef, AssetSummary } from "../../api";
 import { literalText, rawNumber, validateRawNumber, type RawNumber } from "../operations";
@@ -13,13 +14,14 @@ export function Field({
   error?: string | null;
   hint?: string;
 }) {
+  const t = useStudioText();
   return (
     <div className="ed-field">
       <label>
         {label}
         {children}
       </label>
-      {error ? <span className="ed-field-error">{error}</span> : null}
+      {error ? <span className="ed-field-error">{studioStatus(t, error)}</span> : null}
       {hint && !error ? <span className="ed-field-hint">{hint}</span> : null}
     </div>
   );
@@ -78,6 +80,7 @@ export function AssetKeySelect({
   emptyLabel?: string;
   onChange: (value: string | undefined) => void;
 }) {
+  const t = useStudioText();
   const byCatalogId = new Map(catalog.map((a) => [a.catalogId, a]));
   const keys = Object.keys(assetRefs).sort();
   const known = value !== undefined && value !== "" && keys.includes(value);
@@ -90,7 +93,7 @@ export function AssetKeySelect({
           onChange(next === "" ? undefined : next);
         }}
       >
-        {allowEmpty ? <option value="">{emptyLabel ?? "None"}</option> : null}
+        {allowEmpty ? <option value="">{emptyLabel ?? t("None")}</option> : null}
         {keys.map((key) => {
           const ref = assetRefs[key];
           const meta = byCatalogId.get(ref.catalogId);
@@ -103,7 +106,7 @@ export function AssetKeySelect({
           );
         })}
         {!known && value ? (
-          <option value={value}>{value} (not a declared asset)</option>
+          <option value={value}>{value} {" " + t("(not a declared asset)")}</option>
         ) : null}
       </select>
     </Field>

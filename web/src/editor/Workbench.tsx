@@ -1,3 +1,5 @@
+import { studioStatus, useStudioText } from "./studio-copy";
+import "./studio.css";
 import { createDepartureConsent } from "../application/departure-consent";
 import type { Navigation } from "../application/navigation";
 import { useLocale } from "../application/locale";
@@ -77,10 +79,13 @@ export function Workbench({ navigation, sessionCleanup }: {
   sessionCleanup?: ReturnType<typeof createSessionCleanup>;
 } = {}) {
   const { copy } = useLocale();
+  const t = useStudioText();
   const client = useMemo(() => new LoreFrameClient(), []);
   const [works, setWorks] = useState<WorkSummary[]>([]);
   const [worksCursor, setWorksCursor] = useState<string | undefined>(undefined);
   const [worksHasMore, setWorksHasMore] = useState(false);
+  const worksLoad = useRef(0);
+  const [worksLoading, setWorksLoading] = useState(true);
   const [worksError, setWorksError] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [capabilities, setCapabilities] = useState<CapabilitySet | null>(null);
@@ -96,6 +101,10 @@ export function Workbench({ navigation, sessionCleanup }: {
   const playEntryRef = useRef<object | null>(null);
   const creatorSessionRef = useRef<(() => string | null) | null>(null);
   const activePlayEntry = playEntryRef.current;
+  const historyRegion = useRef<HTMLDivElement>(null);
+  const previewRegion = useRef<HTMLDivElement>(null);
+  const propertiesRegion = useRef<HTMLDivElement>(null);
+  const playRegion = useRef<HTMLDivElement>(null);
   const [coordinator] = useState(() => new WorkbenchCoordinator(client));
   const {
     workGen, openWorkId, head, headError, buffer, bufferBase, workingDefinition, operationsText, selection,
@@ -133,8 +142,16 @@ export function Workbench({ navigation, sessionCleanup }: {
   const cleanupFailure = useSyncExternalStore(cleanup.subscribe, cleanup.getSnapshot);
   const loadWorks = useCallback(
     async (cursor?: string) => {
+      const request = ++worksLoad.current;
+      setWorksLoading(true);
+      setWorksError(null);
+      if (!cursor) {
+        setWorksCursor(undefined);
+        setWorksHasMore(false);
+      }
       try {
         const page = await client.listWorks(LIST_PAGE_SIZE, cursor);
+        if (request !== worksLoad.current) return;
         if (cursor) {
           setWorks((prev) => [...prev, ...page.items]);
         } else {
@@ -143,7 +160,9 @@ export function Workbench({ navigation, sessionCleanup }: {
         setWorksCursor(page.nextCursor);
         setWorksHasMore(Boolean(page.nextCursor));
       } catch (err: unknown) {
-        setWorksError(describeApiError(err));
+        if (request === worksLoad.current) setWorksError(describeApiError(err));
+      } finally {
+        if (request === worksLoad.current) setWorksLoading(false);
       }
     },
     [client],
@@ -192,8 +211,8 @@ export function Workbench({ navigation, sessionCleanup }: {
       };
     }, uncertain => window.confirm(uncertain
       ? forRoute ? copy.leaveRisk
-        : "Session creation may have succeeded. Without a returned ID, a session may remain allocated until idle expiry. Abandon the pending or unknown creation and leave?"
-      : copy.leavePlay)), [copy.leaveRisk, copy.leavePlay]);
+        : t("Session creation may have succeeded. Without a returned ID, a session may remain allocated until idle expiry. Abandon the pending or unknown creation and leave?")
+      : copy.leavePlay)), [copy.leaveRisk, copy.leavePlay, t]);
 
   const requireClean = useCallback(
     (
@@ -306,6 +325,51 @@ export function Workbench({ navigation, sessionCleanup }: {
     "Save or discard your edits before creating a new work.",
     { sessionDeparture: "work" },
   );
+  const requestLibrary = () => requireClean(
+    () => {
+      if (!coordinator.leaveForNewWork()) return;
+      resetEntryPresentation();
+      setShowCreate(false);
+      // Refresh the authoritative first page after the save/discard guard
+      // accepts departure. Saves, applies and restores may change metadata.
+      void loadWorks();
+    },
+    "Save or discard your edits before returning to your stories.",
+    { sessionDeparture: "work" },
+  );
+  const jumpTo = (region: HTMLDivElement | null) => {
+    region?.focus({ preventScroll: true });
+    region?.scrollIntoView?.({ block: "start" });
+  };
+  const startPlay = (historicalRevisionId?: string) => {
+    const requested = historicalRevisionId ?? head?.revisionId;
+    if (!requested) return;
+    if (playRevisionId === requested && (historicalRevisionId || !dirty)) {
+      jumpTo(playRegion.current);
+      return;
+    }
+    requireClean(
+      (approvedHead) => {
+        // Direct Play follows Save-and-continue to the newly confirmed head.
+        // History Play always keeps the exact revision the author selected.
+        const revisionId = historicalRevisionId ?? approvedHead;
+        if (!revisionId) return;
+        if (playRevisionId === revisionId) {
+          jumpTo(playRegion.current);
+          return;
+        }
+        playEntryRef.current = {};
+        creationRisksRef.current.play = null;
+        setPlayRevisionId(revisionId);
+      },
+      "Save or discard your edits before playing a saved revision.",
+      { sessionDeparture: "play" },
+    );
+  };
+  useEffect(() => {
+    if (playRevisionId) jumpTo(playRegion.current);
+  }, [playRevisionId]);
+
   const saveBlocked = busy || formInvalid || staleDraft || recovery.kind !== "none";
   const confirmSave = (dialog: ConfirmState) => {
     if (dialog.beforeProceed && !dialog.beforeProceed()) return;
@@ -329,15 +393,23 @@ export function Workbench({ navigation, sessionCleanup }: {
   return (
     <AppShell
       title="LoreFrame"
+      studio
+      wide={!head || !workingDefinition}
+      navigationLabel={t("Story structure")}
+      sideLabel={t("Assistant and review")}
       toolbar={
         <WorkbenchToolbar
           works={works} openWorkId={openWorkId} hasHead={Boolean(head)}
           workSelectionBlocked={busy || confirm !== null || recovery.kind === "unknown"}
-          dirty={dirty} saving={saving} saveBlocked={!dirty || saveBlocked}
+          dirty={dirty} isSaved={!busy && recovery.kind === "none"} saving={saving} saveBlocked={!dirty || saveBlocked}
           discardBlocked={!dirty || busy || recovery.kind === "unknown"}
           onSwitchWork={switchWork}
           onNewWork={requestNewWork}
           onSave={() => void save()}
+          onLibrary={requestLibrary}
+          onHistory={() => jumpTo(historyRegion.current)}
+          onPlay={() => startPlay()}
+          playBlocked={busy || confirm !== null || recovery.kind === "unknown" || recovery.kind === "sync-required"}
           onDiscard={() => setConfirm({
             message: "Discard all unsaved edits?",
             proceed: () => discard(),
@@ -399,7 +471,7 @@ export function Workbench({ navigation, sessionCleanup }: {
                   disabled={busy || recovery.kind === "unknown"}
                   onClick={backToProposals}
                 >
-                  Back to proposals
+                  {t("Back to proposals")}
                 </button>
                 <ProposalReview
                   key={`${workGen}:${selectedProposal.proposalId}`}
@@ -473,12 +545,12 @@ export function Workbench({ navigation, sessionCleanup }: {
     >
       {worksError ? (
         <p className="ed-status ed-status-error" role="alert">
-          Could not list works: {worksError}
+          {t("Could not list works:")} {studioStatus(t, worksError)}
         </p>
       ) : null}
       {loadError ? (
         <p className="ed-status ed-status-error" role="alert">
-          {loadError}
+          {studioStatus(t, loadError)}
         </p>
       ) : null}
       {showCreate ? (
@@ -493,7 +565,9 @@ export function Workbench({ navigation, sessionCleanup }: {
         />
       ) : !openWorkId ? (
         <WorkList
-          works={works} worksHasMore={worksHasMore}
+          works={works} worksHasMore={worksHasMore} navigation={navigation}
+          loading={worksLoading} failed={worksError !== null}
+          onCreate={requestNewWork} onRetry={() => void loadWorks()}
           onOpen={switchWork} onMore={() => void loadWorks(worksCursor)}
         />
       ) : !head || !workingDefinition ? (
@@ -513,7 +587,7 @@ export function Workbench({ navigation, sessionCleanup }: {
           >
             {confirm ? (
               <DraftConfirmation
-                message={confirm.message}
+                message={t(confirm.message)}
                 saveBlocked={saveBlocked}
                 discardBlocked={busy || recovery.kind === "unknown"}
                 onSave={confirm.allowSave ? () => confirmSave(confirm) : undefined}
@@ -523,111 +597,18 @@ export function Workbench({ navigation, sessionCleanup }: {
             ) : null}
           </RevisionStatus>
 
-          <ResourceInspector
-            selection={selection}
-            blocked={editsBlocked}
-            formKey={selection ? `${selectionKey(selection)}:${buffer.length > 0 ? bufferBase ?? head.revisionId : head.revisionId}:${formEpoch}` : ""}
-            definition={workingDefinition}
-            assets={assets}
-            capabilities={capabilities}
-            onOperation={onOperation}
-            onRemoveElement={onRemoveElement}
-            onValidityChange={onFormValidityChange}
-          />
-
-          <PreviewSource
-            choice={previewForPane}
-            revisionId={head.revisionId}
-            proposalId={selectedProposal?.proposalId ?? null}
-            manualBlocked={formInvalid}
-            onChoice={setPreviewChoice}
-          />
-
-          <PreviewPane
-            key={`${openWorkId}:${head.revisionId}`}
-            client={client}
-            workId={openWorkId}
-            definition={workingDefinition}
-            choice={previewForPane}
-            // The manual preview is authored against the buffer's
-            // base, not the current head: sending the head as the
-            // base would preview old-base operations over a new
-            // head.
-            baseRevisionId={bufferBase ?? head.revisionId}
-            operationsText={operationsText}
-            allowSelect={
-              previewForPane.kind === "manual" ||
-              (previewForPane.kind === "revision" &&
-                previewForPane.revisionId === head.revisionId)
-            }
-            selectedElementId={
-              selection?.kind === "element" ? selection.id : null
-            }
-            // A preview click routes through the same draft guard
-            // as navigation: an invalid form must be fixed or
-            // discarded first, or the click would unmount the form
-            // and silently lose the invalid text.
-            onSelectElement={(pageId, elementId) =>
-              onSelectResource({ kind: "element", pageId, id: elementId })
-            }
-            // A manual preview omits invalid draft text from its
-            // operations, so it is blocked while a field is
-            // invalid instead of showing a candidate that
-            // disagrees with what the author sees.
-            manualBlocked={formInvalid}
-          />
-
-          <HistoryPanel
-            key={workGen}
-            client={client}
-            workId={openWorkId}
-            generation={workGen}
-            headRevisionId={head.revisionId}
-            dirty={dirty}
-            onDirtyGuard={(proceed) =>
-              requireClean(
-                proceed,
-                "Save or discard your edits before restoring a historical revision.",
-                { headWrite: true },
-              )
-            }
-            onPreviewRevision={(revisionId) =>
-              setPreviewChoice({ kind: "revision", revisionId })
-            }
-            onPlayRevision={(revisionId) => {
-              if (playRevisionId === revisionId) return;
-              requireClean(
-                () => {
-                  playEntryRef.current = {};
-                  creationRisksRef.current.play = null;
-                  setPlayRevisionId(revisionId);
-                },
-                "Save or discard your edits before playing a saved revision.",
-                { sessionDeparture: "play" },
-              );
-            }}
-            onRestored={handleRestored}
-            busy={busy}
-            recoveryActive={recovery.kind !== "none"}
-            retainedOperation={
-              recovery.kind === "unknown" &&
-              recovery.operation.kind === "restore"
-                ? recovery.operation
-                : null
-            }
-            onRestoreLost={handleActionLost}
-            onRestoreResolved={handleActionResolved}
-            retrySignal={retrySignal}
-            onAcquireMutation={acquireMutation}
-            onReleaseMutation={releaseMutation}
-          />
-
-          {playRevisionId ? (
+          <div className="studio-section-tabs ed-actions" aria-label={t("Editor sections")}>
+            <button type="button" className="ed-button" onClick={() => jumpTo(previewRegion.current)}>{t("Preview")}</button>
+            <button type="button" className="ed-button" onClick={() => jumpTo(propertiesRegion.current)}>{t("Properties")}</button>
+          </div>
+          {playRevisionId ? <div ref={playRegion} tabIndex={-1} className="studio-section">
+            {/* PlayEntry remains mounted independently of preview and locale. */}
             <PlayEntry
               key={`${workGen}:${playRevisionId}`}
               client={client}
               workId={openWorkId}
               revisionId={playRevisionId}
+              statusText={(message) => studioStatus(t, message)}
               onClose={() => {
                 if (playEntryRef.current !== activePlayEntry) return;
                 playEntryRef.current = null;
@@ -635,14 +616,108 @@ export function Workbench({ navigation, sessionCleanup }: {
                 setPlayRevisionId(null);
               }}
               onCreationRisk={(request) => {
-                if (isCurrent(workGen, openWorkId) &&
-                    playEntryRef.current === activePlayEntry) {
+                if (isCurrent(workGen, openWorkId) && playEntryRef.current === activePlayEntry) {
                   creationRisksRef.current.play = request;
                 }
               }}
               onCleanupFailed={cleanup.report}
             />
-          ) : null}
+          </div> : null}
+
+          <div ref={previewRegion} tabIndex={-1} className="studio-section">
+            <PreviewSource
+              choice={previewForPane}
+              revisionId={head.revisionId}
+              proposalId={selectedProposal?.proposalId ?? null}
+              manualBlocked={formInvalid}
+              onChoice={setPreviewChoice}
+            />
+
+            <PreviewPane
+              key={`${openWorkId}:${head.revisionId}`}
+              client={client}
+              workId={openWorkId}
+              definition={workingDefinition}
+              choice={previewForPane}
+              // The manual preview is authored against the buffer's
+              // base, not the current head: sending the head as the
+              // base would preview old-base operations over a new
+              // head.
+              baseRevisionId={bufferBase ?? head.revisionId}
+              operationsText={operationsText}
+              allowSelect={
+                previewForPane.kind === "manual" ||
+                (previewForPane.kind === "revision" &&
+                  previewForPane.revisionId === head.revisionId)
+              }
+              selectedElementId={
+                selection?.kind === "element" ? selection.id : null
+              }
+              // A preview click routes through the same draft guard
+              // as navigation: an invalid form must be fixed or
+              // discarded first, or the click would unmount the form
+              // and silently lose the invalid text.
+              onSelectElement={(pageId, elementId) =>
+                onSelectResource({ kind: "element", pageId, id: elementId })
+              }
+              // A manual preview omits invalid draft text from its
+              // operations, so it is blocked while a field is
+              // invalid instead of showing a candidate that
+              // disagrees with what the author sees.
+              manualBlocked={formInvalid}
+            />
+
+          </div>
+          <div ref={propertiesRegion} tabIndex={-1} className="studio-section">
+            <ResourceInspector
+              selection={selection}
+              blocked={editsBlocked}
+              formKey={selection ? `${selectionKey(selection)}:${buffer.length > 0 ? bufferBase ?? head.revisionId : head.revisionId}:${formEpoch}` : ""}
+              definition={workingDefinition}
+              assets={assets}
+              capabilities={capabilities}
+              onOperation={onOperation}
+              onRemoveElement={onRemoveElement}
+              onValidityChange={onFormValidityChange}
+            />
+          </div>
+
+          <div ref={historyRegion} tabIndex={-1} className="studio-section">
+            <HistoryPanel
+              key={workGen}
+              client={client}
+              workId={openWorkId}
+              generation={workGen}
+              headRevisionId={head.revisionId}
+              dirty={dirty}
+              onDirtyGuard={(proceed) =>
+                requireClean(
+                  proceed,
+                  "Save or discard your edits before restoring a historical revision.",
+                  { headWrite: true },
+                )
+              }
+              onPreviewRevision={(revisionId) =>
+                setPreviewChoice({ kind: "revision", revisionId })
+              }
+              onPlayRevision={startPlay}
+              onRestored={handleRestored}
+              busy={busy}
+              recoveryActive={recovery.kind !== "none"}
+              retainedOperation={
+                recovery.kind === "unknown" &&
+                recovery.operation.kind === "restore"
+                  ? recovery.operation
+                  : null
+              }
+              onRestoreLost={handleActionLost}
+              onRestoreResolved={handleActionResolved}
+              retrySignal={retrySignal}
+              onAcquireMutation={acquireMutation}
+              onReleaseMutation={releaseMutation}
+            />
+
+          </div>
         </>
       )}
     </AppShell>

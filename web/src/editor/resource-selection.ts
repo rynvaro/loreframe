@@ -1,3 +1,4 @@
+import { englishStudioText, type StudioText } from "./studio-copy";
 import type { ResourceSelection } from "./domain/editor-contracts";
 
 export function selectionKey(selection: ResourceSelection): string {
@@ -13,27 +14,27 @@ export function selectionKey(selection: ResourceSelection): string {
   }
 }
 
-export function selectionLabel(selection: ResourceSelection): string {
+export function selectionLabel(selection: ResourceSelection, t: StudioText = englishStudioText): string {
   switch (selection.kind) {
     case "work":
-      return "Work title";
+      return t("Work title");
     case "character":
-      return `Character ${selection.id}`;
+      return t("Character {id}", { id: selection.id });
     case "opening":
-      return "Opening";
+      return t("Opening");
     case "entryPage":
-      return "Entry page";
+      return t("Entry page");
     case "page":
-      return `Page ${selection.id}`;
+      return t("Page {id}", { id: selection.id });
     case "element":
-      return `Element ${selection.id} (page ${selection.pageId})`;
+      return t("Element {id} (page {page})", { id: selection.id, page: selection.pageId });
     case "action":
-      return `Action ${selection.id}`;
+      return t("Action {id}", { id: selection.id });
     case "variable":
-      return `Variable ${selection.id}`;
+      return t("Variable {id}", { id: selection.id });
     case "worldbook":
-      return `Worldbook entry ${selection.id}`;
+      return t("Worldbook entry {id}", { id: selection.id });
     case "asset":
-      return `Asset ${selection.id}`;
+      return t("Asset {id}", { id: selection.id });
   }
 }

@@ -1,3 +1,4 @@
+import { useStudioText } from "../studio-copy";
 import { PropertyForms, type PropertyFormsProps } from "../PropertyForms";
 import { selectionLabel } from "../resource-selection";
 
@@ -8,15 +9,16 @@ type InspectorProps = Omit<PropertyFormsProps, "selection"> & {
 };
 
 export function ResourceInspector({ selection, blocked, formKey, ...form }: InspectorProps) {
+  const t = useStudioText();
   return (
     <div className="ed-panel">
-      <h2>Edit</h2>
+      <h2>{t("Edit")}</h2>
       {selection ? (
         <fieldset
           disabled={blocked}
           className="ed-freeze"
         >
-           <h3>{selectionLabel(selection)}</h3>
+           <h3>{selectionLabel(selection, t)}</h3>
           <PropertyForms
             key={formKey}
             selection={selection}
@@ -25,9 +27,7 @@ export function ResourceInspector({ selection, blocked, formKey, ...form }: Insp
         </fieldset>
       ) : (
         <p className="ed-status">
-          Select a resource to edit it. Unsaved edits are kept in the
-          buffer until you save or discard them.
-        </p>
+          {t("Select a resource to edit it. Unsaved edits are kept in the buffer until you save or discard them.")}</p>
       )}
     </div>
   );

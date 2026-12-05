@@ -1,3 +1,4 @@
+import { useStudioText } from "../studio-copy";
 import type { Character, Opening, WorkDefinition } from "../../api";
 import { Field } from "./fields";
 
@@ -8,8 +9,9 @@ export function WorkTitleForm({
   title: string;
   onChange: (title: string) => void;
 }) {
+  const t = useStudioText();
   return (
-    <Field label="Title">
+    <Field label={t("Title")}>
       <input
         type="text"
         value={title}
@@ -28,9 +30,10 @@ export function OpeningForm({
   characters: Record<string, Character>;
   onChange: (next: Opening) => void;
 }) {
+  const t = useStudioText();
   return (
     <>
-      <Field label="Character">
+      <Field label={t("Character")}>
         <select
           value={opening.characterId}
           onChange={(event) =>
@@ -46,7 +49,7 @@ export function OpeningForm({
             ))}
         </select>
       </Field>
-      <Field label="Opening text">
+      <Field label={t("Opening text")}>
         <textarea
           rows={4}
           value={opening.text}
@@ -68,8 +71,9 @@ export function EntryPageForm({
   pages: Record<string, WorkDefinition["pages"][string]>;
   onChange: (pageId: string) => void;
 }) {
+  const t = useStudioText();
   return (
-    <Field label="Entry page">
+    <Field label={t("Entry page")}>
       <select
         value={entryPageId}
         onChange={(event) => onChange(event.target.value)}

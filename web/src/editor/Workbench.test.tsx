@@ -910,13 +910,13 @@ describe("workbench", () => {
     backend.delaysByWork.set(workAId, 60);
     render(<Workbench />);
     await waitFor(() =>
-      expect(screen.getAllByRole("button", { name: "Open" })).toHaveLength(2),
+      expect(screen.getAllByRole("button", { name: "Continue editing" })).toHaveLength(2),
     );
 
     // Open A from the list (slow load starts), then switch to B
     // (fast) before A's response arrives: A's late response must
     // not overwrite B's display.
-    await user.click(screen.getAllByRole("button", { name: "Open" })[0]);
+    await user.click(screen.getAllByRole("button", { name: "Continue editing" })[0]);
     await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
     await waitFor(() =>
       expect(screen.getByText("Second Work", { selector: "h2" })).toBeInTheDocument(),
@@ -2387,7 +2387,7 @@ describe("workbench", () => {
     });
     render(<Workbench />);
     await waitFor(() =>
-      expect(screen.getAllByRole("button", { name: "Open" })).toHaveLength(1),
+      expect(screen.getAllByRole("button", { name: "Continue editing" })).toHaveLength(1),
     );
 
     // Delay the create, then navigate to the existing work while

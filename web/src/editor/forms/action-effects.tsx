@@ -1,3 +1,4 @@
+import { useStudioText } from "../studio-copy";
 import { useEffect, useState } from "react";
 import type { Action, Effect, EffectKind, Variable, VariableType, WorkDefinition } from "../../api";
 import { literalText, parseLiteral } from "../operations";
@@ -19,6 +20,7 @@ export function ActionForm({
   onChange: (next: Action) => void;
   onValidityChange?: ValidityReport;
 }) {
+  const t = useStudioText();
   const updateEffect = (index: number, next: Effect) => {
     const effects = action.effects.map((e, i) => (i === index ? next : e));
     onChange({ ...action, effects });
@@ -26,20 +28,20 @@ export function ActionForm({
   return (
     <>
       <ConditionEditor
-        label="Run when"
+        label={t("Run when")}
         condition={action.when}
         variables={variables}
         validityPrefix="action:when"
         onValidityChange={onValidityChange}
         onChange={(condition) => onChange({ ...action, when: condition })}
       />
-      <h3>Effects</h3>
+      <h3>{t("Effects")}</h3>
       {action.effects.length === 0 ? (
-        <p className="ed-status">An action needs at least one effect.</p>
+        <p className="ed-status">{t("An action needs at least one effect.")}</p>
       ) : null}
       {action.effects.map((effect, index) => (
         <div key={index} className="ed-panel">
-          <Field label="Effect kind">
+          <Field label={t("Effect kind")}>
             <select
               value={effect.kind}
               onChange={(event) =>
@@ -57,7 +59,7 @@ export function ActionForm({
           </Field>
           {effect.kind === "set" && (
             <>
-              <Field label="Variable">
+              <Field label={t("Variable")}>
                 <select
                   value={effect.variable ?? ""}
                   onChange={(event) =>
@@ -67,7 +69,7 @@ export function ActionForm({
                     })
                   }
                 >
-                  <option value="">Select a variable</option>
+                  <option value="">{t("Select a variable")}</option>
                   {Object.keys(variables)
                     .sort()
                     .map((id) => (
@@ -93,14 +95,14 @@ export function ActionForm({
             </>
           )}
           {effect.kind === "navigate" && (
-            <Field label="Target page">
+            <Field label={t("Target page")}>
               <select
                 value={effect.pageId ?? ""}
                 onChange={(event) =>
                   updateEffect(index, { ...effect, pageId: event.target.value })
                 }
               >
-                <option value="">Select a page</option>
+                <option value="">{t("Select a page")}</option>
                 {Object.keys(pages)
                   .sort()
                   .map((id) => (
@@ -112,7 +114,7 @@ export function ActionForm({
             </Field>
           )}
           {effect.kind === "notify" && (
-            <Field label="Message">
+            <Field label={t("Message")}>
               <input
                 type="text"
                 value={effect.text ?? ""}
@@ -132,8 +134,7 @@ export function ActionForm({
               })
             }
           >
-            Remove effect
-          </button>
+            {t("Remove effect")}</button>
         </div>
       ))}
       <div className="ed-actions">
@@ -147,8 +148,7 @@ export function ActionForm({
             })
           }
         >
-          Add effect
-        </button>
+          {t("Add effect")}</button>
       </div>
     </>
   );
@@ -167,6 +167,7 @@ function EffectValueField({
   validityKey?: string;
   onValidityChange?: ValidityReport;
 }) {
+  const t = useStudioText();
   const initial = value === undefined ? "" : literalText(value);
   const [text, setText] = useState(initial);
   const [error, setError] = useState<string | null>(null);
@@ -182,7 +183,7 @@ function EffectValueField({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expectedType]);
   return (
-    <Field label="Value (JSON literal)" error={error}>
+    <Field label={t("Value (JSON literal)")} error={error}>
       <input
         type="text"
         value={text}

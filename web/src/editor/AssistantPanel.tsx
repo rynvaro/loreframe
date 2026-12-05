@@ -1,3 +1,5 @@
+import { AssistantMarkdown } from "./AssistantMarkdown";
+import { studioStatus, useStudioText } from "./studio-copy";
 import { useSessionAttachment } from "../sessions/use-session-attachment";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { createCreatorConversation, type CreatorConversationProps } from "./creator-conversation";
@@ -8,6 +10,7 @@ export type AssistantPanelProps = CreatorConversationProps & {
 
 export function AssistantPanel(props: AssistantPanelProps) {
   const { headBlocked, selection } = props;
+  const t = useStudioText();
   const [conversation] = useState(() => createCreatorConversation(props));
   useSessionAttachment(conversation.attach);
   const { sessionId, messages, input, pending, error, lostFrozen, creationLost, sessionGone, offline } =
@@ -18,27 +21,29 @@ export function AssistantPanel(props: AssistantPanelProps) {
     onSessionReader?.(() => conversation.getSnapshot().sessionId);
     return () => onSessionReader?.(null);
   }, [conversation, onSessionReader]);
+  const composerDisabled = pending || lostFrozen !== null || creationLost;
+  const suggestions = ["Create a new character", "Add a reading nook page",
+    ...(selection?.kind === "page" || selection?.kind === "element" ? ["Add an interaction to the selected page"] : [])];
   return (
-    <div className="ed-panel">
-      <h2>Assistant</h2>
+    <div className="ed-panel studio-copilot">
+      <h2>{t("AI Copilot")}</h2>
+      <p className="ed-status">{t("Describe changes in natural language. Review proposals before applying them.")}</p>
       {sessionId ? (
-        <p className="ed-status">Creator session {sessionId}</p>
+        <p className="ed-status">{t("Creator session {id}", { id: sessionId })}</p>
       ) : (
         <p className="ed-status">
-          No creator session yet. The first message opens one for this work.
+          {t("No creator session yet. The first message opens one for this work.")}
         </p>
       )}
       {offline ? (
         <p className="ed-status" role="alert">
-          The creator is unavailable: no model is configured (offline
-          mode). Manual editing still works.
+          {t("The creator is unavailable: no model is configured (offline mode). Manual editing still works.")}
         </p>
       ) : null}
-      <div className="ed-chat-log" aria-live="polite">
+      <div className="ed-chat-log studio-thread" role="log" aria-label={t("AI Copilot")} tabIndex={0}>
         {messages.length === 0 ? (
           <p className="ed-status">
-            Ask for a change, for example “Add a reading nook page”. The
-            creator proposes; nothing applies without your approval.
+            {t("Ask for a change, for example “Add a reading nook page”. The creator proposes; nothing applies without your approval.")}
           </p>
         ) : null}
         {messages.map((message, index) => (
@@ -46,93 +51,104 @@ export function AssistantPanel(props: AssistantPanelProps) {
             key={index}
             className={`ed-chat-message ed-chat-message-${message.role}`}
           >
-            <strong>{message.role}:</strong> {message.text}
+            <strong>{t({ user: "You", assistant: "Copilot", system: "System" }[message.role])}:</strong>
+            {message.role === "assistant" ? <AssistantMarkdown text={message.text} /> :
+              <div className="studio-message-plain">{message.role === "system" ? studioStatus(t, message.text) : message.text}</div>}
           </div>
         ))}
       </div>
-      <div className="ed-field">
-        <label>
-          Message to the creator
-          <textarea
-            rows={3}
-            value={input}
-            disabled={pending || lostFrozen !== null || creationLost}
-            onChange={(event) => setInput(event.target.value)}
-          />
-        </label>
-      </div>
-      {error ? (
-        <p className="ed-status ed-status-error" role="alert">
-          {error}
-        </p>
-      ) : null}
-      <div className="ed-actions">
-        <button
-          type="button"
-          className="ed-button ed-button-primary"
-          disabled={headBlocked || pending || lostFrozen !== null || creationLost || !input.trim()}
-          onClick={() => submit(props)}
-        >
-          {pending ? "Waiting for the creator…" : "Send"}
-        </button>
-        {lostFrozen || creationLost ? (
-          <>
-            <button
-              type="button"
-              className="ed-button"
-              disabled={pending || (headBlocked && !lostFrozen)}
-              onClick={() => submit(props, true)}
-            >
-              Retry the same message
-            </button>
-            <button
-              type="button"
-              className="ed-button"
-              disabled={pending}
-              onClick={() => discardLost(message => window.confirm(message))}
-            >
-              Discard lost request
-            </button>
-          </>
+      <div className="studio-composer">
+        {!messages.length && !offline ? <div className="studio-prompts">
+          <p>{t("Try asking:")}</p>
+          <div className="ed-actions">
+            {suggestions.map(example => <button className="ed-button" type="button" key={example}
+              disabled={composerDisabled || headBlocked}
+              onClick={() => setInput(t(example))}>{t(example)}</button>)}
+          </div>
+        </div> : null}
+        <div className="ed-field">
+          <label>
+            {t("Message to the creator")}
+            <textarea
+              rows={3}
+              value={input}
+              placeholder={t("Tell me what you want to create…")}
+              disabled={composerDisabled}
+              onChange={(event) => setInput(event.target.value)}
+            />
+          </label>
+        </div>
+        {error ? (
+          <p className="ed-status ed-status-error" role="alert">
+            {studioStatus(t, error)}
+          </p>
         ) : null}
-        {sessionId && !sessionGone ? (
-          <>
-            <button
-              type="button"
-              className="ed-button"
-              disabled={pending}
-              onClick={() => void closeSession()}
-            >
-              Close session
-            </button>
-            <button
-              type="button"
-              className="ed-button"
-              disabled={pending}
-              onClick={() => void startNewConversation(message => window.confirm(message))}
-            >
-              New conversation
-            </button>
-          </>
-        ) : null}
-        {sessionGone ? (
+        <div className="ed-actions">
           <button
             type="button"
-            className="ed-button"
-            disabled={pending}
-            onClick={() => void startNewConversation(message => window.confirm(message))}
+            className="ed-button ed-button-primary"
+            disabled={headBlocked || pending || lostFrozen !== null || creationLost || !input.trim()}
+            onClick={() => submit(props)}
           >
-            Start a new conversation
+            {t(pending ? "Waiting for the creator…" : "Send")}
           </button>
+          {lostFrozen || creationLost ? (
+            <>
+              <button
+                type="button"
+                className="ed-button"
+                disabled={pending || (headBlocked && !lostFrozen)}
+                onClick={() => submit(props, true)}
+              >
+                {t("Retry the same message")}
+              </button>
+              <button
+                type="button"
+                className="ed-button"
+                disabled={pending}
+                onClick={() => discardLost(message => window.confirm(t(message)))}
+              >
+                {t("Discard lost request")}
+              </button>
+            </>
+          ) : null}
+          {sessionId && !sessionGone ? (
+            <>
+              <button
+                type="button"
+                className="ed-button"
+                disabled={pending}
+                onClick={() => void closeSession()}
+              >
+                {t("Close session")}
+              </button>
+              <button
+                type="button"
+                className="ed-button"
+                disabled={pending}
+                onClick={() => void startNewConversation(message => window.confirm(t(message)))}
+              >
+                {t("New conversation")}
+              </button>
+            </>
+          ) : null}
+          {sessionGone ? (
+            <button
+              type="button"
+              className="ed-button"
+              disabled={pending}
+              onClick={() => void startNewConversation(message => window.confirm(t(message)))}
+            >
+              {t("Start a new conversation")}
+            </button>
+          ) : null}
+        </div>
+        {selection ? (
+          <p className="ed-status">
+            {t("Selection: {kind}{id} (sent with the next message).", { kind: t(selection.kind), id: "id" in selection ? ` ${selection.id}` : "" })}
+          </p>
         ) : null}
       </div>
-      {selection ? (
-        <p className="ed-status">
-          Selection: {selection.kind}
-          {"id" in selection ? ` ${selection.id}` : ""} (sent with the
-          next message).
-        </p>
-      ) : null}
     </div>
   );
 }

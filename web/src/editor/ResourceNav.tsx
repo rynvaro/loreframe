@@ -1,3 +1,4 @@
+import { useStudioText } from "./studio-copy";
 // Resource explorer (D5 section 1): locate and modify existing
 // resources, not merely generate new works. Groups are the authored
 // resource forms in D5/FR-02: work, characters, opening, entry page,
@@ -72,30 +73,31 @@ export function ResourceNav({
   onSelect,
   onAdd,
 }: ResourceNavProps) {
+  const t = useStudioText();
   const sorted = (ids: string[]) => [...ids].sort();
   return (
     <div className="ed-panel">
-      <h2>Resources</h2>
-      <p className="ed-nav-kind">Work</p>
+      <h2>{t("Story structure")}</h2>
+      <p className="ed-nav-kind">{t("Story settings")}</p>
       <ul className="ed-nav-list">
         <Item
-          label="Title"
+          label={t("Title")}
           selected={isSelected(selection, { kind: "work" })}
           onSelect={() => onSelect({ kind: "work" })}
         />
         <Item
-          label="Opening"
+          label={t("Opening")}
           selected={isSelected(selection, { kind: "opening" })}
           onSelect={() => onSelect({ kind: "opening" })}
         />
         <Item
-          label="Entry page"
+          label={t("Entry page")}
           selected={isSelected(selection, { kind: "entryPage" })}
           onSelect={() => onSelect({ kind: "entryPage" })}
         />
       </ul>
 
-      <p className="ed-nav-kind">Characters</p>
+      <p className="ed-nav-kind">{t("Characters")}</p>
       <ul className="ed-nav-list">
         {sorted(Object.keys(definition.characters)).map((id) => (
           <Item
@@ -111,10 +113,9 @@ export function ResourceNav({
         className="ed-button"
         onClick={() => onAdd("character")}
       >
-        Add character
-      </button>
+        {t("Add character")}</button>
 
-      <p className="ed-nav-kind">Pages</p>
+      <p className="ed-nav-kind">{t("Pages & scenes")}</p>
       <ul className="ed-nav-list">
         {sorted(Object.keys(definition.pages)).map((id) => (
           <Item
@@ -130,18 +131,17 @@ export function ResourceNav({
         className="ed-button"
         onClick={() => onAdd("page")}
       >
-        Add page
-      </button>
+        {t("Add page")}</button>
       {sorted(Object.keys(definition.pages)).map((pageId) => (
         <div key={pageId}>
           <p className="ed-nav-kind">
-            Elements — {definition.pages[pageId].title}
+            {t("Elements —") + " "}{definition.pages[pageId].title}
           </p>
           <ul className="ed-nav-list">
             {definition.pages[pageId].elements.map((element) => (
               <Item
                 key={element.id}
-                label={`${element.kind}: ${element.label ?? element.text ?? element.id}`}
+                label={`${t(element.kind)}: ${element.label ?? element.text ?? element.id}`}
                 selected={isSelected(selection, {
                   kind: "element",
                   pageId,
@@ -158,12 +158,12 @@ export function ResourceNav({
             className="ed-button"
             onClick={() => onAdd("element", pageId)}
           >
-            Add element to {pageId}
+            {t("Add element to") + " "}{pageId}
           </button>
         </div>
       ))}
 
-      <p className="ed-nav-kind">Actions</p>
+      <p className="ed-nav-kind">{t("Interactions")}</p>
       <ul className="ed-nav-list">
         {sorted(Object.keys(definition.actions)).map((id) => (
           <Item
@@ -179,15 +179,14 @@ export function ResourceNav({
         className="ed-button"
         onClick={() => onAdd("action")}
       >
-        Add action
-      </button>
+        {t("Add action")}</button>
 
-      <p className="ed-nav-kind">Variables</p>
+      <p className="ed-nav-kind">{t("Game variables")}</p>
       <ul className="ed-nav-list">
         {sorted(Object.keys(definition.variables)).map((id) => (
           <Item
             key={id}
-            label={`${id} (${definition.variables[id].type})`}
+            label={`${id} (${t(definition.variables[id].type)})`}
             selected={isSelected(selection, { kind: "variable", id })}
             onSelect={() => onSelect({ kind: "variable", id })}
           />
@@ -198,10 +197,9 @@ export function ResourceNav({
         className="ed-button"
         onClick={() => onAdd("variable")}
       >
-        Add variable
-      </button>
+        {t("Add variable")}</button>
 
-      <p className="ed-nav-kind">Worldbook</p>
+      <p className="ed-nav-kind">{t("Worldbook")}</p>
       <ul className="ed-nav-list">
         {sorted(Object.keys(definition.worldbook)).map((id) => (
           <Item
@@ -217,10 +215,9 @@ export function ResourceNav({
         className="ed-button"
         onClick={() => onAdd("worldbook")}
       >
-        Add worldbook entry
-      </button>
+        {t("Add worldbook entry")}</button>
 
-      <p className="ed-nav-kind">Assets</p>
+      <p className="ed-nav-kind">{t("Assets")}</p>
       <ul className="ed-nav-list">
         {sorted(Object.keys(definition.assets)).map((id) => (
           <Item
@@ -236,8 +233,7 @@ export function ResourceNav({
         className="ed-button"
         onClick={() => onAdd("asset")}
       >
-        Add asset
-      </button>
+        {t("Add asset")}</button>
     </div>
   );
 }

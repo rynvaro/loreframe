@@ -1,3 +1,4 @@
+import { useStudioText } from "../studio-copy";
 import type { WorkSummary } from "../../api";
 
 interface ToolbarProps {
@@ -6,6 +7,7 @@ interface ToolbarProps {
   workSelectionBlocked: boolean;
   hasHead: boolean;
   dirty: boolean;
+  isSaved: boolean;
   saving: boolean;
   saveBlocked: boolean;
   discardBlocked: boolean;
@@ -13,15 +15,20 @@ interface ToolbarProps {
   onNewWork: () => void;
   onSave: () => void;
   onDiscard: () => void;
+  onLibrary: () => void;
+  onHistory: () => void;
+  onPlay: () => void;
+  playBlocked: boolean;
 }
 
 export function WorkbenchToolbar({
-  works, openWorkId, workSelectionBlocked, hasHead, dirty, saving, saveBlocked, discardBlocked,
-  onSwitchWork, onNewWork, onSave, onDiscard,
+  works, openWorkId, workSelectionBlocked, hasHead, dirty, isSaved, saving, saveBlocked, discardBlocked,
+  onSwitchWork, onNewWork, onSave, onDiscard, onLibrary, onHistory, onPlay, playBlocked,
 }: ToolbarProps) {
+  const t = useStudioText();
   return (
     <>
-      <label htmlFor="work-select">Work: </label>
+      <label htmlFor="work-select">{t("Work:")} </label>
       <select
         id="work-select"
         value={openWorkId ?? ""}
@@ -30,7 +37,7 @@ export function WorkbenchToolbar({
           if (event.target.value) onSwitchWork(event.target.value);
         }}
       >
-        <option value="">Select a work</option>
+        <option value="">{t("Select a work")}</option>
         {works.map((work) => (
           <option key={work.workId} value={work.workId}>
             {work.title}
@@ -43,7 +50,7 @@ export function WorkbenchToolbar({
         disabled={workSelectionBlocked}
         onClick={onNewWork}
       >
-        New work
+        {t("New work")}
       </button>
       {hasHead ? (
         <>
@@ -53,7 +60,7 @@ export function WorkbenchToolbar({
             disabled={saveBlocked}
             onClick={onSave}
           >
-            {saving ? "Saving…" : "Save"}
+            {t(saving ? "Saving…" : "Save")}
           </button>
           <button
             type="button"
@@ -61,9 +68,16 @@ export function WorkbenchToolbar({
             disabled={discardBlocked}
             onClick={onDiscard}
           >
-            Discard
+            {t("Discard")}
           </button>
-          {dirty ? <span className="ed-dirty">● Unsaved edits</span> : null}
+          {dirty ? <span className="ed-dirty">{t("● Unsaved edits")}</span> :
+            isSaved ? <span className="studio-saved">{t("● Saved")}</span> : null}
+          <button type="button" className="ed-button" onClick={onLibrary} disabled={workSelectionBlocked}>
+            {t("My stories")}
+          </button>
+          <button type="button" className="ed-button" onClick={onHistory}>{t("History")}</button>
+          <button type="button" className="ed-button studio-play-action" onClick={onPlay}
+            title={t("Show how the saved story plays.")} disabled={playBlocked}>{t("Play story")}</button>
         </>
       ) : null}
     </>
