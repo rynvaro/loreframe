@@ -454,10 +454,48 @@ type requestTrace struct {
 	RequestBody json.RawMessage `json:"requestBody,omitempty"`
 }
 
+// createCreatorSessionRequest is POST /api/works/{id}/creator-sessions
+// (D7 section 7). The request ID is required: it keys the bounded
+// process-local creation retry record (D7 section 4), so an
+// identical retry returns the original session instead of creating
+// a fresh one.
+type createCreatorSessionRequest struct {
+	RequestID string `json:"requestId"`
+}
+
+// UnmarshalJSON strictly decodes a creator session creation
+// envelope: keys must match exactly (case-sensitive); unknown or
+// null fields are rejected.
+func (in *createCreatorSessionRequest) UnmarshalJSON(data []byte) error {
+	fields, err := strictFields(data, "requestId")
+	if err != nil {
+		return err
+	}
+	if _, err := decodeStrictField(fields, "requestId", &in.RequestID); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validate checks the envelope fields.
+func (in *createCreatorSessionRequest) validate() *apiError {
+	var details []work.FieldError
+	if in.RequestID == "" {
+		details = append(details, fieldErr("requestId", work.CodeInvalidInput, "requestId is required"))
+	} else if len(in.RequestID) > work.MaxRequestIDLength {
+		details = append(details, fieldErr("requestId", work.CodeInvalidInput, "requestId is over the length limit"))
+	}
+	if len(details) > 0 {
+		return invalidInput(details...)
+	}
+	return nil
+}
+
 // handleCreatorSessions serves POST /api/works/{id}/creator-sessions
-// (create a creator session for a work). Creation is not idempotent
-// by request ID in T10: a retry after response loss creates a fresh
-// session and the orphaned one is reclaimed by idle expiry.
+// (create a creator session for a work). An identical requestId
+// replays the original session; the same ID with a different work
+// conflicts; a retry after the session closed reports
+// session_closed instead of resurrecting it.
 func (s *Server) handleCreatorSessions(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		s.methodNotAllowed(w, r, http.MethodPost)
@@ -466,7 +504,12 @@ func (s *Server) handleCreatorSessions(w http.ResponseWriter, r *http.Request) {
 	if !s.guardWrite(w, r) {
 		return
 	}
-	if aerr := s.requireEmptyBody(r); aerr != nil {
+	var in createCreatorSessionRequest
+	if aerr := s.decodeBody(r, &in); aerr != nil {
+		s.writeError(w, aerr)
+		return
+	}
+	if aerr := in.validate(); aerr != nil {
 		s.writeError(w, aerr)
 		return
 	}
@@ -475,7 +518,7 @@ func (s *Server) handleCreatorSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	workID := r.PathValue("id")
-	id, err := s.creators.Create(r.Context(), workID)
+	id, err := s.creators.Create(r.Context(), workID, in.RequestID)
 	if s.writeErrorOr(w, err) {
 		return
 	}

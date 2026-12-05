@@ -3,11 +3,13 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/rynvaro/axiom/domain"
 	"github.com/rynvaro/loreframe/internal/admission"
+	"github.com/rynvaro/loreframe/internal/work"
 )
 
 func newTestCreatorSessions(t *testing.T, env *creatorTestEnv, gate *admission.Gate) *CreatorSessions {
@@ -33,7 +35,7 @@ func TestCreatorSessionsCreateAndClose(t *testing.T) {
 	gate := admission.NewGate(admission.Config{})
 	mgr := newTestCreatorSessions(t, env, gate)
 	ctx := context.Background()
-	id, err := mgr.Create(ctx, env.workID)
+	id, err := mgr.Create(ctx, env.workID, "req-create")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -43,8 +45,14 @@ func TestCreatorSessionsCreateAndClose(t *testing.T) {
 	if gate.SessionCount() != 1 {
 		t.Fatalf("SessionCount = %d, want 1", gate.SessionCount())
 	}
-	if _, err := mgr.Create(ctx, ""); !isCreatorError(err, "invalid_input") {
+	if _, err := mgr.Create(ctx, "", "req-create"); !isCreatorError(err, "invalid_input") {
 		t.Fatalf("Create empty work = %v, want invalid_input", err)
+	}
+	if _, err := mgr.Create(ctx, env.workID, ""); !isCreatorError(err, "invalid_input") {
+		t.Fatalf("Create empty request ID = %v, want invalid_input", err)
+	}
+	if _, err := mgr.Create(ctx, env.workID, strings.Repeat("x", work.MaxRequestIDLength+1)); !isCreatorError(err, "invalid_input") {
+		t.Fatalf("Create overlong request ID = %v, want invalid_input", err)
 	}
 	if err := mgr.Close(ctx, id); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -68,7 +76,7 @@ func TestCreatorSessionsSendMessage(t *testing.T) {
 	mgr := newTestCreatorSessions(t, env, gate)
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
-	id, err := mgr.Create(ctx, env.workID)
+	id, err := mgr.Create(ctx, env.workID, "req-create")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -103,7 +111,7 @@ func TestCreatorSessionsWorkBinding(t *testing.T) {
 	mgr := newTestCreatorSessions(t, env, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
-	id, err := mgr.Create(ctx, env.workID)
+	id, err := mgr.Create(ctx, env.workID, "req-create")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -125,7 +133,7 @@ func TestCreatorSessionsReplayAfterRestart(t *testing.T) {
 	mgr := newTestCreatorSessions(t, env, gate)
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
-	id, err := mgr.Create(ctx, env.workID)
+	id, err := mgr.Create(ctx, env.workID, "req-create")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -174,7 +182,7 @@ func TestCreatorSessionsReplayCountsNoAttempt(t *testing.T) {
 	mgr := newTestCreatorSessions(t, env, gate)
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
-	id, err := mgr.Create(ctx, env.workID)
+	id, err := mgr.Create(ctx, env.workID, "req-create")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -204,7 +212,7 @@ func TestCreatorSessionsAttemptCap(t *testing.T) {
 	mgr := newTestCreatorSessions(t, env, gate)
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
-	id, err := mgr.Create(ctx, env.workID)
+	id, err := mgr.Create(ctx, env.workID, "req-create")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -234,11 +242,11 @@ func TestCreatorSessionsConcurrentRunLimit(t *testing.T) {
 	mgr := newTestCreatorSessions(t, env, gate)
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
-	id1, err := mgr.Create(ctx, env.workID)
+	id1, err := mgr.Create(ctx, env.workID, "req-create-1")
 	if err != nil {
 		t.Fatalf("Create 1: %v", err)
 	}
-	id2, err := mgr.Create(ctx, env.workID)
+	id2, err := mgr.Create(ctx, env.workID, "req-create-2")
 	if err != nil {
 		t.Fatalf("Create 2: %v", err)
 	}
@@ -302,7 +310,7 @@ func TestCreatorSessionsPendingFinalizesOnce(t *testing.T) {
 	mgr := newTestCreatorSessions(t, env, gate)
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
-	id, err := mgr.Create(ctx, env.workID)
+	id, err := mgr.Create(ctx, env.workID, "req-create")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -395,7 +403,7 @@ func TestCreatorSessionsStaleBaseCountsNoAttempt(t *testing.T) {
 	mgr := newTestCreatorSessions(t, env, gate)
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
-	id, err := mgr.Create(ctx, env.workID)
+	id, err := mgr.Create(ctx, env.workID, "req-create")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -430,7 +438,7 @@ func TestCreatorSessionsExpireIdle(t *testing.T) {
 		t.Fatalf("NewCreatorSessions: %v", err)
 	}
 	ctx := context.Background()
-	id, err := mgr.Create(ctx, env.workID)
+	id, err := mgr.Create(ctx, env.workID, "req-create")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -465,5 +473,106 @@ func TestNewCreatorSessionsValidation(t *testing.T) {
 	}
 	if _, err := NewCreatorSessions(env.svc, env.rt, nil, nil, 0, nil); err == nil {
 		t.Error("nil gate = nil, want an error")
+	}
+}
+
+// A same-requestId creator creation retry returns the original
+// session ID and reserves no second shared slot (D7 section 4).
+func TestCreatorSessionsCreateIdempotent(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	gate := admission.NewGate(admission.Config{})
+	mgr := newTestCreatorSessions(t, env, gate)
+	ctx := context.Background()
+	id, err := mgr.Create(ctx, env.workID, "req-create-idem")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	same, err := mgr.Create(ctx, env.workID, "req-create-idem")
+	if err != nil {
+		t.Fatalf("retry Create: %v", err)
+	}
+	if same != id {
+		t.Fatalf("retry Create = %q, want the original %q", same, id)
+	}
+	if gate.SessionCount() != 1 {
+		t.Fatalf("SessionCount = %d, want 1 after the replay", gate.SessionCount())
+	}
+}
+
+// The same creation request ID with a different work conflicts
+// instead of replaying (D7 section 4).
+func TestCreatorSessionsCreateIdempotencyConflict(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	mgr := newTestCreatorSessions(t, env, nil)
+	ctx := context.Background()
+	if _, err := mgr.Create(ctx, env.workID, "req-create-conflict"); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := mgr.Create(ctx, "work-other", "req-create-conflict"); !isCreatorError(err, "idempotency_conflict") {
+		t.Fatalf("Create other work = %v, want idempotency_conflict", err)
+	}
+}
+
+// A creation retry after the session closed reports
+// session_closed instead of resurrecting the session (D7
+// section 4).
+func TestCreatorSessionsCreateRetryAfterClose(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	mgr := newTestCreatorSessions(t, env, nil)
+	ctx := context.Background()
+	id, err := mgr.Create(ctx, env.workID, "req-create-closed")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := mgr.Close(ctx, id); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := mgr.Create(ctx, env.workID, "req-create-closed"); !isCreatorError(err, "session_closed") {
+		t.Fatalf("retry after close = %v, want session_closed", err)
+	}
+}
+
+// Once the bound evicts a removed session's creation record there
+// is no deduplication promise for that request ID (D7 section 4):
+// a retry creates a fresh session. A live session's record is
+// never evicted, so its retry still replays.
+func TestCreatorSessionsCreateRecordEviction(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	mgr := newTestCreatorSessions(t, env, nil)
+	ctx := context.Background()
+	first, err := mgr.Create(ctx, env.workID, "req-evict-first")
+	if err != nil {
+		t.Fatalf("Create first: %v", err)
+	}
+	if err := mgr.Close(ctx, first); err != nil {
+		t.Fatalf("Close first: %v", err)
+	}
+	// Fill the record bound with closed sessions: each close
+	// releases its shared slot, so only the record bound stops
+	// the fill. The first record is the oldest dead one and is
+	// evicted by the last creation.
+	for i := 0; i < DefaultCreatorMaxCreationRecords; i++ {
+		id, err := mgr.Create(ctx, env.workID, fmt.Sprintf("req-evict-%d", i))
+		if err != nil {
+			t.Fatalf("Create %d: %v", i, err)
+		}
+		if err := mgr.Close(ctx, id); err != nil {
+			t.Fatalf("Close %d: %v", i, err)
+		}
+	}
+	fresh, err := mgr.Create(ctx, env.workID, "req-evict-first")
+	if err != nil {
+		t.Fatalf("retry evicted Create: %v", err)
+	}
+	if fresh == first {
+		t.Fatalf("retry evicted Create = %q, want a fresh session ID", fresh)
+	}
+	if _, err := mgr.Get(fresh); err != nil {
+		t.Fatalf("Get fresh session: %v", err)
+	}
+	// The newest closed record is still retained: its retry
+	// reports session_closed instead of creating a session.
+	if _, err := mgr.Create(ctx, env.workID, fmt.Sprintf("req-evict-%d", DefaultCreatorMaxCreationRecords-1)); !isCreatorError(err, "session_closed") {
+		t.Fatalf("retry retained closed Create = %v, want session_closed", err)
 	}
 }

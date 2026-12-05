@@ -151,6 +151,16 @@ const (
 	// (D7 §9: 30 min idle). An idle session is reclaimed by the
 	// sweeper; its retained-byte reservations release with it.
 	DefaultCreatorIdleTimeout = 30 * time.Minute
+	// DefaultCreatorMaxCreationRecords bounds the retained creator
+	// session creation retry records (D7 §4). A live session's
+	// record is never evicted; only records whose session is gone
+	// are evicted to make room, and a new creation is rejected
+	// with capacity_exceeded when every slot belongs to a retained
+	// session. Creation idempotency is only guaranteed while the
+	// record is retained; once the bound evicts a removed
+	// session's record there is no deduplication promise for that
+	// request ID.
+	DefaultCreatorMaxCreationRecords = 64
 )
 
 // DefaultMaxDerivedRequestBytes is the ContextModel request bound

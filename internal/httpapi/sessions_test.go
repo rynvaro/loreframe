@@ -237,9 +237,9 @@ func (ts *sessionTestServer) mustCreatePlaySession(t *testing.T, requestID, work
 }
 
 // mustCreateCreatorSession creates a creator session through the API.
-func (ts *sessionTestServer) mustCreateCreatorSession(t *testing.T, workID string) creatorSessionResponse {
+func (ts *sessionTestServer) mustCreateCreatorSession(t *testing.T, workID, requestID string) creatorSessionResponse {
 	t.Helper()
-	status, data, _ := ts.do(t, http.MethodPost, "/api/works/"+workID+"/creator-sessions", "", nil)
+	status, data, _ := ts.do(t, http.MethodPost, "/api/works/"+workID+"/creator-sessions", map[string]any{"requestId": requestID}, nil)
 	if status != http.StatusCreated {
 		t.Fatalf("create creator session: status = %d, body = %s", status, data)
 	}
@@ -413,7 +413,7 @@ func TestPlayMessagesOffline(t *testing.T) {
 	if got := decodeError(t, data).Error.Code; got != player.CodeExecutionFailed {
 		t.Fatalf("offline message code = %q, want execution_failed", got)
 	}
-	status, data, _ = ts.do(t, http.MethodPost, "/api/works/"+w+"/creator-sessions", "", nil)
+	status, data, _ = ts.do(t, http.MethodPost, "/api/works/"+w+"/creator-sessions", map[string]any{"requestId": "off-creator"}, nil)
 	if status != http.StatusInternalServerError {
 		t.Fatalf("offline creator create: status = %d, body = %s", status, data)
 	}
@@ -483,7 +483,7 @@ func TestPlayTraces(t *testing.T) {
 func TestCreatorSessionsLifecycle(t *testing.T) {
 	ts := newSessionTestServer(t, sessionServerOptions{})
 	w, rev := ts.mustCreateRichWork(t, "cs-1", "Creator")
-	sess := ts.mustCreateCreatorSession(t, w)
+	sess := ts.mustCreateCreatorSession(t, w, "cs-create")
 	if sess.WorkID != w || sess.Attempts != 0 || sess.Pending {
 		t.Fatalf("session = %+v, want work %s with no attempts", sess, w)
 	}
@@ -535,12 +535,57 @@ func TestCreatorSessionsLifecycle(t *testing.T) {
 }
 
 // TestCreatorMessageProposal covers the proposal path end to end:
+// TestCreatorSessionCreationIdempotent covers creator creation
+// idempotency at the wire (D7 sections 4 and 7): an identical
+// requestId replays the original session, the same ID with a
+// different work conflicts, and a retry after close reports
+// session_closed instead of resurrecting the session.
+func TestCreatorSessionCreationIdempotent(t *testing.T) {
+	ts := newSessionTestServer(t, sessionServerOptions{})
+	w, _ := ts.mustCreateRichWork(t, "cs-idem", "Idempotent")
+	w2, _ := ts.mustCreateRichWork(t, "cs-idem-2", "Other")
+	body := map[string]any{"requestId": "cs-idem-create"}
+	status, data, _ := ts.do(t, http.MethodPost, "/api/works/"+w+"/creator-sessions", body, nil)
+	if status != http.StatusCreated {
+		t.Fatalf("create: status = %d, body = %s", status, data)
+	}
+	var first creatorSessionResponse
+	decodeJSON(t, data, &first)
+	status, data, _ = ts.do(t, http.MethodPost, "/api/works/"+w+"/creator-sessions", body, nil)
+	if status != http.StatusCreated {
+		t.Fatalf("retry create: status = %d, body = %s", status, data)
+	}
+	var replayed creatorSessionResponse
+	decodeJSON(t, data, &replayed)
+	if replayed.SessionID != first.SessionID {
+		t.Fatalf("retry create = %q, want the original %q", replayed.SessionID, first.SessionID)
+	}
+	status, data, _ = ts.do(t, http.MethodPost, "/api/works/"+w2+"/creator-sessions", body, nil)
+	if status != http.StatusConflict {
+		t.Fatalf("conflict create: status = %d, body = %s", status, data)
+	}
+	if got := decodeError(t, data).Error.Code; got != "idempotency_conflict" {
+		t.Fatalf("conflict code = %q, want idempotency_conflict", got)
+	}
+	status, _, _ = ts.do(t, http.MethodDelete, "/api/creator-sessions/"+first.SessionID, nil, nil)
+	if status != http.StatusNoContent {
+		t.Fatalf("close: status = %d", status)
+	}
+	status, data, _ = ts.do(t, http.MethodPost, "/api/works/"+w+"/creator-sessions", body, nil)
+	if status != http.StatusConflict {
+		t.Fatalf("retry after close: status = %d, body = %s", status, data)
+	}
+	if got := decodeError(t, data).Error.Code; got != "session_closed" {
+		t.Fatalf("retry after close code = %q, want session_closed", got)
+	}
+}
+
 // the fake provider proposes, the proposal is durably saved, and a
 // same-request retry replays it without a new model call.
 func TestCreatorMessageProposal(t *testing.T) {
 	ts := newSessionTestServer(t, sessionServerOptions{})
 	w, rev := ts.mustCreateRichWork(t, "cs-prop", "Proposal")
-	sess := ts.mustCreateCreatorSession(t, w)
+	sess := ts.mustCreateCreatorSession(t, w, "cs-prop-create")
 	status, data, _ := ts.do(t, http.MethodPost, "/api/creator-sessions/"+sess.SessionID+"/messages",
 		map[string]any{"requestId": "cs-prop-msg", "baseRevisionId": rev, "input": "creator propose"}, nil)
 	if status != http.StatusOK {
@@ -612,7 +657,7 @@ func TestCreatorMessageProposal(t *testing.T) {
 func TestCreatorMessageStaleBase(t *testing.T) {
 	ts := newSessionTestServer(t, sessionServerOptions{})
 	w, rev := ts.mustCreateRichWork(t, "cs-stale", "Stale")
-	sess := ts.mustCreateCreatorSession(t, w)
+	sess := ts.mustCreateCreatorSession(t, w, "cs-stale-create")
 	rev2 := ts.mustManualSave(t, w, rev, "cs-stale-2", `[{"op":"set_title","title":"Newer"}]`)
 	before := ts.provider.count()
 	status, data, _ := ts.do(t, http.MethodPost, "/api/creator-sessions/"+sess.SessionID+"/messages",
@@ -658,29 +703,32 @@ func TestCreatorSessionsMissing(t *testing.T) {
 }
 
 // TestCreatorErrorMapping covers the creator error to HTTP status
-// mapping directly, including the runRef/runStatus context.
+// mapping directly, including the runRef/runStatus context. The
+// internal session_busy code maps to the D7 wire code busy (409):
+// session_busy is the Axiom store error name, not a D7 wire code.
 func TestCreatorErrorMapping(t *testing.T) {
 	cases := []struct {
-		code   string
-		status int
+		code     string
+		wantCode string
+		status   int
 	}{
-		{"session_not_found", http.StatusNotFound},
-		{"session_closed", http.StatusConflict},
-		{"session_busy", http.StatusConflict},
-		{"stale_revision", http.StatusConflict},
-		{"idempotency_conflict", http.StatusConflict},
-		{"capacity_exceeded", http.StatusTooManyRequests},
-		{"model_timeout", http.StatusGatewayTimeout},
-		{"model_failed", http.StatusBadGateway},
-		{"outcome_unavailable", http.StatusInternalServerError},
-		{"storage_failed", http.StatusInternalServerError},
-		{"execution_failed", http.StatusInternalServerError},
-		{"invalid_input", http.StatusBadRequest},
+		{"session_not_found", "session_not_found", http.StatusNotFound},
+		{"session_closed", "session_closed", http.StatusConflict},
+		{"session_busy", "busy", http.StatusConflict},
+		{"stale_revision", "stale_revision", http.StatusConflict},
+		{"idempotency_conflict", "idempotency_conflict", http.StatusConflict},
+		{"capacity_exceeded", "capacity_exceeded", http.StatusTooManyRequests},
+		{"model_timeout", "model_timeout", http.StatusGatewayTimeout},
+		{"model_failed", "model_failed", http.StatusBadGateway},
+		{"outcome_unavailable", "outcome_unavailable", http.StatusInternalServerError},
+		{"storage_failed", "storage_failed", http.StatusInternalServerError},
+		{"execution_failed", "execution_failed", http.StatusInternalServerError},
+		{"invalid_input", "invalid_input", http.StatusBadRequest},
 	}
 	for _, tc := range cases {
 		ce := &agent.CreatorError{Code: tc.code, Message: "test"}
-		if got := fromCreatorError(ce); got.status != tc.status || got.code != tc.code {
-			t.Errorf("code %s: got %d/%s, want %d/%s", tc.code, got.status, got.code, tc.status, tc.code)
+		if got := fromCreatorError(ce); got.status != tc.status || got.code != tc.wantCode {
+			t.Errorf("code %s: got %d/%s, want %d/%s", tc.code, got.status, got.code, tc.status, tc.wantCode)
 		}
 	}
 	// An unknown code fails closed as execution_failed.
@@ -714,6 +762,8 @@ func TestSessionRoutesValidation(t *testing.T) {
 		{"message empty input", http.MethodPost, "/api/play-sessions/" + start.SessionID + "/messages", `{"requestId":"x","expectedStateSequence":0,"input":""}`},
 		{"creator empty input", http.MethodPost, "/api/creator-sessions/nope/messages", `{"requestId":"x","baseRevisionId":"` + rev + `","input":""}`},
 		{"creator unknown field", http.MethodPost, "/api/creator-sessions/nope/messages", `{"requestId":"x","baseRevisionId":"` + rev + `","input":"hi","workId":"` + w + `"}`},
+		{"creator create missing requestId", http.MethodPost, "/api/works/" + w + "/creator-sessions", `{}`},
+		{"creator create unknown field", http.MethodPost, "/api/works/" + w + "/creator-sessions", `{"requestId":"x","workId":"` + w + `"}`},
 	}
 	for _, tc := range cases {
 		status, data, _ := ts.do(t, tc.method, tc.path, tc.body, nil)

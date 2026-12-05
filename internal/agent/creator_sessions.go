@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"sync"
 	"time"
@@ -63,6 +65,36 @@ type creatorSession struct {
 	closed       bool
 }
 
+// creatorCreationRecord is one retained creator session creation
+// retry mapping (D7 §4): the fingerprint of the creation request
+// scope and the session it created. It is retained while the
+// session is retained and after close, so a retry after response
+// loss reports the closed outcome instead of resurrecting the
+// session. Eviction ends the deduplication promise for that
+// request ID.
+type creatorCreationRecord struct {
+	fingerprint string
+	sessionID   string
+}
+
+// creatorCreationFingerprint is the deterministic fingerprint of
+// a creator creation request scope: the kind plus the exact work
+// the session is bound to. Creator creation pins no revision —
+// the first message pins its base against the current head — so
+// the work ID is the whole scope. The same request ID with a
+// different fingerprint is a conflict, not a replay.
+func creatorCreationFingerprint(workID string) (string, error) {
+	data, err := json.Marshal(struct {
+		Kind   string `json:"kind"`
+		WorkID string `json:"workId"`
+	}{Kind: "creator", WorkID: workID})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}
+
 // CreatorSessions is the T10 creator admission authority: one
 // registry and gate for creator conversations. It owns session
 // creation, close and idle expiry; the per-session gate that
@@ -76,7 +108,7 @@ type creatorSession struct {
 // for a missing session except through the durable replay.
 //
 // The manager is safe for concurrent use. Session creation is
-// serialized by the registry mutex; per-session work is serialized
+// serialized by the creation mutex; per-session work is serialized
 // by the session gate. The shared gate's mutex is a leaf lock: it
 // is never held across a call into another package.
 type CreatorSessions struct {
@@ -87,8 +119,11 @@ type CreatorSessions struct {
 	idle    time.Duration
 	newID   func() (string, error)
 
-	mu       sync.Mutex
-	sessions map[string]*creatorSession
+	mu            sync.Mutex
+	createMu      sync.Mutex
+	sessions      map[string]*creatorSession
+	creations     map[string]*creatorCreationRecord
+	creationOrder []string // FIFO creation record order, for bounded eviction
 }
 
 // NewCreatorSessions builds the manager. creator and runtime and
@@ -115,7 +150,8 @@ func NewCreatorSessions(creator *CreatorService, rt *Runtime, gate *admission.Ga
 	return &CreatorSessions{
 		creator: creator, runtime: rt, gate: gate,
 		clock: clock, idle: idle, newID: newID,
-		sessions: make(map[string]*creatorSession),
+		sessions:  make(map[string]*creatorSession),
+		creations: make(map[string]*creatorCreationRecord),
 	}, nil
 }
 
@@ -130,12 +166,54 @@ func newCreatorSessionID() (string, error) {
 }
 
 // Create opens one creator session bound to workID and reserves a
-// shared retained-session slot for it. A workID is required; the
-// work itself is not read here — the first message pins its base
-// against the current head.
-func (m *CreatorSessions) Create(ctx context.Context, workID string) (string, error) {
+// shared retained-session slot for it. A workID and a request ID
+// are required; the work itself is not read here — the first
+// message pins its base against the current head.
+//
+// Creation is idempotent within the bounded process-local record
+// (D7 §4): the same request ID with the same work replays the
+// original session ID, and after the session is closed it reports
+// session_closed instead of resurrecting it. The same ID with a
+// different work conflicts. Creation idempotency is only
+// guaranteed while the record is retained; once the bound evicts
+// a removed session's record there is no deduplication promise,
+// and any newly admitted creation uses a fresh non-reused session
+// ID. A request ID is required: without one the retry cannot be
+// recognized.
+func (m *CreatorSessions) Create(ctx context.Context, workID, requestID string) (string, error) {
 	if workID == "" {
 		return "", creatorError("invalid_input", "work ID is required", domain.RunRef{}, "")
+	}
+	if requestID == "" {
+		return "", creatorError("invalid_input", "request ID is required", domain.RunRef{}, "")
+	}
+	if len(requestID) > work.MaxRequestIDLength {
+		return "", creatorError("invalid_input", "request ID is over the length limit", domain.RunRef{}, "")
+	}
+	// Serialize creation: two Creates with the same request ID
+	// must not both pass the replay check.
+	m.createMu.Lock()
+	defer m.createMu.Unlock()
+	fingerprint, err := creatorCreationFingerprint(workID)
+	if err != nil {
+		return "", creatorError("execution_failed", "creator session cannot be created", domain.RunRef{}, "")
+	}
+	if rec, ok := m.creations[requestID]; ok {
+		if rec.fingerprint != fingerprint {
+			return "", creatorError("idempotency_conflict", "request ID was used with a different work", domain.RunRef{}, "")
+		}
+		return m.replayCreation(rec)
+	}
+	// Reserve a creation retry record slot before publishing: a
+	// live session's record is never evicted, so when every slot
+	// belongs to a retained session the creation is rejected and
+	// nothing is published. The reservation is held under
+	// createMu until storeCreation below, so no other Create can
+	// consume the slot in between. Reserving evicts nothing, so
+	// a creation that fails after this point leaves other
+	// requests' records untouched.
+	if !m.reserveCreationSlot() {
+		return "", creatorError("capacity_exceeded", "creation record capacity reached", domain.RunRef{}, "")
 	}
 	id, err := m.newID()
 	if err != nil {
@@ -148,7 +226,83 @@ func (m *CreatorSessions) Create(ctx context.Context, workID string) (string, er
 	m.mu.Lock()
 	m.sessions[id] = &creatorSession{id: id, workID: workID, createdAt: now, lastActivity: now}
 	m.mu.Unlock()
+	m.storeCreation(requestID, fingerprint, id)
 	return id, nil
+}
+
+// replayCreation returns the original session ID of a creation
+// request. A session that is gone reports session_closed rather
+// than resurrecting: the record is retained after close exactly
+// so the retry learns the session is closed. The session gate
+// recheck covers a session closing concurrently with the replay.
+func (m *CreatorSessions) replayCreation(rec *creatorCreationRecord) (string, error) {
+	m.mu.Lock()
+	sess, ok := m.sessions[rec.sessionID]
+	m.mu.Unlock()
+	if !ok {
+		return "", creatorError("session_closed", "creator session is closed", domain.RunRef{}, "")
+	}
+	sess.gate.Lock()
+	closed := sess.closed
+	sess.gate.Unlock()
+	if closed {
+		return "", creatorError("session_closed", "creator session is closed", domain.RunRef{}, "")
+	}
+	return rec.sessionID, nil
+}
+
+// reserveCreationSlot reports whether a slot is available for a
+// new creation record: room below the bound, or a dead record
+// that storeCreation may evict. It evicts nothing itself, so a
+// creation that fails after reserving leaves other requests'
+// records untouched. The caller must hold createMu. The slot
+// stays reserved until the caller stores the record: creation
+// runs under createMu, so no other Create can consume it, and a
+// dead record stays dead — sessions leave the map only through
+// close or expiry, never re-enter it.
+func (m *CreatorSessions) reserveCreationSlot() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.creationOrder) < DefaultCreatorMaxCreationRecords {
+		return true
+	}
+	for _, id := range m.creationOrder {
+		rec := m.creations[id]
+		if _, ok := m.sessions[rec.sessionID]; ok {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// storeCreation retains a creation retry record in the slot
+// reserved by reserveCreationSlot, evicting one removed
+// session's record when the bound is reached. The caller must
+// hold createMu, must have reserved a slot, and must call it
+// only after the session is published, so a failed creation
+// never leaves a record behind. A live session's record is never
+// evicted. Eviction ends the deduplication promise for that
+// request ID (D7 §4).
+func (m *CreatorSessions) storeCreation(requestID, fingerprint, sessionID string) {
+	if _, ok := m.creations[requestID]; ok {
+		return
+	}
+	if len(m.creationOrder) >= DefaultCreatorMaxCreationRecords {
+		m.mu.Lock()
+		for i, id := range m.creationOrder {
+			rec := m.creations[id]
+			if _, ok := m.sessions[rec.sessionID]; ok {
+				continue
+			}
+			m.creationOrder = append(m.creationOrder[:i], m.creationOrder[i+1:]...)
+			delete(m.creations, id)
+			break
+		}
+		m.mu.Unlock()
+	}
+	m.creations[requestID] = &creatorCreationRecord{fingerprint: fingerprint, sessionID: sessionID}
+	m.creationOrder = append(m.creationOrder, requestID)
 }
 
 // Get returns the read-only state of one creator session.

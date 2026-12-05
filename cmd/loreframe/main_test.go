@@ -707,7 +707,7 @@ func TestRunServesSessionsOffline(t *testing.T) {
 		t.Fatalf("offline message envelope = %s, want execution_failed", data)
 	}
 	// Creator session creation fails fast offline.
-	code, data = doReq(http.MethodPost, "/api/works/"+created.WorkID+"/creator-sessions", "")
+	code, data = doReq(http.MethodPost, "/api/works/"+created.WorkID+"/creator-sessions", `{"requestId":"run-1-creator"}`)
 	if code != http.StatusInternalServerError {
 		t.Fatalf("offline creator create: status = %d, body = %s", code, data)
 	}

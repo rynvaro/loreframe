@@ -353,25 +353,33 @@ func isCreatorCode(err error, code string) bool {
 }
 
 // fromCreatorError maps an agent.CreatorError to its D7 envelope.
-// The creator codes are the D7 creator codes: session_not_found is
-// 404; session_closed, session_busy, stale_revision and
-// idempotency_conflict are 409; capacity_exceeded is 429;
-// model_timeout is 504; model_failed is 502; outcome_unavailable,
-// storage_failed and execution_failed are 500; invalid_input is
-// 400. A Run identity, when known, is carried in the error context
-// as runRef/runStatus (D7 section 8). An unknown code fails closed
-// as execution_failed without echoing it.
+// The D7 wire codes are: session_not_found is 404;
+// session_closed, busy, stale_revision and idempotency_conflict
+// are 409; capacity_exceeded is 429; model_timeout is 504;
+// model_failed is 502; outcome_unavailable, storage_failed and
+// execution_failed are 500; invalid_input is 400. The internal
+// session_busy code (the Axiom store's busy outcome, D6 section
+// 73) is not a D7 wire code: it maps to busy here, the same
+// pattern fromPlayerError uses when it maps CodeInvalidAction to
+// work.CodeInvalidReference. A Run identity, when known, is
+// carried in the error context as runRef/runStatus (D7 section
+// 8). An unknown code fails closed as execution_failed without
+// echoing it.
 func fromCreatorError(ce *agent.CreatorError) *apiError {
 	msg := ce.Message
 	if msg == "" {
 		msg = "creator operation failed"
 	}
 	var status int
+	code := ce.Code
 	switch ce.Code {
 	case "session_not_found":
 		status = http.StatusNotFound
-	case "session_closed", "session_busy", "stale_revision", "idempotency_conflict":
+	case "session_closed", "stale_revision", "idempotency_conflict":
 		status = http.StatusConflict
+	case "session_busy":
+		status = http.StatusConflict
+		code = player.CodeBusy
 	case "capacity_exceeded":
 		status = http.StatusTooManyRequests
 	case "model_timeout":
@@ -385,7 +393,7 @@ func fromCreatorError(ce *agent.CreatorError) *apiError {
 	default:
 		return &apiError{status: http.StatusInternalServerError, code: player.CodeExecutionFailed, message: "creator operation failed"}
 	}
-	e := &apiError{status: status, code: ce.Code, message: msg}
+	e := &apiError{status: status, code: code, message: msg}
 	if ce.RunRef.RunID != "" {
 		e.withContext("runRef", map[string]any{"sessionId": ce.RunRef.SessionID, "runId": ce.RunRef.RunID})
 		if ce.RunStatus != "" {
