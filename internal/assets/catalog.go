@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/rynvaro/loreframe/internal/work"
@@ -31,6 +33,12 @@ const CurrentCatalogVersion = 1
 
 // MaxCatalogBytes bounds the catalog manifest document.
 const MaxCatalogBytes = 64 * 1024
+
+// MaxAssetBytes bounds a single catalog asset file. Bundled SVGs are
+// small, and 1 MiB is far above any legitimate bundled asset. It is
+// an implementation choice, not a design limit; an asset over the
+// bound is rejected rather than read unboundedly.
+const MaxAssetBytes = 1 * 1024 * 1024
 
 // Entry is one approved catalog asset: its kind, server-owned
 // relative path, content digest, intrinsic dimensions, description
@@ -54,9 +62,11 @@ type manifest struct {
 
 // Catalog is a loaded, verified catalog. Verification happens at
 // load: every entry's path must stay inside the catalog root, the
-// file must exist, the SHA-256 digest must match, dimensions must be
-// positive and consistent with the declared aspect ratio, and anchors
-// must be valid normalized rectangles.
+// file must exist and be regular, the SHA-256 digest must match, the
+// SVG document must be well-formed with an svg root whose intrinsic
+// dimensions match the manifest, dimensions must be positive and
+// consistent with the declared aspect ratio, and anchors must be
+// valid normalized rectangles.
 type Catalog struct {
 	root    string
 	entries map[string]Entry
@@ -90,7 +100,14 @@ func Load(path string) (*Catalog, error) {
 	if m.Version != CurrentCatalogVersion {
 		return nil, fmt.Errorf("unsupported catalog version %d; only %d is supported", m.Version, CurrentCatalogVersion)
 	}
+	// Canonicalize the root through symlink resolution, so the
+	// containment checks below compare against the real directory
+	// (macOS temporary roots can resolve under /private).
 	root, err := filepath.Abs(filepath.Dir(path))
+	if err != nil {
+		return nil, fmt.Errorf("resolve catalog root: %w", err)
+	}
+	root, err = filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil, fmt.Errorf("resolve catalog root: %w", err)
 	}
@@ -155,7 +172,7 @@ func (c *Catalog) verifyEntry(id string, e Entry) error {
 	if err != nil {
 		return fmt.Errorf("catalog asset %q: %w", id, err)
 	}
-	data, err := os.ReadFile(full)
+	data, err := readBoundedFile(full, MaxAssetBytes)
 	if err != nil {
 		return fmt.Errorf("catalog asset %q: read %s: %w", id, e.Path, err)
 	}
@@ -163,8 +180,12 @@ func (c *Catalog) verifyEntry(id string, e Entry) error {
 	if "sha256:"+hex.EncodeToString(sum[:]) != e.Digest {
 		return fmt.Errorf("catalog asset %q: digest mismatch for %s; file content changed", id, e.Path)
 	}
-	if !isSVG(data) {
-		return fmt.Errorf("catalog asset %q: %s is not an SVG document", id, e.Path)
+	width, height, err := svgGeometry(data)
+	if err != nil {
+		return fmt.Errorf("catalog asset %q: %s: %w", id, e.Path, err)
+	}
+	if width != e.Width || height != e.Height {
+		return fmt.Errorf("catalog asset %q: SVG intrinsic dimensions %dx%d do not match manifest dimensions %dx%d", id, width, height, e.Width, e.Height)
 	}
 	for _, name := range sortedKeys(e.Anchors) {
 		if !work.ValidID(name) {
@@ -177,25 +198,137 @@ func (c *Catalog) verifyEntry(id string, e Entry) error {
 	return nil
 }
 
-// isSVG reports whether data looks like an SVG document: well-formed
-// XML whose root element is svg. It does not execute or render the
-// document; rendering treats it as an image.
-func isSVG(data []byte) bool {
-	trimmed := bytes.TrimSpace(data)
-	if !bytes.HasPrefix(trimmed, []byte("<svg")) && !bytes.HasPrefix(trimmed, []byte("<?xml")) {
-		return false
+// readBoundedFile reads a regular file through a bounded reader:
+// the size is checked before allocation, and files over the limit
+// are rejected without being read fully. Non-regular files
+// (directories, devices, pipes) are rejected.
+func readBoundedFile(path string, limit int) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
 	}
-	// Find the first element start tag and require it to be svg.
-	rest := trimmed
-	if bytes.HasPrefix(rest, []byte("<?xml")) {
-		end := bytes.Index(rest, []byte("?>"))
-		if end < 0 {
-			return false
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("file %s is not a regular file", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > limit {
+		return nil, fmt.Errorf("file is over the %d byte limit", limit)
+	}
+	return data, nil
+}
+
+// svgGeometry stream-decodes one SVG document and returns its
+// intrinsic dimensions in pixels. The document must be well-formed
+// XML whose root element is svg; the whole document is scanned, so
+// malformed XML anywhere is rejected. Width and height attributes
+// (or, when absent, the viewBox dimensions) establish the intrinsic
+// size; when both are present they must agree. Lengths accept plain
+// numbers with an optional px suffix; percentages and other units
+// are not part of the supported bundled subset.
+func svgGeometry(data []byte) (width, height int, err error) {
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	var rootSeen bool
+	var w, h float64
+	var wSet, hSet bool
+	var vbW, vbH float64
+	var vbSet bool
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return 0, 0, fmt.Errorf("malformed SVG: %v", err)
 		}
-		rest = bytes.TrimSpace(rest[end+2:])
+		start, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		if !rootSeen {
+			rootSeen = true
+			if start.Name.Local != "svg" {
+				return 0, 0, fmt.Errorf("root element is %q, not svg", start.Name.Local)
+			}
+			for _, attr := range start.Attr {
+				switch attr.Name.Local {
+				case "width":
+					v, err := svgLength(attr.Value)
+					if err != nil {
+						return 0, 0, fmt.Errorf("invalid width %q: %v", attr.Value, err)
+					}
+					w, wSet = v, true
+				case "height":
+					v, err := svgLength(attr.Value)
+					if err != nil {
+						return 0, 0, fmt.Errorf("invalid height %q: %v", attr.Value, err)
+					}
+					h, hSet = v, true
+				case "viewBox":
+					_, _, vw, vh, err := svgViewBox(attr.Value)
+					if err != nil {
+						return 0, 0, fmt.Errorf("invalid viewBox %q: %v", attr.Value, err)
+					}
+					vbW, vbH, vbSet = vw, vh, true
+				}
+			}
+			continue
+		}
+		// Only the root's attributes matter; the rest of the
+		// document is still scanned so malformed XML anywhere is
+		// rejected.
 	}
-	return bytes.HasPrefix(rest, []byte("<svg")) &&
-		(len(rest) == 4 || rest[4] == ' ' || rest[4] == '\t' || rest[4] == '\n' || rest[4] == '\r' || rest[4] == '>')
+	if !rootSeen {
+		return 0, 0, fmt.Errorf("no root element")
+	}
+	if wSet && hSet {
+		if vbSet && (vbW != w || vbH != h) {
+			return 0, 0, fmt.Errorf("viewBox dimensions %vx%v do not match width/height %vx%v", vbW, vbH, w, h)
+		}
+	} else if vbSet {
+		w, h = vbW, vbH
+	} else {
+		return 0, 0, fmt.Errorf("SVG has neither width/height nor viewBox dimensions")
+	}
+	if w <= 0 || h <= 0 || math.IsNaN(w) || math.IsNaN(h) || math.IsInf(w, 0) || math.IsInf(h, 0) ||
+		w != math.Trunc(w) || h != math.Trunc(h) {
+		return 0, 0, fmt.Errorf("intrinsic dimensions %vx%v are not positive integers", w, h)
+	}
+	return int(w), int(h), nil
+}
+
+// svgLength parses one SVG length: a plain number with an optional
+// px suffix.
+func svgLength(s string) (float64, error) {
+	s = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s), "px"))
+	return strconv.ParseFloat(s, 64)
+}
+
+// svgViewBox parses a viewBox attribute ("min-x min-y width
+// height") and returns its four numbers.
+func svgViewBox(s string) (x, y, w, h float64, err error) {
+	parts := strings.FieldsFunc(s, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == ','
+	})
+	if len(parts) != 4 {
+		return 0, 0, 0, 0, fmt.Errorf("viewBox must have four numbers")
+	}
+	nums := make([]float64, 4)
+	for i, p := range parts {
+		v, err := strconv.ParseFloat(p, 64)
+		if err != nil {
+			return 0, 0, 0, 0, fmt.Errorf("viewBox is not numeric: %v", err)
+		}
+		nums[i] = v
+	}
+	return nums[0], nums[1], nums[2], nums[3], nil
 }
 
 // resolvePath joins a catalog-relative path and verifies the result
@@ -238,10 +371,22 @@ func (c *Catalog) Lookup(catalogID string) (work.AssetInfo, bool) {
 	}, true
 }
 
-// Entry returns the full manifest entry for a catalog ID.
+// Entry returns the full manifest entry for a catalog ID. The
+// returned Anchors map is an independent copy: mutating it must not
+// affect the catalog.
 func (c *Catalog) Entry(catalogID string) (Entry, bool) {
 	e, ok := c.entries[catalogID]
-	return e, ok
+	if !ok {
+		return Entry{}, false
+	}
+	if e.Anchors != nil {
+		anchors := make(map[string]work.Rect, len(e.Anchors))
+		for name, rect := range e.Anchors {
+			anchors[name] = rect
+		}
+		e.Anchors = anchors
+	}
+	return e, true
 }
 
 // Resolve returns the absolute filesystem path of an approved asset,

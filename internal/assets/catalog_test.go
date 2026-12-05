@@ -154,6 +154,13 @@ func TestLoadRejects(t *testing.T) {
 			data, _ := os.ReadFile(filepath.Join(dir, "catalog.json"))
 			_ = os.WriteFile(filepath.Join(dir, "catalog.json"), []byte(strings.Replace(string(data), `"version": 1`, `"version": 1, "version": 1`, 1)), 0o644)
 		}},
+		{"asset over size limit", func(dir string) {
+			_ = os.WriteFile(filepath.Join(dir, "art.svg"), make([]byte, MaxAssetBytes+1), 0o644)
+		}},
+		{"asset is a directory", func(dir string) {
+			_ = os.Remove(filepath.Join(dir, "art.svg"))
+			_ = os.Mkdir(filepath.Join(dir, "art.svg"), 0o755)
+		}},
 	}
 	for _, tc := range cases {
 		path := writeTestCatalog(t, tc.mutate)
@@ -190,5 +197,112 @@ func TestResolveStaysInsideRoot(t *testing.T) {
 	}
 	if _, err := Load(filepath.Join(dir, "catalog.json")); err == nil {
 		t.Error("Load(symlink escaping root) = nil error, want error")
+	}
+}
+
+// rewriteTestAsset replaces the test SVG and updates the manifest
+// digest so the digest check passes and only the content check can
+// fail.
+func rewriteTestAsset(t *testing.T, dir, svg string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "art.svg"), []byte(svg), 0o644); err != nil {
+		t.Fatalf("write svg: %v", err)
+	}
+	sum := sha256.Sum256([]byte(svg))
+	manifest := fmt.Sprintf(`{"version": 1, "assets": {"art_v1": {"kind": "image", "path": "art.svg", "digest": "sha256:%s", "width": 400, "height": 200, "aspectRatio": 2.0, "description": "Test art."}}}`,
+		hex.EncodeToString(sum[:]))
+	if err := os.WriteFile(filepath.Join(dir, "catalog.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+}
+
+func TestLoadRejectsMalformedSVGWithValidDigest(t *testing.T) {
+	path := writeTestCatalog(t, func(dir string) {
+		// Unclosed rect: well-formed prefix, malformed document.
+		rewriteTestAsset(t, dir, `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" viewBox="0 0 400 200"><rect width="400" height="200" fill="#fff">`)
+	})
+	if _, err := Load(path); err == nil {
+		t.Error("Load(malformed SVG, valid digest) = nil error, want error")
+	}
+}
+
+func TestLoadRejectsInconsistentGeometryWithValidDigest(t *testing.T) {
+	cases := []struct {
+		name string
+		svg  string
+	}{
+		{"viewBox disagrees with width/height", `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" viewBox="0 0 800 400"><rect width="400" height="200" fill="#fff"/></svg>`},
+		{"width/height disagree with manifest", `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200" viewBox="0 0 300 200"><rect width="300" height="200" fill="#fff"/></svg>`},
+		{"viewBox only disagrees with manifest", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400"><rect width="800" height="400" fill="#fff"/></svg>`},
+	}
+	for _, tc := range cases {
+		path := writeTestCatalog(t, func(dir string) {
+			rewriteTestAsset(t, dir, tc.svg)
+		})
+		if _, err := Load(path); err == nil {
+			t.Errorf("Load(%s, valid digest) = nil error, want error", tc.name)
+		}
+	}
+	// A viewBox-only SVG that agrees with the manifest loads.
+	path := writeTestCatalog(t, func(dir string) {
+		rewriteTestAsset(t, dir, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"><rect width="400" height="200" fill="#fff"/></svg>`)
+	})
+	if _, err := Load(path); err != nil {
+		t.Errorf("Load(viewBox-only SVG agreeing with manifest): %v", err)
+	}
+}
+
+func TestLoadSymlinkedRoot(t *testing.T) {
+	real := filepath.Join(t.TempDir(), "real")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	svg := `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" viewBox="0 0 400 200"><rect width="400" height="200" fill="#fff"/></svg>`
+	if err := os.WriteFile(filepath.Join(real, "art.svg"), []byte(svg), 0o644); err != nil {
+		t.Fatalf("write svg: %v", err)
+	}
+	sum := sha256.Sum256([]byte(svg))
+	manifest := fmt.Sprintf(`{"version": 1, "assets": {"art_v1": {"kind": "image", "path": "art.svg", "digest": "sha256:%s", "width": 400, "height": 200, "aspectRatio": 2.0}}}`,
+		hex.EncodeToString(sum[:]))
+	if err := os.WriteFile(filepath.Join(real, "catalog.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	c, err := Load(filepath.Join(link, "catalog.json"))
+	if err != nil {
+		t.Fatalf("Load(symlinked root): %v", err)
+	}
+	if c.Root() != real {
+		t.Errorf("Root() = %q, want the canonical root %q", c.Root(), real)
+	}
+	if _, err := c.Resolve("art_v1"); err != nil {
+		t.Errorf("Resolve(art_v1) through symlinked root: %v", err)
+	}
+}
+
+func TestEntryReturnsIndependentAnchors(t *testing.T) {
+	c := repoCatalog(t)
+	first, ok := c.Entry("bookshop_v1")
+	if !ok {
+		t.Fatal("Entry(bookshop_v1) = not found")
+	}
+	first.Anchors["counter"] = work.Rect{X: 0, Y: 0, Width: 0.1, Height: 0.1}
+	first.Anchors["injected"] = work.Rect{X: 0, Y: 0, Width: 0.1, Height: 0.1}
+	delete(first.Anchors, "window")
+	second, ok := c.Entry("bookshop_v1")
+	if !ok {
+		t.Fatal("Entry(bookshop_v1) = not found")
+	}
+	if second.Anchors["counter"] != (work.Rect{X: 0.3, Y: 0.55, Width: 0.4, Height: 0.2}) {
+		t.Errorf("counter anchor changed to %+v after mutating a returned entry", second.Anchors["counter"])
+	}
+	if _, ok := second.Anchors["injected"]; ok {
+		t.Error("injected anchor appears in a later Entry() result")
+	}
+	if _, ok := second.Anchors["window"]; !ok {
+		t.Error("window anchor missing from a later Entry() result")
 	}
 }

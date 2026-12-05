@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -36,6 +37,18 @@ const MaxWorkBytes = 256 * 1024
 // JSON, Go and JavaScript (2^53 - 1). Integers outside this range are
 // rejected.
 const MaxSafeInteger = 9007199254740991
+
+// MaxJSONNumberLength bounds a JSON number literal accepted by exact
+// number parsing: at most 64 characters. Number literals in this
+// contract are variable defaults and condition operands; 64
+// characters is far above any legitimate value and keeps exact
+// parsing bounded.
+const MaxJSONNumberLength = 64
+
+// MaxJSONNumberExponent bounds the magnitude of a JSON number
+// exponent accepted by exact number parsing. Larger exponents are
+// rejected rather than materialized as exact rationals.
+const MaxJSONNumberExponent = 9999
 
 // AspectRatioTolerance is the maximum relative difference allowed
 // between a scene layout aspectRatio and the approved background
@@ -104,7 +117,10 @@ type Variable struct {
 // TypedValue parses raw JSON against a declared variable type and
 // returns the canonical Go value: bool, int64, float64 or string.
 // It rejects null, wrong JSON types, non-finite numbers and integers
-// outside the safe integer range.
+// outside the safe integer range. Numbers are validated as whole
+// JSON literals and parsed exactly (see parseExactNumber): integer
+// exactness is checked before conversion, so values that merely
+// round to an integer, such as 1.00000000000000001, are rejected.
 func TypedValue(raw json.RawMessage, typ VarType) (any, error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" {
@@ -126,54 +142,86 @@ func TypedValue(raw json.RawMessage, typ VarType) (any, error) {
 		}
 		return s, nil
 	case VarInteger:
-		f, err := parseJSONNumber(raw)
-		if err != nil {
-			return nil, err
-		}
-		if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
-			return nil, fmt.Errorf("value %s is not an integer", trimmed)
-		}
-		if f > MaxSafeInteger || f < -MaxSafeInteger {
-			return nil, fmt.Errorf("integer %s is outside the safe integer range", trimmed)
-		}
-		return int64(f), nil
+		return parseJSONInteger(raw)
 	case VarNumber:
-		f, err := parseJSONNumber(raw)
-		if err != nil {
-			return nil, err
-		}
-		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return nil, fmt.Errorf("number %s is not finite", trimmed)
-		}
-		return f, nil
+		return parseJSONNumber(raw)
 	default:
 		return nil, fmt.Errorf("unknown variable type %q", string(typ))
 	}
 }
 
-// parseJSONNumber parses raw as one JSON number. It rejects non-number
-// JSON and numbers that overflow float64. A quoted string is not a
-// number, even if its contents look numeric.
+// jsonNumberPattern is the JSON number grammar: no leading zeros,
+// no trailing data, no bare decimal point or exponent.
+var jsonNumberPattern = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
+
+// parseExactNumber validates that s is exactly one JSON number and
+// returns its exact rational value. The literal is bounded
+// (MaxJSONNumberLength characters, MaxJSONNumberExponent exponent
+// magnitude) so adversarial input cannot force unbounded allocation
+// in the exact parser.
+func parseExactNumber(s string) (*big.Rat, error) {
+	if len(s) == 0 {
+		return nil, fmt.Errorf("value is not a number")
+	}
+	if len(s) > MaxJSONNumberLength {
+		return nil, fmt.Errorf("number literal is over the %d character limit", MaxJSONNumberLength)
+	}
+	if !jsonNumberPattern.MatchString(s) {
+		return nil, fmt.Errorf("value %s is not a number", s)
+	}
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		digits := strings.TrimLeft(s[i+1:], "+-")
+		exp, err := strconv.Atoi(digits)
+		if err != nil || exp > MaxJSONNumberExponent {
+			return nil, fmt.Errorf("number %s has an exponent outside the supported range", s)
+		}
+	}
+	r, ok := new(big.Rat).SetString(s)
+	if !ok {
+		return nil, fmt.Errorf("value %s is not a number", s)
+	}
+	return r, nil
+}
+
+// parseJSONNumber parses raw as one JSON number and returns the
+// nearest float64. It rejects non-number JSON, trailing data and
+// numbers that overflow float64. A quoted string is not a number,
+// even if its contents look numeric.
 func parseJSONNumber(raw json.RawMessage) (float64, error) {
 	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
-		return 0, fmt.Errorf("value is not a number")
-	}
-	c := trimmed[0]
-	if !(c == '-' || (c >= '0' && c <= '9')) {
-		return 0, fmt.Errorf("value is not a number")
-	}
-	var n json.Number
-	dec := json.NewDecoder(strings.NewReader(trimmed))
-	dec.UseNumber()
-	if err := dec.Decode(&n); err != nil {
-		return 0, fmt.Errorf("value is not a number: %v", err)
-	}
-	f, err := n.Float64()
+	r, err := parseExactNumber(trimmed)
 	if err != nil {
-		return 0, fmt.Errorf("number %s is out of range", n.String())
+		return 0, err
+	}
+	f, _ := r.Float64()
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, fmt.Errorf("number %s is out of range", trimmed)
 	}
 	return f, nil
+}
+
+// parseJSONInteger parses raw as one JSON integer and returns the
+// exact int64. It rejects non-integers (including values that only
+// round to an integer, such as 1.00000000000000001), trailing data
+// and integers outside the safe integer range.
+func parseJSONInteger(raw json.RawMessage) (int64, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	r, err := parseExactNumber(trimmed)
+	if err != nil {
+		return 0, err
+	}
+	if !r.IsInt() {
+		return 0, fmt.Errorf("value %s is not an integer", trimmed)
+	}
+	n := r.Num()
+	if !n.IsInt64() {
+		return 0, fmt.Errorf("integer %s is outside the safe integer range", trimmed)
+	}
+	v := n.Int64()
+	if v > MaxSafeInteger || v < -MaxSafeInteger {
+		return 0, fmt.Errorf("integer %s is outside the safe integer range", trimmed)
+	}
+	return v, nil
 }
 
 // DefaultValue returns the canonical Go value of the variable default.
@@ -245,47 +293,21 @@ const (
 // Layout describes a page's overall presentation. Chat binds a
 // character and supplies the standard feed and composer; scene shows a
 // background image with positioned elements. Which fields are allowed
-// depends on Kind; see the capability descriptors.
+// depends on Kind; see the capability descriptors. Forbidden fields
+// are rejected at decode time (strict.go); Validate is purely
+// value-based, so a decoded layout mutated in Go code is judged by
+// its field values, not by stale decode presence.
 type Layout struct {
 	Kind              LayoutKind `json:"kind"`
 	CharacterID       string     `json:"characterId,omitempty"`
 	BackgroundAssetID string     `json:"backgroundAssetId,omitempty"`
 	AspectRatio       float64    `json:"aspectRatio,omitempty"`
-
-	present map[string]bool
 }
 
-// UnmarshalJSON decodes the layout strictly and records which fields
-// were present, so validation can reject fields that do not belong to
-// the layout kind even when they carry a zero value.
-func (l *Layout) UnmarshalJSON(data []byte) error {
-	type layoutAlias Layout
-	dec := json.NewDecoder(strings.NewReader(string(data)))
-	dec.DisallowUnknownFields()
-	var a layoutAlias
-	if err := dec.Decode(&a); err != nil {
-		return err
-	}
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(data, &keys); err != nil {
-		return err
-	}
-	*l = Layout(a)
-	l.present = make(map[string]bool, len(keys))
-	for k := range keys {
-		l.present[k] = true
-	}
-	return nil
-}
-
-// has reports whether the named JSON field was present. When the
-// Layout was built in Go code rather than decoded from JSON, present
-// is nil and presence is derived from the field value instead, so
-// Validate also accepts programmatically built definitions.
+// has reports whether the named field carries a value. It is purely
+// value-based: decoded-and-mutated, programmatically built and
+// round-tripped layouts share the same validator contract.
 func (l *Layout) has(field string) bool {
-	if l.present != nil {
-		return l.present[field]
-	}
 	switch field {
 	case "kind":
 		return l.Kind != ""
@@ -314,6 +336,9 @@ const (
 // Element is one authored instance of a platform component kind.
 // Which fields are allowed depends on Kind and the page layout; see
 // the capability descriptors. Text and image never accept actionId.
+// Forbidden fields are rejected at decode time (strict.go); Validate
+// is purely value-based, so a decoded element mutated in Go code is
+// judged by its field values, not by stale decode presence.
 type Element struct {
 	ID          string      `json:"id"`
 	Kind        ElementKind `json:"kind"`
@@ -324,42 +349,12 @@ type Element struct {
 	Text        string      `json:"text,omitempty"`
 	Rect        *Rect       `json:"rect,omitempty"`
 	VisibleWhen *Condition  `json:"visibleWhen,omitempty"`
-
-	present map[string]bool
 }
 
-// UnmarshalJSON decodes the element strictly and records which fields
-// were present, so validation can reject fields that do not belong to
-// the element kind even when they carry a zero value.
-func (e *Element) UnmarshalJSON(data []byte) error {
-	type elementAlias Element
-	dec := json.NewDecoder(strings.NewReader(string(data)))
-	dec.DisallowUnknownFields()
-	var a elementAlias
-	if err := dec.Decode(&a); err != nil {
-		return err
-	}
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(data, &keys); err != nil {
-		return err
-	}
-	*e = Element(a)
-	e.present = make(map[string]bool, len(keys))
-	for k := range keys {
-		e.present[k] = true
-	}
-	return nil
-}
-
-// has reports whether the named JSON field was present. When the
-// Element was built in Go code rather than decoded from JSON,
-// present is nil and presence is derived from the field value
-// instead, so Validate also accepts programmatically built
-// definitions.
+// has reports whether the named field carries a value. It is purely
+// value-based: decoded-and-mutated, programmatically built and
+// round-tripped elements share the same validator contract.
 func (e *Element) has(field string) bool {
-	if e.present != nil {
-		return e.present[field]
-	}
 	switch field {
 	case "id":
 		return e.ID != ""

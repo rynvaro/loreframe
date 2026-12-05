@@ -38,7 +38,9 @@ func TestEvaluate(t *testing.T) {
 		{"integer match", mustCondition(t, `{"all":[{"variable":"count","equals":3}]}`),
 			map[string]any{"count": int64(3)}, true, false},
 		{"integer float64 value", mustCondition(t, `{"all":[{"variable":"count","equals":3}]}`),
-			map[string]any{"count": float64(3)}, true, false},
+			map[string]any{"count": float64(3)}, false, true},
+		{"integer out-of-range value", mustCondition(t, `{"all":[{"variable":"count","equals":3}]}`),
+			map[string]any{"count": int64(9007199254740992)}, false, true},
 		{"integer mismatch", mustCondition(t, `{"all":[{"variable":"count","equals":3}]}`),
 			map[string]any{"count": int64(4)}, false, false},
 		{"number match", mustCondition(t, `{"all":[{"variable":"score","equals":0.5}]}`),
@@ -83,7 +85,7 @@ func TestEvaluate(t *testing.T) {
 func TestEvaluateEmptyCondition(t *testing.T) {
 	vars := map[string]Variable{}
 	cond := &Condition{All: []Predicate{}}
-	if got, err := Evaluate(cond, vars, map[string]any{}); err != nil || !got {
-		t.Errorf("Evaluate(empty all) = %v, %v; want true, nil", got, err)
+	if got, err := Evaluate(cond, vars, map[string]any{}); err == nil {
+		t.Errorf("Evaluate(empty all) = %v, nil error; want an error", got)
 	}
 }

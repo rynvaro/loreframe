@@ -1,6 +1,7 @@
 package work
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -81,8 +82,33 @@ type Catalog interface {
 // internal references. When catalog is non-nil it also verifies that
 // every referenced catalog asset exists with kind image and that scene
 // aspect ratios match the approved background's intrinsic ratio.
-// Pass nil to skip catalog-dependent checks.
+//
+// A nil catalog is structural-only validation, not a fully approved
+// candidate: durable work acceptance must always use a real catalog.
+//
+// Validate also enforces the canonical serialized work bound: a
+// definition whose marshaled JSON exceeds MaxWorkBytes is rejected
+// with a single size error before any other semantic validation runs,
+// so an over-limit candidate cannot be reported as a pile of
+// unrelated problems.
 func Validate(def *WorkDefinition, catalog Catalog) error {
+	if def != nil {
+		data, err := json.Marshal(def)
+		if err != nil {
+			return &ValidationError{Details: []FieldError{{
+				Path:    "$",
+				Code:    CodeInvalidWork,
+				Message: fmt.Sprintf("work definition cannot be serialized: %v", err),
+			}}}
+		}
+		if len(data) > MaxWorkBytes {
+			return &ValidationError{Details: []FieldError{{
+				Path:    "$",
+				Code:    CodeInvalidInput,
+				Message: fmt.Sprintf("work definition is %d bytes, over the %d byte limit", len(data), MaxWorkBytes),
+			}}}
+		}
+	}
 	v := &validator{def: def, catalog: catalog}
 	v.validate()
 	if len(v.details) == 0 {
@@ -246,6 +272,14 @@ func (v *validator) validateLayout(path string, layout Layout) {
 			v.add(path+".characterId", CodeInvalidElement, "characterId is required for chat layout")
 		} else if _, ok := v.def.Characters[layout.CharacterID]; !ok {
 			v.add(path+".characterId", CodeInvalidReference, "chat character %q does not exist", layout.CharacterID)
+		} else if _, ok := v.def.Characters[v.def.Opening.CharacterID]; ok && layout.CharacterID != v.def.Opening.CharacterID {
+			// D2 v0.1: one active dialogue character per play
+			// session. Every chat layout binds the same character
+			// as the opening; additional authored characters may
+			// exist unused. The opening character is only compared
+			// when it is itself valid, so a broken opening is
+			// reported once, at opening.characterId.
+			v.add(path+".characterId", CodeInvalidElement, "chat character %q does not match the opening character %q", layout.CharacterID, v.def.Opening.CharacterID)
 		}
 	}
 	if layout.Kind == LayoutScene {
@@ -254,9 +288,10 @@ func (v *validator) validateLayout(path string, layout Layout) {
 		} else if _, ok := v.def.Assets[layout.BackgroundAssetID]; !ok {
 			v.add(path+".backgroundAssetId", CodeInvalidReference, "background asset %q does not exist", layout.BackgroundAssetID)
 		}
-		if !layout.has("aspectRatio") {
-			v.add(path+".aspectRatio", CodeInvalidElement, "aspectRatio is required for scene layout")
-		} else if math.IsNaN(layout.AspectRatio) || math.IsInf(layout.AspectRatio, 0) || layout.AspectRatio <= 0 {
+		// A zero aspectRatio is indistinguishable from an absent one
+		// in a value-based check, so both are reported as a geometry
+		// error: the layout has no finite positive aspect ratio.
+		if math.IsNaN(layout.AspectRatio) || math.IsInf(layout.AspectRatio, 0) || layout.AspectRatio <= 0 {
 			v.add(path+".aspectRatio", CodeInvalidGeometry, "aspectRatio must be a finite positive number")
 		}
 	}

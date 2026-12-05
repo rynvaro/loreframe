@@ -107,7 +107,10 @@ func TestDecodeRejects(t *testing.T) {
 			t.Errorf("Decode(%s) = nil error, want error", tc.name)
 		}
 	}
-	for _, name := range []string{"duplicate-key.json", "trailing-data.json", "unknown-field.json"} {
+	for _, name := range []string{"duplicate-key.json", "trailing-data.json", "unknown-field.json",
+		// Forbidden fields are rejected at decode time now, so these
+		// fixtures never reach Validate.
+		"image-with-action.json", "text-with-action.json", "scene-character.json"} {
 		if _, err := Decode(loadFixture(t, name)); err == nil {
 			t.Errorf("Decode(%s) = nil error, want error", name)
 		}
@@ -116,6 +119,40 @@ func TestDecodeRejects(t *testing.T) {
 	nested := `{"schemaVersion": 1, "pages": {"chat": {"title": "A", "title": "B"}}}`
 	if _, err := Decode([]byte(nested)); !hasCode(err, CodeDuplicateKey) {
 		t.Errorf("Decode(nested duplicate key): codes = %v, want %s", errorCodes(err), CodeDuplicateKey)
+	}
+}
+
+// TestDecodeStrictBoundary covers the strict decode boundary: exact
+// known fields, non-null values, kind-specific compatibility at
+// decode time and complete rect coordinates.
+func TestDecodeStrictBoundary(t *testing.T) {
+	base := `{"schemaVersion":1,"title":"T","characters":{"keeper":{"name":"Keeper","persona":"P"}},"pages":{"chat":{"title":"Messages","layout":{"kind":"chat","characterId":"keeper"},"elements":[{"id":"visit","kind":"button","label":"Visit","actionId":"go"}]},"shop":{"title":"Shop","layout":{"kind":"scene","backgroundAssetId":"a1","aspectRatio":1.5},"elements":[{"id":"pic","kind":"image","assetId":"a1","rect":{"x":0,"y":0,"width":0.5,"height":0.5}}]}},"assets":{"a1":{"kind":"image","catalogId":"bookshop_v1"}},"actions":{"go":{"effects":[{"kind":"notify","text":"hi"}]},"back":{"effects":[{"kind":"navigate","pageId":"chat"}]}},"entryPageId":"chat","opening":{"characterId":"keeper","text":"hi"}}`
+	if _, err := Decode([]byte(base)); err != nil {
+		t.Fatalf("Decode(base): %v", err)
+	}
+	cases := []struct {
+		name string
+		data string
+	}{
+		{"forbidden zero aspectRatio on chat", strings.Replace(base, `"kind":"chat","characterId":"keeper"`, `"kind":"chat","characterId":"keeper","aspectRatio":0`, 1)},
+		{"forbidden empty characterId on scene", strings.Replace(base, `"kind":"scene","backgroundAssetId":"a1"`, `"kind":"scene","characterId":"","backgroundAssetId":"a1"`, 1)},
+		{"forbidden empty actionId on image", strings.Replace(base, `"kind":"image","assetId":"a1"`, `"kind":"image","assetId":"a1","actionId":""`, 1)},
+		{"forbidden pageId on notify effect", strings.Replace(base, `{"kind":"notify","text":"hi"}`, `{"kind":"notify","text":"hi","pageId":"chat"}`, 1)},
+		{"forbidden zero variable on navigate effect", strings.Replace(base, `{"kind":"navigate","pageId":"chat"}`, `{"kind":"navigate","pageId":"chat","variable":""}`, 1)},
+		{"null condition", strings.Replace(base, `"kind":"button","label":"Visit","actionId":"go"`, `"kind":"button","label":"Visit","actionId":"go","visibleWhen":null`, 1)},
+		{"null rect", strings.Replace(base, `"rect":{"x":0,"y":0,"width":0.5,"height":0.5}`, `"rect":null`, 1)},
+		{"null when", strings.Replace(base, `"effects":[{"kind":"notify"`, `"when":null,"effects":[{"kind":"notify"`, 1)},
+		{"missing rect height", strings.Replace(base, `"rect":{"x":0,"y":0,"width":0.5,"height":0.5}`, `"rect":{"x":0,"y":0,"width":0.5}`, 1)},
+		{"missing rect x", strings.Replace(base, `"rect":{"x":0,"y":0,"width":0.5,"height":0.5}`, `"rect":{"y":0,"width":0.5,"height":0.5}`, 1)},
+		{"case-variant layout field", strings.Replace(base, `"characterId":"keeper"`, `"CharacterID":"keeper"`, 1)},
+		{"case-variant top-level field", strings.Replace(base, `"title":"T"`, `"Title":"T"`, 1)},
+		{"duplicate alias", strings.Replace(base, `"kind":"chat","characterId":"keeper"`, `"kind":"chat","characterId":"keeper","CharacterID":"keeper"`, 1)},
+		{"unknown nested field", strings.Replace(base, `"kind":"button","label":"Visit"`, `"kind":"button","label":"Visit","surprise":true`, 1)},
+	}
+	for _, tc := range cases {
+		if _, err := Decode([]byte(tc.data)); err == nil {
+			t.Errorf("Decode(%s) = nil error, want error", tc.name)
+		}
 	}
 }
 
@@ -158,15 +195,22 @@ func TestTypedValue(t *testing.T) {
 		{`0`, VarInteger, int64(0), false},
 		{`-42`, VarInteger, int64(-42), false},
 		{`1e2`, VarInteger, int64(100), false},
+		{`1e3`, VarInteger, int64(1000), false},
 		{`1.5`, VarInteger, nil, true},
+		{`1.00000000000000001`, VarInteger, nil, true},
+		{`9007199254740991.1`, VarInteger, nil, true},
 		{`9007199254740991`, VarInteger, int64(9007199254740991), false},
+		{`9007199254740992`, VarInteger, nil, true},
 		{`9007199254740993`, VarInteger, nil, true},
 		{`-9007199254740992`, VarInteger, nil, true},
 		{`1e999`, VarInteger, nil, true},
+		{`1 2`, VarInteger, nil, true},
 		{`null`, VarInteger, nil, true},
 		{`0.5`, VarNumber, 0.5, false},
 		{`-3`, VarNumber, float64(-3), false},
+		{`1e3`, VarNumber, float64(1000), false},
 		{`1e999`, VarNumber, nil, true},
+		{`1 2`, VarNumber, nil, true},
 		{`"0.5"`, VarNumber, nil, true},
 		{`"hello"`, VarString, "hello", false},
 		{`""`, VarString, "", false},

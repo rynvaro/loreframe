@@ -9,9 +9,11 @@ import (
 
 // Decode strictly decodes one WorkDefinition document: it rejects
 // documents over MaxWorkBytes, duplicate JSON object keys at any
-// depth, unknown fields, malformed JSON and trailing data. It performs
-// no semantic validation; use Validate for that, or DecodeAndValidate
-// for both steps.
+// depth, unknown fields (including case variants of known fields),
+// null values, malformed JSON and trailing data. Kind-specific field
+// compatibility is enforced by the per-type UnmarshalJSON methods in
+// strict.go. Decode performs no semantic validation; use Validate
+// for that, or DecodeAndValidate for both steps.
 func Decode(data []byte) (*WorkDefinition, error) {
 	if len(data) > MaxWorkBytes {
 		return nil, &ValidationError{Details: []FieldError{{
@@ -32,7 +34,6 @@ func Decode(data []byte) (*WorkDefinition, error) {
 		return nil, err
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
 	var def WorkDefinition
 	if err := dec.Decode(&def); err != nil {
 		return nil, &ValidationError{Details: []FieldError{{
@@ -71,6 +72,67 @@ func DecodeAndValidate(data []byte, catalog Catalog) (*WorkDefinition, error) {
 		return nil, err
 	}
 	return def, nil
+}
+
+// strictObject decodes data as one JSON object and returns its raw
+// fields. It is the shared helper for the per-type UnmarshalJSON
+// methods in strict.go. Keys must match allowed exactly
+// (case-sensitive): unknown keys, including case variants of known
+// fields such as "CharacterID", are rejected. A present field must
+// carry a non-null value; absence is expressed by omitting the key.
+// Duplicate keys are rejected earlier by CheckDuplicateKeys, which
+// runs over the whole document before any UnmarshalJSON.
+func strictObject(data []byte, allowed ...string) (map[string]json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	if fields == nil {
+		return nil, fmt.Errorf("value must be a JSON object")
+	}
+	known := make(map[string]bool, len(allowed))
+	for _, name := range allowed {
+		known[name] = true
+	}
+	for name, raw := range fields {
+		if !known[name] {
+			return nil, fmt.Errorf("unknown field %q", name)
+		}
+		if isJSONNull(raw) {
+			return nil, fmt.Errorf("field %q must not be null", name)
+		}
+	}
+	return fields, nil
+}
+
+// isJSONNull reports whether raw is the JSON literal null.
+func isJSONNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+// decodeField unmarshals one named field into target and reports
+// whether the field was present. The caller owns required-field and
+// kind-specific checks.
+func decodeField(fields map[string]json.RawMessage, name string, target any) (bool, error) {
+	raw, ok := fields[name]
+	if !ok {
+		return false, nil
+	}
+	if err := json.Unmarshal(raw, target); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+// requireField reports an error when a named field is absent. Use it
+// only where a zero value is indistinguishable from absence and the
+// missing field matters at decode time (Rect coordinates); other
+// required fields are reported by Validate.
+func requireField(fields map[string]json.RawMessage, name string) error {
+	if _, ok := fields[name]; !ok {
+		return fmt.Errorf("field %q is required", name)
+	}
+	return nil
 }
 
 // CheckDuplicateKeys rejects duplicate object keys anywhere in a JSON
