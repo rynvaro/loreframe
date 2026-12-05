@@ -24,7 +24,7 @@ import {
   validateRawNumber,
   type Operation,
 } from "./operations";
-import type { WorkDefinition } from "./api";
+import type { WorkDefinition } from "../api";
 
 function baseDefinition(): WorkDefinition {
   return {

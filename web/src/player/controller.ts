@@ -1,9 +1,9 @@
 import {
   ApiError, TransportError, describeApiError, freezeJson, newRequestId,
-  type FrozenRequest, type LoreFrameClient, type PlayStartResult,
-} from "../editor/api";
+  type FeedEntry, type FrozenRequest, type LoreFrameClient, type PlayStartResult,
+  type PlayState, type TracePage,
+} from "../api";
 import { parsePageView, type PageView } from "../renderer";
-import type { FeedEntry, PlayState, TracePage } from "./contracts";
 import { assembleFeed, readPages } from "./feed";
 
 export type PlayerAPI = Pick<LoreFrameClient,

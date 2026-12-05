@@ -36,7 +36,7 @@ import {
   type PreviewResponse,
   type PreviewSource,
   type WorkDefinition,
-} from "./api";
+} from "../api";
 
 export type PreviewChoice =
   | { kind: "revision"; revisionId: string }

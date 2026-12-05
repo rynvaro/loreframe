@@ -13,7 +13,7 @@ import { describe, expect, it, vi } from "vitest";
 import { Workbench } from "./Workbench";
 import { PlayEntry } from "./PlayEntry";
 import { applyOperations } from "./operations";
-import type { Operation, ProposalDetail, WorkDefinition } from "./api";
+import type { Operation, ProposalDetail, WorkDefinition } from "../api";
 
 interface FakeRevision {
   id: string;
@@ -1677,7 +1677,7 @@ describe("workbench", () => {
       ],
       proposals: [],
     });
-    const { LoreFrameClient } = await import("./api");
+    const { LoreFrameClient } = await import("../api");
     const client = new LoreFrameClient(
       (input: RequestInfo | URL, init?: RequestInit) =>
         backend.handle(String(input), init),

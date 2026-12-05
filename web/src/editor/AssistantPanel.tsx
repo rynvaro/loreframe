@@ -38,7 +38,7 @@ import {
   TransportError,
   type CreatorSelection,
   type FrozenRequest,
-} from "./api";
+} from "../api";
 import type { ResourceSelection } from "./PropertyForms";
 
 export interface AssistantMessage {

@@ -21,7 +21,7 @@ import {
   TransportError,
   type FrozenRequest,
   type PlayStartResult,
-} from "./api";
+} from "../api";
 import { Player } from "../player/Player";
 
 export interface PlayEntryProps {

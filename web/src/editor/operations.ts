@@ -25,9 +25,9 @@ import type {
   WorkDefinition,
   WorkElement,
   WorldbookEntry,
-} from "./api";
+} from "../api";
 
-export type { Operation } from "./api";
+export type { Operation } from "../api";
 
 // ---------------------------------------------------------------------------
 // Raw numeric literals

@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { ApiError, LoreFrameClient, TransportError, type FrozenRequest, type PlayStartResult } from "../editor/api";
+import { ApiError, LoreFrameClient, TransportError, type FeedEntry, type FrozenRequest, type PlayStartResult } from "../api";
 import { PlayerController, type PlayerAPI } from "./controller";
 import { assembleFeed } from "./feed";
-import type { FeedEntry } from "./contracts";
 
 const chat = {
   schemaVersion: 1, revisionId: "rev_1", stateSequence: 0, character: { id: "keeper", name: "Mira" },

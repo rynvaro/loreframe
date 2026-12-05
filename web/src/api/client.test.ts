@@ -14,13 +14,14 @@ import {
   ApiError,
   freezeCreatePlaySession,
   freezeCreatorMessage,
+  freezeJson,
   freezeProposalAction,
   freezeRaw,
   LoreFrameClient,
   TransportError,
   type FrozenRequest,
-} from "./api";
-import { serializeOperations, upsertVariableOp, rawNumber } from "./operations";
+} from "./index";
+import { serializeOperations, upsertVariableOp, rawNumber } from "../editor/operations";
 
 const goTestdataPath = (name: string): string =>
   path.resolve(
@@ -81,6 +82,37 @@ describe("canonical envelope contract", () => {
     expect(envelope.replayed).toBe(false);
     expect(envelope.stateSequence).toBe(0);
     expect(envelope.traceRef).toBeTruthy();
+  });
+
+  it("decodes real play message and feed fixtures through the shared facade", async () => {
+    const receipt = readEnvelope("session-success.json");
+    const feed = readEnvelope("session-feed.json");
+    const { fetchFn, calls } = recordingFetch((call) =>
+      jsonResponse(200, call.method === "POST" ? receipt : feed));
+    const client = new LoreFrameClient(fetchFn as typeof fetch);
+    const frozen = freezeJson("POST", "/api/play-sessions/p%2F1/messages", "req_1", {
+      requestId: "req_1", expectedStateSequence: 0, input: "hello",
+    });
+    await expect(client.sendPlayMessage(frozen)).resolves.toEqual(receipt);
+    await expect(client.getPlayFeed("p/1", "offset+1/=")).resolves.toEqual(feed);
+    expect(calls).toEqual([
+      { url: "/api/play-sessions/p%2F1/messages", method: "POST",
+        body: '{"requestId":"req_1","expectedStateSequence":0,"input":"hello"}' },
+      { url: "/api/play-sessions/p%2F1/feed?cursor=offset%2B1%2F%3D", method: "GET", body: undefined },
+    ]);
+  });
+
+  it("preserves the frozen action when a valid JSON receipt has the wrong identity", async () => {
+    const frozen = freezeJson("POST", "/api/play-sessions/game/actions", "expected", {
+      requestId: "expected", expectedStateSequence: 0, pageId: "start", elementId: "next",
+    });
+    const { fetchFn, calls } = recordingFetch((_call, index) => jsonResponse(200, {
+      playSessionId: "game", requestId: index === 0 ? "wrong" : "expected", sequence: 1,
+    }));
+    const client = new LoreFrameClient(fetchFn as typeof fetch);
+    await expect(client.activatePlay(frozen)).rejects.toBeInstanceOf(TransportError);
+    await expect(client.activatePlay(frozen)).resolves.toMatchObject({ requestId: "expected" });
+    expect(calls[0]).toEqual(calls[1]);
   });
 
   it("parses the session-error envelope into a typed ApiError", async () => {
@@ -513,7 +545,7 @@ describe("frozen requests and uncertain retries", () => {
       caught = error;
     }
     expect(caught).toBeInstanceOf(ApiError);
-    const { describeApiError } = await import("./api");
+    const { describeApiError } = await import("./index");
     const text = describeApiError(caught);
     expect(text).toContain("invalid_reference");
     expect(text).toContain("pages.shop.elements[1].assetId");
