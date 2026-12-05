@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/rynvaro/loreframe/internal/assets"
@@ -623,6 +624,75 @@ func TestServiceProposalExactOrigin(t *testing.T) {
 	replayed, err := save("first prompt", "r-1", "u-1", ops2)
 	if err != nil || replayed.ID != p1.ID {
 		t.Fatalf("exact origin replay: %+v err %v, want %s", replayed, err, p1.ID)
+	}
+}
+
+// TestServiceConcurrentIdenticalProposalSaves pins the origin
+// lookup's single-snapshot behavior: N identical concurrent saves
+// create exactly one durable proposal and every caller succeeds or
+// replays it. Two separate origin reads could straddle a concurrent
+// commit and falsely report idempotency_conflict; one query cannot.
+func TestServiceConcurrentIdenticalProposalSaves(t *testing.T) {
+	ctx := context.Background()
+	for iter := 0; iter < 5; iter++ {
+		svc := testService(t)
+		w, rev, err := svc.CreateWork(ctx, work.CreateWorkInput{
+			RequestID: "req-concurrent-create", Title: "T", CharacterName: "A", CharacterPersona: "P", OpeningText: "Hi.",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		save := func() (*work.Proposal, error) {
+			ops := []work.Operation{{Op: work.OpSetTitle, Title: "same title"}}
+			base, err := svc.Revision(ctx, w.ID, rev.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cand, err := work.ApplyBatch(base.Definition, ops, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return svc.SaveProposal(ctx, work.SaveProposalInput{
+				WorkID: w.ID, BaseRevisionID: rev.ID, Operations: ops, Candidate: cand,
+				CreatorInput: "same prompt", SourceSessionID: "sess-5", SourceRunID: "u-5", RequestID: "r-5",
+			})
+		}
+		const n = 32
+		var wg sync.WaitGroup
+		ids := make([]string, n)
+		errs := make([]error, n)
+		start := make(chan struct{})
+		for i := range n {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				p, err := save()
+				if err == nil {
+					ids[i] = p.ID
+				}
+				errs[i] = err
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("iter %d racer %d: %v, want a replay of the one proposal", iter, i, err)
+			}
+		}
+		for i := 1; i < n; i++ {
+			if ids[i] != ids[0] {
+				t.Fatalf("iter %d: racer %d got proposal %s, want %s", iter, i, ids[i], ids[0])
+			}
+		}
+		props, _, err := svc.ListProposals(ctx, w.ID, work.ProposalStatus(""), 10, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(props) != 1 {
+			t.Fatalf("iter %d: proposals = %d, want 1", iter, len(props))
+		}
 	}
 }
 

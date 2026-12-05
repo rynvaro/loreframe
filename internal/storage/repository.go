@@ -751,34 +751,13 @@ func (s *Store) SaveProposal(ctx context.Context, in work.SaveProposalRequest) (
 	}
 	var out *work.Proposal
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
-		// Look up both scopes before deciding: a request key and a
-		// run key pointing at different proposals is a conflict, not
-		// a replay of whichever was found first.
-		var reqID, runID string
-		var reqHash, runHash string
-		var reqFound, runFound bool
-		qerr := tx.QueryRowContext(ctx,
-			"SELECT id, request_hash FROM change_proposals WHERE source_session_id = ? AND request_id = ?",
-			in.SourceSessionID, in.RequestID).Scan(&reqID, &reqHash)
-		if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
-			return storageFailed("replay proposal")
-		}
-		reqFound = qerr == nil
-		qerr = tx.QueryRowContext(ctx,
-			"SELECT id, request_hash FROM change_proposals WHERE source_session_id = ? AND source_run_id = ?",
-			in.SourceSessionID, in.SourceRunID).Scan(&runID, &runHash)
-		if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
-			return storageFailed("replay proposal")
-		}
-		runFound = qerr == nil
-		// A replay requires the exact origin: both scopes must
-		// agree on one proposal with a matching fingerprint. A
-		// partial match conflicts instead of returning the old
-		// proposal under a new request ID. This is the same
-		// decision as ProposalByOrigin, repeated here inside the
-		// transaction so a concurrent save cannot slip through
-		// the service pre-check.
-		propID, rerr := resolveProposalOrigin(reqID, reqHash, reqFound, runID, runHash, runFound, in.RequestHash)
+		// One consistent snapshot for both identities: the
+		// shared lookup decides replay/conflict from a single
+		// query, so a concurrent identical save can never be
+		// observed half-committed. This is the same decision
+		// as the service pre-check, repeated here inside the
+		// transaction as the race guard.
+		propID, rerr := lookupProposalOrigin(ctx, tx, in.SourceSessionID, in.RequestID, in.SourceRunID, in.RequestHash)
 		if rerr != nil {
 			if isProposalNotFound(rerr) {
 				// Neither scope matched: fall through to insert.
@@ -874,38 +853,64 @@ func isProposalNotFound(err error) bool {
 	return errors.As(err, &re) && re.Code == work.CodeProposalNotFound
 }
 
-// resolveProposalOrigin decides a replay lookup from the
-// request-scope and run-scope matches. Both scopes must agree on one
-// proposal with a matching fingerprint; anything else is
-// proposal_not_found (neither scope matched) or idempotency_conflict
-// (a partial or crossed match). One decision serves both the service
-// pre-check (ProposalByOrigin) and the in-transaction race guard in
-// SaveProposal, so a race cannot admit what the pre-check rejects.
-func resolveProposalOrigin(reqID, reqHash string, reqFound bool, runID, runHash string, runFound bool, requestHash string) (string, error) {
-	if !reqFound && !runFound {
+// originQuerier is satisfied by *sql.DB and *sql.Tx: the proposal
+// origin lookup runs unchanged against either.
+type originQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// originRow is one row of the proposal origin lookup.
+type originRow struct {
+	id, reqID, runID, hash string
+}
+
+// lookupProposalOrigin decides a replay lookup from one consistent
+// snapshot query for both identities. A single statement sees one
+// snapshot, so a concurrent identical save can never be observed
+// half-committed (request scope missing, run scope present) and
+// falsely reported as a partial match. The request and run keys are
+// each unique within a session, so the query returns at most two
+// rows. One row that matches both keys and the fingerprint is a
+// replay; anything else is proposal_not_found (no rows) or
+// idempotency_conflict (a partial or crossed match). One decision
+// serves both the service pre-check (ProposalByOrigin) and the
+// in-transaction race guard in SaveProposal, so a race cannot admit
+// what the pre-check rejects.
+func lookupProposalOrigin(ctx context.Context, q originQuerier, sourceSessionID, requestID, sourceRunID, requestHash string) (string, error) {
+	rows, err := q.QueryContext(ctx,
+		"SELECT id, request_id, source_run_id, request_hash FROM change_proposals WHERE source_session_id = ? AND (request_id = ? OR source_run_id = ?)",
+		sourceSessionID, requestID, sourceRunID)
+	if err != nil {
+		return "", storageFailed("lookup proposal by origin")
+	}
+	defer rows.Close()
+	var found []originRow
+	for rows.Next() {
+		var r originRow
+		if err := rows.Scan(&r.id, &r.reqID, &r.runID, &r.hash); err != nil {
+			return "", storageFailed("lookup proposal by origin")
+		}
+		found = append(found, r)
+	}
+	if err := rows.Err(); err != nil {
+		return "", storageFailed("lookup proposal by origin")
+	}
+	if len(found) == 0 {
 		return "", work.NewRepositoryError(work.CodeProposalNotFound, "proposal not found")
 	}
-	if reqFound != runFound {
-		return "", work.NewRepositoryError(work.CodeIdempotencyConflict,
-			"proposal origin was already used with a different request or run")
+	if len(found) == 1 && found[0].reqID == requestID && found[0].runID == sourceRunID && found[0].hash == requestHash {
+		return found[0].id, nil
 	}
-	if reqID != runID {
-		return "", work.NewRepositoryError(work.CodeIdempotencyConflict,
-			"proposal request and run scopes point to different proposals")
-	}
-	if reqHash != requestHash {
-		return "", work.NewRepositoryError(work.CodeIdempotencyConflict,
-			"proposal scope was already used with different content")
-	}
-	return reqID, nil
+	return "", work.NewRepositoryError(work.CodeIdempotencyConflict,
+		"proposal origin was already used with a different request or run")
 }
 
 // ProposalByOrigin is the authoritative replay lookup for a proposal
 // save: it resolves both the request scope and the run scope in the
-// creator session and returns the stored proposal only when both keys
-// agree on the same proposal with a matching fingerprint. Absent
-// returns proposal_not_found; any partial match returns
-// idempotency_conflict.
+// creator session from one consistent snapshot query and returns the
+// stored proposal only when both keys agree on the same proposal
+// with a matching fingerprint. Absent returns proposal_not_found;
+// any partial match returns idempotency_conflict.
 func (s *Store) ProposalByOrigin(ctx context.Context, sourceSessionID, requestID, sourceRunID, requestHash string) (*work.Proposal, error) {
 	if sourceSessionID == "" || requestID == "" || sourceRunID == "" {
 		return nil, work.NewRepositoryError(work.CodeInvalidInput, "source session, request and run IDs are required")
@@ -913,24 +918,7 @@ func (s *Store) ProposalByOrigin(ctx context.Context, sourceSessionID, requestID
 	if err := checkRequestID(requestID, requestHash); err != nil {
 		return nil, err
 	}
-	var reqID, runID string
-	var reqHash, runHash string
-	var reqFound, runFound bool
-	qerr := s.db.QueryRowContext(ctx,
-		"SELECT id, request_hash FROM change_proposals WHERE source_session_id = ? AND request_id = ?",
-		sourceSessionID, requestID).Scan(&reqID, &reqHash)
-	if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
-		return nil, storageFailed("lookup proposal by origin")
-	}
-	reqFound = qerr == nil
-	qerr = s.db.QueryRowContext(ctx,
-		"SELECT id, request_hash FROM change_proposals WHERE source_session_id = ? AND source_run_id = ?",
-		sourceSessionID, sourceRunID).Scan(&runID, &runHash)
-	if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
-		return nil, storageFailed("lookup proposal by origin")
-	}
-	runFound = qerr == nil
-	propID, err := resolveProposalOrigin(reqID, reqHash, reqFound, runID, runHash, runFound, requestHash)
+	propID, err := lookupProposalOrigin(ctx, s.db, sourceSessionID, requestID, sourceRunID, requestHash)
 	if err != nil {
 		return nil, err
 	}
