@@ -1,6 +1,6 @@
 // Command loreframe is the composition root for the LoreFrame service.
 //
-// T01 provides only startup wiring: configuration loading, SQLite driver
+// T01 provides startup wiring: configuration loading, SQLite driver
 // registration, a database connectivity check and a health endpoint.
 // Feature packages (work, player, agent, storage, HTTP API) land with
 // their owning tasks; see docs/design/implementation-plan.md.
@@ -8,8 +8,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -21,7 +19,9 @@ import (
 	"time"
 
 	"github.com/rynvaro/loreframe/internal/assets"
+	"github.com/rynvaro/loreframe/internal/httpapi"
 	"github.com/rynvaro/loreframe/internal/storage"
+	"github.com/rynvaro/loreframe/internal/work"
 )
 
 // Config holds the service configuration. Values come from the environment
@@ -72,24 +72,6 @@ func LoadConfig(getenv func(string) string) Config {
 	return cfg
 }
 
-// newHandler builds the HTTP handler. The health endpoint pings the
-// database, so it reports the service as healthy only when startup
-// connectivity still holds.
-func newHandler(db *sql.DB) http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		if err := db.PingContext(r.Context()); err != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(w).Encode(map[string]string{"status": "unavailable"})
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
-	})
-	return mux
-}
-
 // serve runs the server until the listener fails or ctx is done. On
 // cancellation it shuts down within shutdownTimeout and always joins the
 // Serve goroutine before returning, so the caller never closes the
@@ -136,14 +118,17 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		return err
 	}
 	defer store.Close()
-	db := store.DB()
+	svc, err := work.NewWorkService(store, catalog)
+	if err != nil {
+		return fmt.Errorf("create work service: %w", err)
+	}
 
 	listener, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
 	server := &http.Server{
-		Handler:           newHandler(db),
+		Handler:           httpapi.NewServer(svc, catalog, store.DB(), httpapi.AllowedHostsFor(cfg.Addr)).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	logger.Printf("loreframe listening on %s (database %s)", cfg.Addr, cfg.DatabasePath)

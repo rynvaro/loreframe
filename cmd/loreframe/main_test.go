@@ -14,8 +14,33 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rynvaro/loreframe/internal/assets"
+	"github.com/rynvaro/loreframe/internal/httpapi"
+	"github.com/rynvaro/loreframe/internal/storage"
+	"github.com/rynvaro/loreframe/internal/work"
 	_ "modernc.org/sqlite"
 )
+
+// newTestHandler builds the full HTTP handler over a temporary store
+// and the real approved catalog. Host enforcement is off (nil
+// allowed hosts); the Origin check still applies.
+func newTestHandler(t *testing.T) (http.Handler, *storage.Store) {
+	t.Helper()
+	cat, err := assets.Load(filepath.Join("..", "..", "assets", "catalog.json"))
+	if err != nil {
+		t.Fatalf("load test catalog: %v", err)
+	}
+	store, err := storage.Open(context.Background(), filepath.Join(t.TempDir(), "test.db"), storage.WithCatalog(cat))
+	if err != nil {
+		t.Fatalf("open test store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	svc, err := work.NewWorkService(store, cat)
+	if err != nil {
+		t.Fatalf("create test work service: %v", err)
+	}
+	return httpapi.NewServer(svc, cat, store.DB(), nil).Handler(), store
+}
 
 func TestLoadConfigDefaults(t *testing.T) {
 	cfg := LoadConfig(func(string) string { return "" })
@@ -59,23 +84,10 @@ func TestLoadConfigFromEnv(t *testing.T) {
 	}
 }
 
-func openTestDB(t *testing.T) *sql.DB {
-	t.Helper()
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "test.db"))
-	if err != nil {
-		t.Fatalf("open test database: %v", err)
-	}
-	db.SetMaxOpenConns(1)
-	if err := db.Ping(); err != nil {
-		t.Fatalf("ping test database: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	return db
-}
-
 func TestHealthEndpointOK(t *testing.T) {
+	handler, _ := newTestHandler(t)
 	rec := httptest.NewRecorder()
-	newHandler(openTestDB(t)).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
 	}
@@ -89,22 +101,22 @@ func TestHealthEndpointOK(t *testing.T) {
 }
 
 func TestHealthEndpointUnavailable(t *testing.T) {
-	db := openTestDB(t)
-	_ = db.Close()
+	handler, store := newTestHandler(t)
+	_ = store.Close()
 	rec := httptest.NewRecorder()
-	newHandler(db).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
 	}
 }
 
 func TestServeShutdown(t *testing.T) {
-	db := openTestDB(t)
+	handler, _ := newTestHandler(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	server := &http.Server{Handler: newHandler(db), ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- serve(ctx, server, listener, 5*time.Second) }()
@@ -292,13 +304,13 @@ func TestServeShutdownTimeoutForceCloses(t *testing.T) {
 }
 
 func TestServeListenerError(t *testing.T) {
-	db := openTestDB(t)
+	handler, _ := newTestHandler(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	_ = listener.Close()
-	server := &http.Server{Handler: newHandler(db), ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	if err := serve(context.Background(), server, listener, 5*time.Second); err == nil {
 		t.Error("serve with a closed listener returned nil, want an error")
 	}
