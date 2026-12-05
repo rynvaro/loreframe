@@ -1,12 +1,12 @@
 # Implementation plan
 
-Status: **D8 accepted by the maintainer and merged in PR #1**. Scoped review follow-ups #2–#7 were resolved in PR #8. D3 appearance refinement R-12 was accepted in PR #34. The fourteen implementation issues are created and implementation is underway. This document defines the plan, not evidence of completed features. See [requirements](../requirements.md), [architecture](../architecture.md), [domain model](../domain-model.md), [renderer](renderer.md), [player runtime](player-runtime.md), [work editor](work-editor.md), [AI integration](ai-integration.md), [persistence and API](persistence-api.md) and [roadmap](../roadmap.md).
+Status: **D8 accepted by the maintainer and merged in PR #1**. Scoped review follow-ups #2–#7 were resolved in PR #8. D3 appearance refinement R-12 was accepted in PR #34. T01–T13 are merged. D9 and D10 refinements are proposed in PR #46; T16 and T15 are tracking gates with individually reviewed child tasks. This document defines the plan, not evidence of completed features. See [requirements](../requirements.md), [architecture](../architecture.md), [domain model](../domain-model.md), [renderer](renderer.md), [player runtime](player-runtime.md), [work editor](work-editor.md), [AI integration](ai-integration.md), [persistence and API](persistence-api.md) and [roadmap](../roadmap.md).
 
 ## 1. Implementation principles
 
 Build the limited accepted feature set with reliable, testable engineering. Do not expand product scope or introduce speculative infrastructure. Use dependency order and integration risk, not a preference for early visual feedback. Integration slices verify the design rather than replace it. Do not hardcode any story in platform code. The Quiet Bookshop is a development fixture; the reference acceptance work must be authored using the real editor and AI workflow. Do not commit private assessment materials.
 
-D1–D7 establish the business contracts. D8 organizes implementation and closes identified contract ambiguities; no additional design phase is required. The design baseline has been accepted and merged; resolve relevant scoped review follow-ups before their dependent tasks. Ordinary code changes use focused issues and reviewed PRs; a new design review is needed only for a material change to an accepted contract.
+D1–D7 establish the business contracts. D8 organizes implementation and closes identified contract ambiguities. D9/D10 refine product presentation and frontend ownership without changing those business contracts; review these refinements before their dependent tasks. The design baseline has been accepted and merged; resolve relevant scoped review follow-ups before their dependent tasks. Ordinary code changes use focused issues and reviewed PRs; a new design review is needed only for a material change to an accepted contract.
 
 ## 2. Recommended engineering directory
 
@@ -89,9 +89,11 @@ Avoid cyclic imports. The composition root wires concrete implementations into n
 
 ## 3. Dependency-based work breakdown
 
-![Implementation dependencies](../assets/diagrams/implementation-dependencies.svg)
+![Original D8 implementation dependencies](../assets/diagrams/implementation-dependencies.svg)
 
-T01–T14 are stable planning IDs. The linked GitHub Issues in the table are the implementation backlog; each issue records its actual prerequisites and applicable acceptance checks. A dependency may be satisfied by a reviewed stable contract where expressly noted; otherwise it means the implementation is merged and verified. Milestone groupings in the roadmap are verification gates, not mandatory serial phases.
+The diagram above records the original D8 dependency baseline. The additive D9/D10 sequence is T12/T13 → T16.1 → T16.2 → T16.3 → T16.4 → T16 acceptance → T15.1 → T15.2 → T15.3 → T15 visual acceptance → T14; the updated table below is authoritative.
+
+T01–T16 are stable top-level planning IDs. T16 and T15 are tracking/acceptance gates with numbered child issues; do not count the gates as additional coding PRs. T16 precedes T15, which precedes T14. The linked GitHub Issues in the table are the implementation backlog; each issue records its actual prerequisites and applicable acceptance checks. A dependency may be satisfied by a reviewed stable contract where expressly noted; otherwise it means the implementation is merged and verified. Milestone groupings in the roadmap are verification gates, not mandatory serial phases.
 
 | ID | Issue title | Prerequisites | Main requirement/check references |
 | --- | --- | --- | --- |
@@ -108,7 +110,16 @@ T01–T14 are stable planning IDs. The linked GitHub Issues in the table are the
 | [T11 / #20](https://github.com/rynvaro/loreframe/issues/20) | Shared frontend renderer | T02, reviewed T05 PageView contract | R-01–12 |
 | [T12 / #21](https://github.com/rynvaro/loreframe/issues/21) | Work editor frontend | T09, T10, T11 | E-01–15, R-12 |
 | [T13 / #22](https://github.com/rynvaro/loreframe/issues/22) | Player frontend | T10, T11 | FR-04–07, R-04–08, P-14–16, R-12 |
-| [T14 / #23](https://github.com/rynvaro/loreframe/issues/23) | End-to-end acceptance and delivery | T12, T13 | AC-01–07, AI-14, R-12, full regression |
+| [T14 / #23](https://github.com/rynvaro/loreframe/issues/23) | End-to-end acceptance and delivery | T12, T13, T15 | AC-01–07, AI-14, R-12, full regression |
+| [T15 / #45](https://github.com/rynvaro/loreframe/issues/45) | Product UI/UX refinement and localization (integration gate) | T16; T15.1–T15.3 merged | D9, visual/usability approval, full regression |
+| [T16 / #47](https://github.com/rynvaro/loreframe/issues/47) | Frontend refactoring integration gate | T12, T13; T16.1–T16.4 merged | D10, behavior preservation, full regression |
+| [T16.1 / #48](https://github.com/rynvaro/loreframe/issues/48) | Shared API and transport | T12, T13; reviewed D10 | Exact wire contracts |
+| [T16.2 / #49](https://github.com/rynvaro/loreframe/issues/49) | Editor domain and head coordinator | T16.1 | E-01–15, recovery and admission |
+| [T16.3 / #50](https://github.com/rynvaro/loreframe/issues/50) | Creator, proposal/history and play-entry lifecycle | T16.2 | E-15, P-08–17, cleanup |
+| [T16.4 / #51](https://github.com/rynvaro/loreframe/issues/51) | Forms and presentation composition | T16.3 | Full behavioral regression |
+| [T15.1 / #52](https://github.com/rynvaro/loreframe/issues/52) | Shell, routes, player gallery and localization foundation | T16 gate | D9, navigation and locale lifecycle |
+| [T15.2 / #53](https://github.com/rynvaro/loreframe/issues/53) | Creator Studio presentation | T15.1 | D9, E-01–15 |
+| [T15.3 / #54](https://github.com/rynvaro/loreframe/issues/54) | Player presentation and visual acceptance | T15.2 | D9, R-12, P-14–16, full regression |
 
 All 74 module-level checks (R-01–12, P-01–17, E-01–15, AI-01–16, S-01–14) remain authoritative in their source documents. Mapping above assigns primary implementation/verification responsibilities; a check can require several layers and is not declared passed by implementing only one layer.
 
@@ -168,6 +179,14 @@ Implement play selected revision, session controller, shared renderer, feed, act
 
 Use the platform to create the required reference work and perform all AC-01–07 flows. Supply approved story artwork and anchors as data, not source changes; retain initial, scene, local interaction and final worldbook revisions. Exercise both worldbook match and miss with actual outgoing model messages, failure recovery and historical playback/reopen. Run full regression, startup/restart verification and mobile browser checks. Provide runnable source, config/verification instructions, concise one-to-two-page architecture summary plus diagram, two design tradeoffs, new-scene extension example and truthful recording or screenshot evidence. Do not commit private assessment materials or model credentials. No mocked output presented as real provider success. Verify integrated editor/player appearance consistency, persistence after reload, system preference, keyboard/touch access and unchanged scene artwork/geometry in both themes (R-12).
 
+### T15 — Product UI/UX refinement and localization
+
+See [D9 product UI design](product-ui.md) and #45. After T16, implement independent default player gallery and Studio, English/Chinese platform localization and product-quality presentation through #52–#54. T15.1 includes D9's narrowly scoped Go static-shell routing, read-only direct entry/reload, explicit session start, guarded in-app navigation and documented best-effort unload limits; no business API changes. T15 is a tracking gate; close after all children merge, regression and maintainer visual acceptance before T14.
+
+### T16 — Frontend architecture refactoring
+
+See [D10 frontend architecture](frontend-architecture.md) and #47. Implement the four ordered child issues #48–#51, preserving existing appearance, behavior, wire contracts and tests. Extract API/transport first, then editor domain/head ownership, then session/proposal/history lifecycle, then presentational forms/composition. No new framework, backend changes, product redesign or feature cuts. T16 is a tracking gate; close after all four children merge, ownership review and final combined-main regression before T15.
+
 ### Integration handoff after T01–T06
 
 The merged foundations ([T01](https://github.com/rynvaro/loreframe/pull/25), [T02](https://github.com/rynvaro/loreframe/pull/26), [T03](https://github.com/rynvaro/loreframe/pull/31), [T04](https://github.com/rynvaro/loreframe/pull/33), [T05](https://github.com/rynvaro/loreframe/pull/32), [T06](https://github.com/rynvaro/loreframe/pull/27)) establish the following implementation handoff. This narrows integration work to the accepted D3–D7 contracts rather than introducing new infrastructure.
@@ -213,9 +232,11 @@ Suggested readiness waves (not effort or delivery estimates):
 | 5 | T08, T09 | Creator integration and work HTTP use completed foundations. |
 | 6 | T10 | Integrate session APIs and authoritative outcomes. |
 | 7 | T12, T13 | Independent editor/player controllers reuse common API/renderer. |
-| 8 | T14 | Real end-to-end product acceptance. |
+| 8 | T16.1 → T16.2 → T16.3 → T16.4 | Behavior-preserving frontend ownership refactor; T16 regression gate. |
+| 9 | T15.1 → T15.2 → T15.3 | Product presentation, independent entry points and localization; T15 visual acceptance gate. |
+| 10 | T14 | Real end-to-end product acceptance. |
 
-The readiness waves describe dependency constraints, not mandatory concurrency. Contract-only parallelism is allowed for T11 after T05's reviewed view contract and for the manual portion of T12 after T09. After the four merged integration PRs, the maintainer chose serial execution T10 → T12 → T13 → T14 to avoid shared-contract drift. Each task syncs with merged main, implements, verifies and passes review before the next starts. This execution choice does not add dependency edges or change scope.
+The readiness waves describe dependency constraints, not mandatory concurrency. Contract-only parallelism is allowed for T11 after T05's reviewed view contract and for the manual portion of T12 after T09. After the four merged integration PRs, the maintainer chose serial execution T10 → T12 → T13 → T14 to avoid shared-contract drift. Each task syncs with merged main, implements, verifies and passes review before the next starts. That original execution choice did not add dependency edges. The proposed D9/D10 refinements explicitly add T16 and T15 gates and their ordered child dependencies before T14.
 
 ## 5. Verification strategy
 
@@ -245,4 +266,4 @@ Defer all previously excluded functionality. Single-user loopback deployment wit
 
 The design documents were reviewed for the main ownership and data contracts, requirement/check coverage and dependency planning. Creator API session identity is the host-generated Axiom SessionID, so a persisted proposal can be found directly by source_session_id plus request_id after restart; player session identity remains distinct from its dialogue identity. Session creation idempotency is explicitly bounded by retained process-local creation records; closing never resurrects an old session. Exact Go/TypeScript DTOs, SQLite migration SQL, provider schema and enforceable cumulative budgets are implementation deliverables, not additional speculative design stages. PR #1 established the accepted baseline; scoped follow-up refinements are tracked separately, without a new design stage. The cross-document contract pass aligns session closing, request identity, proposal outcomes, preview selection and work/asset references. Local verification replaces hosted CI. Implementation verification and final rendered-diagram inspection remain outstanding.
 
-All fourteen implementation issues have been created with their prerequisite links. Implementation has been authorized; T01–T11 are merged. Remaining serial execution: T12 → T13 → T14. Track current execution and verification in the linked issues and reviewed PRs, and use the roadmap for aggregate progress. Do not interpret completed task scope as passing all cross-layer checks.
+T01–T13 are merged; the maintainer reported combined-main regression passed at b177a06. The T16 and T15 tracking issues and seven implementation children exist. Remaining serial execution: T16.1–T16.4 → T16 acceptance → T15.1–T15.3 → T15 acceptance → T14, following D9/D10 review in PR #46. Track current execution and verification in the linked issues and reviewed PRs, and use the roadmap for aggregate progress. Do not interpret completed task scope as passing all cross-layer checks.
