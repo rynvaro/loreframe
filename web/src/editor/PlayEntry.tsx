@@ -10,17 +10,22 @@ export type PlayEntryProps = PlayEntryScope & {
   client: LoreFrameClient;
   statusText?: (source: string) => string;
   storyTitle?: string;
+  presentation?: "public" | "studio";
   onRestart?: () => void;
 };
 
 export function PlayEntry(props: PlayEntryProps) {
-  const { client, revisionId, storyTitle, onRestart } = props;
+  const { client, revisionId, storyTitle, onRestart, presentation = "studio" } = props;
   const { copy } = useLocale();
   const t = usePlayText();
   const statusText = props.statusText ?? (source => playStatus(t, source));
   const [entry] = useState(() => createPlayEntry(props));
   useSessionAttachment(entry.attach);
   const { result, error, pending, lostFrozen } = useSyncExternalStore(entry.subscribe, entry.getSnapshot);
+  const sessionIdentity = result && <p className="ed-status">
+    {copy.playSession} {result.sessionId}; {copy.dialogueSession}{" "}
+    {result.dialogueSessionId}.
+  </p>;
 
   return (
     <div className="ed-panel lf-player-entry">
@@ -29,7 +34,7 @@ export function PlayEntry(props: PlayEntryProps) {
           <p className="lf-player-kicker">{t("Reading room")}</p>
           <h2>{storyTitle ?? copy.playEntry}</h2>
           <p className="ed-status">
-            {copy.savedRevision} {revisionId}.
+            {presentation === "public" ? t("Playing a saved version.") : `${copy.savedRevision} ${revisionId}.`}
           </p>
         </div>
         <div className="ed-actions lf-session-controls">
@@ -61,13 +66,15 @@ export function PlayEntry(props: PlayEntryProps) {
       ) : null}
       {result ? (
         <>
-          <p className="ed-status">
-            {copy.playSession} {result.sessionId}; {copy.dialogueSession}{" "}
-            {result.dialogueSessionId}.
-          </p>
+          {presentation === "studio" && sessionIdentity}
           <Player key={result.sessionId} client={client} initial={result} />
         </>
       ) : null}
+      {presentation === "public" && <details className="lf-play-identifiers">
+        <summary>{t("Session details")}</summary>
+        <p className="ed-status">{copy.savedRevision} {revisionId}.</p>
+        {sessionIdentity}
+      </details>}
     </div>
   );
 }

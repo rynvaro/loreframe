@@ -86,7 +86,6 @@ export function SavedWorkEntry({ workId, client, navigation, onCleanupFailed }: 
         <p className="lf-player-kicker">{t("Interactive story")}</p>
         <h2>{work.title}</h2>
         <p>{t("Start a new session from the latest saved revision.")}</p>
-        <p className="ed-status">{copy.savedRevision}: {work.headRevisionId}</p>
       </> : null}
       {!work && !problem ? <p role="status">{copy.loadingWork}</p> : null}
       {problem ? <div role="alert">
@@ -101,6 +100,10 @@ export function SavedWorkEntry({ workId, client, navigation, onCleanupFailed }: 
           {hasStarted ? copy.restart : copy.start}
         </button>
         {launching ? <p role="status">{copy.preparing}</p> : null}
+        <details className="lf-play-identifiers">
+          <summary>{t("Session details")}</summary>
+          <p className="ed-status">{copy.savedRevision} {work.headRevisionId}.</p>
+        </details>
       </> : null}
     </section> : null}
     {launch ? <PlayEntry
@@ -109,6 +112,7 @@ export function SavedWorkEntry({ workId, client, navigation, onCleanupFailed }: 
       workId={workId}
       revisionId={launch.revisionId}
       storyTitle={work?.title}
+      presentation="public"
       onClose={finish}
       onRestart={() => {
         finish();

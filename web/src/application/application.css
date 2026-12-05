@@ -98,6 +98,8 @@
 .lf-player-entry-heading h2 { font-size: clamp(1.2rem, 3vw, 1.8rem); overflow-wrap: anywhere; }
 .lf-player-entry-heading .lf-session-controls { margin: 0; flex-wrap: wrap; }
 .lf-public-play .lf-player-entry { padding: 0; border: 0; background: transparent; }
+.lf-play-identifiers { margin-block-start: .75rem; color: var(--lf-text-muted); overflow-wrap: anywhere; }
+.lf-play-identifiers > summary { width: fit-content; cursor: pointer; }
 .lf-public-play .lf-entry-link { margin-top: 0; }
 .lf-public-play .lf-entry-link a { font-weight: 650; }
 @media (max-width: 48rem) {

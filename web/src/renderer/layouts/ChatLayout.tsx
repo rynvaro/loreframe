@@ -8,7 +8,7 @@
 // or its bytes fail to load.
 
 import { useRendererText } from "../copy";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ElementRenderer } from "../ElementRenderer";
 import type { AssetResolver } from "../assets";
 import type { CharacterDisplay } from "../types";
@@ -66,6 +66,13 @@ export function ChatLayout({
 }: LayoutProps) {
   const t = useRendererText();
   const character = view.character;
+  const feedRef = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
+  useLayoutEffect(() => {
+    const feed = feedRef.current;
+    // Follow new replies only if the reader was already at the end.
+    if (mode === "player" && feed && followLatest.current) feed.scrollTop = feed.scrollHeight;
+  }, [conversation, mode]);
   return (
     <div className="lf-chat">
       <header className="lf-page-header">
@@ -80,7 +87,11 @@ export function ChatLayout({
           </span>
         )}
       </header>
-      <div className="lf-chat-feed" aria-label={t("Conversation")}>
+      <div className="lf-chat-feed" ref={feedRef} role="region" aria-label={t("Conversation")}
+        tabIndex={mode === "player" ? 0 : undefined}
+        onScroll={mode === "player" ? ({ currentTarget: feed }) => {
+          followLatest.current = feed.scrollHeight - feed.clientHeight - feed.scrollTop <= 4;
+        } : undefined}>
         {conversation ?? (
           <p className="lf-chat-feed-empty">
             {t("No conversation yet. The controller supplies the feed.")}

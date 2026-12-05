@@ -19,6 +19,8 @@ const zh: Readonly<Record<string, string>> = {
   "Play story": "游玩故事",
   "Start a new session from the latest saved revision.": "从最新保存的版本开启新会话。",
   "Reading room": "故事会话",
+  "Playing a saved version.": "正在游玩已保存版本。",
+  "Session details": "会话诊断详情",
   "Story scene": "故事场景",
   "Character conversation": "角色对话",
   "Interactive player": "互动玩家",

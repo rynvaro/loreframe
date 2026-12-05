@@ -220,6 +220,10 @@ test.describe("public player experience", () => {
     await card.press("Enter");
     await expect(page).toHaveURL(new RegExp(`/play/${workId}$`));
     expect(posts).toHaveLength(0);
+    const introRevision = page.getByText(`Saved revision ${saved.revisionId}.`, { exact: true });
+    await expect(introRevision).toBeHidden();
+    await page.getByText("Session details", { exact: true }).press("Enter");
+    await expect(introRevision).toBeVisible();
     const created = page.waitForResponse(response =>
       new URL(response.url()).pathname === "/api/play-sessions" && response.request().method() === "POST" && response.ok());
     await page.getByRole("button", { name: "Start", exact: true }).press("Enter");
@@ -228,6 +232,17 @@ test.describe("public player experience", () => {
     await expect(player.getByText("Mira welcomes you to the bookshop.", { exact: false })).toHaveCount(1);
     expect(posts).toHaveLength(1);
     expect(JSON.parse(posts[0])).toMatchObject({ workId, revisionId: saved.revisionId });
+    const details = page.locator("details.lf-play-identifiers");
+    await expect(details).not.toHaveAttribute("open");
+    for (const id of [saved.revisionId, session.sessionId, session.dialogueSessionId]) {
+      expect(id).toBeTruthy();
+      await expect(page.getByText(id, { exact: false })).toBeHidden();
+    }
+    await details.locator("summary").press("Enter");
+    for (const id of [saved.revisionId, session.sessionId, session.dialogueSessionId]) {
+      await expect(details.getByText(id, { exact: false })).toBeVisible();
+    }
+    await details.locator("summary").press("Enter");
     await expect(page.getByText("Local dialogue inspection", { exact: true })).toHaveJSProperty("tagName", "SUMMARY");
     await expect(page.locator(".lf-player-inspection")).not.toHaveAttribute("open");
     await capturePlayer(page, "player-chat-desktop");
@@ -252,7 +267,10 @@ test.describe("public player experience", () => {
       await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
       const localized = page.getByRole("region", { name: "互动玩家" });
       await expect(localized.getByRole("button", { name: "Inspect the parcel" })).toBeDisabled();
-      await expect(page.getByText(new RegExp(`游玩会话 ${session.sessionId}`))).toBeVisible();
+      await expect(details.locator("summary")).toHaveText("会话诊断详情");
+      await details.locator("summary").press("Enter");
+      await expect(details.getByText(session.sessionId, { exact: false })).toBeVisible();
+      await details.locator("summary").press("Enter");
       expect(posts).toHaveLength(1);
     } finally { release(); }
     const localized = page.getByRole("region", { name: "互动玩家" });
@@ -281,15 +299,80 @@ test.describe("public player experience", () => {
     const next = await advance.json();
     page.once("dialog", dialog => dialog.dismiss());
     await page.getByRole("button", { name: "重新开始", exact: true }).tap();
-    await expect(page.getByText(new RegExp(`游玩会话 ${session.sessionId}`))).toBeVisible();
+    await details.locator("summary").tap();
+    await expect(details.getByText(session.sessionId, { exact: false })).toBeVisible();
     expect(posts).toHaveLength(1);
 
     page.once("dialog", dialog => dialog.accept());
     await page.getByRole("button", { name: "重新开始", exact: true }).tap();
     await expect(page.getByRole("heading", { name: "The Second Letter" })).toBeVisible();
     await expect(localized.getByLabel("发给角色的消息")).toBeVisible();
+    await expect(details).not.toHaveAttribute("open");
     await expect.poll(() => posts.length).toBe(2);
     expect(JSON.parse(posts[1])).toMatchObject({ workId, revisionId: next.revisionId });
     expect((await request.get(`/api/play-sessions/${session.sessionId}`)).status()).toBe(404);
+  });
+
+  test("scrolls committed history with keyboard and touch without interrupting reading", async ({ page, request }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const made = await request.post("/api/works", { data: {
+      requestId: randomUUID(), title: "A long conversation", opening: "Welcome to the library.",
+      character: { name: "Mira", persona: "A patient librarian." },
+    } });
+    expect(made.ok(), await made.text()).toBeTruthy();
+    const { workId } = await made.json();
+    await page.goto(`/play/${workId}`);
+    await page.getByRole("button", { name: "Start", exact: true }).click();
+
+    const feed = page.getByRole("region", { name: "Conversation", exact: true });
+    const composer = page.getByLabel("Message to character");
+    const send = page.getByRole("button", { name: "Send to character" });
+    const scrollTop = () => feed.evaluate(element => element.scrollTop);
+    const distanceFromEnd = () => feed.evaluate(element => element.scrollHeight - element.clientHeight - element.scrollTop);
+    const submit = async (turn: number) => {
+      await composer.fill(`Library note ${turn}: ${"Tell me a little more about this place. ".repeat(6)}`);
+      await send.click();
+      await expect(feed.getByText("Hello there.", { exact: false })).toHaveCount(turn);
+      await expect(composer).toHaveValue("");
+    };
+
+    await submit(1);
+    await submit(2);
+    await submit(3);
+    await expect.poll(scrollTop).toBeGreaterThan(100);
+    await expect.poll(distanceFromEnd).toBeLessThanOrEqual(4);
+    await composer.press("Shift+Tab");
+    await expect(feed).toBeFocused();
+    await feed.press("Home");
+    await expect.poll(scrollTop).toBe(0);
+    await submit(4);
+    await expect.poll(scrollTop).toBe(0);
+    await feed.press("End");
+    await expect.poll(distanceFromEnd).toBeLessThanOrEqual(4);
+    await expect(feed.getByText("Hello there.", { exact: false }).last()).toBeInViewport();
+
+    await feed.scrollIntoViewIfNeeded();
+    const box = (await feed.boundingBox())!;
+    const x = Math.round(box.x + box.width / 2);
+    const touch = await page.context().newCDPSession(page);
+    const swipe = async (start: number, distance: number) => {
+      const y = Math.round(box.y + box.height * start);
+      await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      for (let step = 1; step <= 8; step++) {
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchMove", touchPoints: [{ x, y: Math.round(y + distance * step / 8) }],
+        });
+      }
+      await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    try {
+      await swipe(.25, 135);
+      await expect.poll(distanceFromEnd).toBeGreaterThan(50);
+      await swipe(.8, -240);
+      await expect.poll(distanceFromEnd).toBeLessThanOrEqual(4);
+    } finally {
+      await touch.detach();
+    }
   });
 });

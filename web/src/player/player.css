@@ -14,6 +14,7 @@
 .lf-player-kicker { margin: 0 0 .4rem; color: var(--lf-text-muted); font-size: .75rem; letter-spacing: .08em; text-transform: uppercase; font-weight: 700; }
 .lf-player-page .lf-page { padding: 0; border: 0; background: transparent; }
 .lf-player .lf-chat-feed { max-height: min(46vh, 27rem); overflow-y: auto; overscroll-behavior: contain; }
+.lf-player .lf-chat-feed:focus-visible { outline: 2px solid var(--lf-accent); outline-offset: 2px; }
 .lf-player-feed { list-style: none; display: grid; gap: .55rem; padding: 0; margin: .35rem 0; white-space: pre-wrap; }
 .lf-player-voice, .lf-player-event, .lf-player-feedback {
   padding: .65rem .8rem;
