@@ -154,8 +154,9 @@ type retainedDialogue struct {
 
 // retainedRecord is the canonical JSON form of a retained request
 // record. recordBytes measures exactly this: every retained field
-// (request identity, payload and outcome) is counted, so the
-// session record byte budget bounds the real retained size.
+// (request identity, payload and the full outcome, including the
+// snapshot page and sequence) is counted, so the session record
+// byte budget bounds the real retained size.
 type retainedRecord struct {
 	Kind      requestKind       `json:"kind"`
 	Request   string            `json:"requestId"`
@@ -164,6 +165,8 @@ type retainedRecord struct {
 	Reply     *retainedDialogue `json:"reply,omitempty"`
 	Event     *ActionEvent      `json:"event,omitempty"`
 	Values    map[string]any    `json:"values,omitempty"`
+	Page      string            `json:"page,omitempty"`
+	Sequence  int64             `json:"sequence,omitempty"`
 	Uncertain bool              `json:"uncertain,omitempty"`
 }
 
@@ -187,6 +190,8 @@ func (r *requestRecord) retainedJSON() ([]byte, error) {
 	} else {
 		rec.Event = r.event
 		rec.Values = r.snapshot.Values
+		rec.Page = r.snapshot.CurrentPageID
+		rec.Sequence = r.snapshot.StateSequence
 	}
 	return json.Marshal(rec)
 }

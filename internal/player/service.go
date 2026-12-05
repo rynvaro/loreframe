@@ -25,9 +25,10 @@ import (
 //     replay check. It is the outermost lock: it may be held
 //     while taking the service mutex, never the reverse.
 //   - The service mutex protects the registry maps (sessions,
-//     fenced, creation records) only. It is never taken while
-//     holding a session gate, and the gate is never taken while
-//     holding it: lookup releases it before any gate operation.
+//     fenced) only. Creation records are guarded by createMu.
+//     The service mutex is never taken while holding a session
+//     gate, and the gate is never taken while holding it:
+//     lookup releases it before any gate operation.
 //   - A session gate serializes that session's operations. The
 //     session mutex protects that session's mutable fields and is
 //     only held for short critical sections, never across model
