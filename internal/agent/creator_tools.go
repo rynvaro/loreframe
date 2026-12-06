@@ -117,9 +117,51 @@ var (
 						"character": {"type": "object", "description": "Character definition for upsert_character: name and persona, optionally avatarAssetId. The character ID belongs on the operation, not here."},
 						"opening": {"type": "object", "description": "Opening scene for set_opening."},
 						"page": {"type": "object", "description": "Page header for upsert_page."},
-						"element": {"type": "object", "description": "Element definition for upsert_element."},
-						"action": {"type": "object", "description": "Action definition for upsert_action."},
-						"variable": {"type": "object", "description": "Variable definition for upsert_variable."},
+						"element": {"type": "object", "description": "Element definition for upsert_element. A simple chat interaction can use {\"id\":\"greet-button\",\"kind\":\"button\",\"label\":\"Say hello\",\"actionId\":\"greet\"} with pageId on the operation and an upsert_action for greet in the same batch. A notify-only interaction does not need a variable."},
+						"action": {
+							"type": "object",
+							"description": "For upsert_action, the action definition contains only the required ordered, nonempty effects array and optional when condition. The action ID belongs on the operation, not inside action. Example: {\"effects\":[{\"kind\":\"notify\",\"text\":\"Hello!\"}]}.",
+							"properties": {
+								"effects": {
+									"type": "array",
+									"items": {
+										"type": "object",
+										"description": "Use exactly kind plus the fields for that effect: set uses variable and value; navigate uses pageId; notify uses text. Omit fields for other kinds.",
+										"properties": {
+											"kind": {"type": "string", "enum": ["set", "navigate", "notify"]},
+											"variable": {"type": "string", "description": "For set: ID of the declared variable."},
+											"value": {"description": "For set: non-null JSON boolean, integer, number, or string matching the variable type."},
+											"pageId": {"type": "string", "description": "For navigate: target page ID."},
+											"text": {"type": "string", "description": "For notify: text shown to the player."}
+										}
+									}
+								},
+								"when": {
+									"type": "object",
+									"description": "Optional condition, containing an all array of variable equality checks. Omit when for an unconditional action.",
+									"properties": {
+										"all": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"variable": {"type": "string", "description": "ID of a declared variable."},
+													"equals": {"description": "Non-null JSON value matching the variable type."}
+												}
+											}
+										}
+									}
+								}
+							}
+						},
+						"variable": {
+							"type": "object",
+							"description": "For upsert_variable, supply only type and default inside variable. The ID belongs on the operation. Example: {\"op\":\"upsert_variable\",\"id\":\"greeted\",\"variable\":{\"type\":\"boolean\",\"default\":false}}.",
+							"properties": {
+								"type": {"type": "string", "enum": ["boolean", "integer", "number", "string"]},
+								"default": {"description": "Required non-null initial JSON value matching type; do not quote a boolean or number."}
+							}
+						},
 						"entry": {"type": "object", "description": "Worldbook entry for upsert_worldbook_entry."},
 						"asset": {"type": "object", "description": "Asset reference for upsert_asset."}
 					},
@@ -273,6 +315,12 @@ func publicRejection(err error) error {
 			if d.MissingRequiredOperationField() {
 				fmt.Fprintf(&b, " %s at %s (required field missing);", d.Code, d.Path)
 				continue
+			}
+			if verr.Phase == work.PhaseOperation {
+				if hint := safeOperationHint(d); hint.reason != "" {
+					fmt.Fprintf(&b, " %s at %s (reason=%s,field=%s);", d.Code, d.Path, hint.reason, hint.field)
+					continue
+				}
 			}
 			fmt.Fprintf(&b, " %s at %s;", d.Code, d.Path)
 		}
