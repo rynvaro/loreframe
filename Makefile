@@ -4,10 +4,10 @@
 GO ?= go
 NPM ?= npm
 
-.PHONY: help build test vet fmt lint run clean web-install web-build web-check deps
+.PHONY: help build test vet fmt lint run run-app clean web-install web-build web-check deps
 
 help: ## Show available targets.
-	@grep -E '^[a-z-]+: ## ' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ": ## "} {printf "  %-12s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:[^#]*## ' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":[^#]*## "} {printf "  %-12s %s\n", $$1, $$2}'
 
 build: ## Build all packages and the backend binary.
 	$(GO) build ./...
@@ -24,8 +24,11 @@ fmt: ## Check Go formatting (does not rewrite files).
 
 lint: vet fmt web-check ## Run backend and frontend checks.
 
-run: build ## Run the backend server (Ctrl-C to stop).
+run: build ## Run the backend without rebuilding the frontend (Ctrl-C to stop).
 	./loreframe
+
+run-app: build web-build ## Build and run the full local app at 127.0.0.1:8080 by default.
+	exec ./loreframe
 
 web-install: ## Install frontend dependencies from the lockfile.
 	cd web && $(NPM) ci
