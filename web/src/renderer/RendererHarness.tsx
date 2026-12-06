@@ -35,6 +35,25 @@ const FIXTURES = [
   { id: "market", label: "Chat — Market Stall", view: marketFixture },
 ] as const;
 
+// The later controls sit above the earlier neighbors. At 400 × 300,
+// their planned hit areas stop just short of those neighbors.
+const HIT_BOUNDS_FIXTURE = {
+  ...nookFixture,
+  page: {
+    ...nookFixture.page,
+    elements: [
+      { id: "middle_neighbor", kind: "hotspot", label: "Middle neighbor", enabled: true, visible: true,
+        rect: { x: 124 / 400, y: 90 / 300, width: 50 / 400, height: 60 / 300 } },
+      { id: "edge_neighbor", kind: "hotspot", label: "Edge neighbor", enabled: true, visible: true,
+        rect: { x: 45 / 400, y: 0, width: 50 / 400, height: 60 / 300 } },
+      { id: "tiny_button", kind: "button", label: "A long label on the tiny button", enabled: true, visible: true,
+        rect: { x: 100 / 400, y: 100 / 300, width: 2 / 400, height: 20 / 300 } },
+      { id: "tiny_hotspot", kind: "hotspot", label: "A long label on the edge hotspot", enabled: true, visible: true,
+        rect: { x: 0, y: 0, width: 0.5 / 400, height: 0.5 / 300 } },
+    ],
+  },
+};
+
 const CATALOG_SRC: Record<string, string> = {
   bookshop_v1: svgDataUri(1500, 1000, "Bookshop", "#e8dcc8"),
   parcel_v1: svgDataUri(300, 250, "Parcel", "#d8c8a8"),
@@ -66,12 +85,14 @@ export default function RendererHarness() {
   }, []);
 
   const fixture = FIXTURES.find((f) => f.id === fixtureId) ?? FIXTURES[0];
-  const view = parsePageView(fixture.view);
-  // Renderer test scenarios (?scenario=broken|slow, fixture-only):
-  // serve the bookshop background over HTTP instead of a data URI
-  // so the real load/error paths can be exercised: "broken" 404s
-  // and "slow" is delayed by the test driver. Not product UI.
+
+  // "broken" and "slow" exercise HTTP image loading instead of data URIs.
+  // "hit-bounds" puts very small controls beside other authored targets.
   const scenario = new URLSearchParams(window.location.search).get("scenario");
+  const fixtureView = scenario === "hit-bounds" && fixture.id === "nook"
+    ? HIT_BOUNDS_FIXTURE
+    : fixture.view;
+  const view = parsePageView(fixtureView);
   const catalogSrc = { ...CATALOG_SRC };
   if (scenario === "broken") {
     catalogSrc.bookshop_v1 = "/__loreframe_test_missing__.png";
@@ -124,7 +145,7 @@ export default function RendererHarness() {
         Last activated: <strong>{lastActivated ?? "nothing yet"}</strong>
       </p>
       <PageRenderer
-        view={fixture.view}
+        view={fixtureView}
         assetResolver={assetResolver}
         onActivate={setLastActivated}
         conversation={

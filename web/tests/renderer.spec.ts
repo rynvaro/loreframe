@@ -75,9 +75,8 @@ test("pointer hits the hotspot through an image overlay", async ({
     ([px, py]) => {
       const element = document.elementFromPoint(px, py);
       return {
-        // The deepest element is the label span inside the button;
-        // the hit must resolve to the hotspot button, never the
-        // display-only image underneath it.
+        // The hit must resolve to the native hotspot, never a
+        // display-only image or the overflowing label.
         label: element?.closest("button")?.getAttribute("aria-label") ?? null,
       };
     },
@@ -113,16 +112,15 @@ test("keyboard activates a positioned hotspot", async ({ page }) => {
   await expect(page.getByText("lamp", { exact: true })).toBeVisible();
 });
 
-test("small targets fall back to a flow button at phone width", async ({
+test("a too-shallow scene preserves a disabled flow fallback", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 320, height: 800 });
   await page.goto("/?harness=1");
+  await page.addStyleTag({ content: ".lf-scene { width: 39px; }" });
   await selectFixture(page, "shop");
   const scene = await sceneBox(page);
-  // The hotspot is 20% of the scene height; at this width that is
-  // below the 44px minimum, so the fallback must apply.
-  expect(0.2 * (scene.width / 1.5)).toBeLessThan(44);
+  expect(scene.width).toBeLessThan(44);
   await expect(page.locator(".lf-hotspot-marker")).toHaveCount(1);
   const fallback = page.getByRole("button", { name: "Leave parcel" });
   await expect(fallback).toHaveCount(1);
@@ -145,23 +143,84 @@ test("small targets fall back to a flow button at phone width", async ({
   expect(hit).toBeNull();
 });
 
-test("small enabled target falls back to a usable flow button", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 200, height: 800 });
+test("one native scene control gains and loses its transparent hit area on resize", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
   await page.goto("/?harness=1");
   await selectFixture(page, "nook");
-  const scene = await sceneBox(page);
-  // The lamp hotspot is 18% by 22% of the scene; at this width both
-  // edges are below the 44px minimum, so the fallback must apply.
-  expect(0.18 * scene.width).toBeLessThan(44);
-  expect(0.22 * (scene.width / (4 / 3))).toBeLessThan(44);
-  await expect(page.locator(".lf-hotspot-marker")).toHaveCount(1);
-  const fallback = page.getByRole("button", { name: "Switch on the lamp" });
-  await expect(fallback).toHaveCount(1);
-  await expect(fallback.locator("xpath=ancestor::*[contains(@class, 'lf-flow')]")).toHaveCount(1);
-  await fallback.click();
+  const lamp = page.getByRole("button", { name: "Switch on the lamp", exact: true });
+  await expect(lamp).toHaveCount(1);
+  const wrapper = lamp.locator("..");
+  const narrow = await page.addStyleTag({ content: ".lf-scene { width: 180px; }" });
+  await expect(wrapper).toHaveClass(/lf-expanded-target/);
+  const visual = await wrapper.boundingBox();
+  if (!visual) throw new Error("Missing authored rect");
+  expect(visual.width).toBeLessThan(44);
+  expect(visual.height).toBeLessThan(44);
+  expect(await lamp.evaluate((button) => getComputedStyle(button, "::after").pointerEvents)).toBe("auto");
+  // Hit above and to the left of the original rectangle, on the
+  // same native button instead of a separate clickable overlay.
+  const point = { x: visual.x - 2, y: visual.y - 2 };
+  expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("button")?.getAttribute("aria-label"), point))
+    .toBe("Switch on the lamp");
+  await page.mouse.click(point.x, point.y);
   await expect(page.getByText("lamp", { exact: true })).toBeVisible();
+
+  await narrow.evaluate((style) => { style.textContent = ".lf-scene { width: 39px; }"; });
+  await expect(page.locator(".lf-hotspot-marker")).toHaveCount(1);
+  await expect(page.locator(".lf-flow").getByRole("button", { name: "Switch on the lamp" })).toHaveCount(1);
+  await expect(lamp).toHaveCount(1);
+  await lamp.click();
+  await expect(page.getByText("lamp", { exact: true })).toBeVisible();
+
+  await narrow.evaluate((style) => style.remove());
+  await page.setViewportSize({ width: 1100, height: 850 });
+  await expect(lamp.locator("..")).not.toHaveClass(/lf-expanded-target/);
+  await expect(page.locator(".lf-hotspot-marker")).toHaveCount(0);
+  await expect(page.locator(".lf-flow").getByRole("button", { name: "Switch on the lamp" })).toHaveCount(0);
+  await lamp.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("lamp", { exact: true })).toBeVisible();
+});
+
+test("expanded native controls cannot steal a neighboring authored target", async ({ page }) => {
+  await page.goto("/?harness=1&scenario=hit-bounds");
+  await page.addStyleTag({ content: ".lf-scene { width: 400px; }" });
+  await selectFixture(page, "nook");
+  const tinyButton = page.getByRole("button", { name: "A long label on the tiny button" });
+  const tinyHotspot = page.getByRole("button", { name: "A long label on the edge hotspot" });
+  for (const control of [tinyButton, tinyHotspot]) {
+    await expect(control.locator("..")).toHaveClass(/lf-expanded-target/);
+  }
+  const origin = await page.locator(".lf-scene-background").boundingBox();
+  if (!origin) throw new Error("Missing scene content box");
+  expect(origin.width).toBe(400);
+  expect(origin.height).toBe(300);
+
+  // The first/third points are outside the tiny visual rects but
+  // inside their planned expansion. The others belong to neighbors.
+  for (const [dx, dy, label, id] of [
+    [85, 110, "A long label on the tiny button", "tiny_button"],
+    [130, 110, "Middle neighbor", "middle_neighbor"],
+    [40, 25, "A long label on the edge hotspot", "tiny_hotspot"],
+    [50, 25, "Edge neighbor", "edge_neighbor"],
+  ] as const) {
+    const x = origin.x + dx;
+    const y = origin.y + dy;
+    const hit = await page.evaluate(
+      ([x, y]) => document.elementFromPoint(x, y)?.closest("button")?.getAttribute("aria-label"),
+      [x, y] as const,
+    );
+    expect(hit, `hit at scene coordinates (${dx}, ${dy})`).toBe(label);
+    await page.mouse.click(x, y);
+    await expect(page.getByText(id, { exact: true })).toBeVisible();
+  }
+
+  // Even the sub-pixel hotspot's native box stays inside its visual wrapper.
+  for (const control of [tinyButton, tinyHotspot]) {
+    const native = await control.boundingBox();
+    const authored = await control.locator("..").boundingBox();
+    expect(native).toEqual(authored);
+  }
 });
 
 test("broken background is a controlled error with no positioned activation", async ({

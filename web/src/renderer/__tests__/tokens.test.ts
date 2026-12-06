@@ -66,14 +66,16 @@ describe("appearance tokens", () => {
       /\.lf-element\s+\.lf-button,\s*\.lf-element\s+\.lf-hotspot\s*\{[^}]*pointer-events:\s*auto/s,
     );
     // Canvas buttons and hotspots fill the wrapper exactly (box
-    // sizing), so the browser hit area is the authored rectangle,
-    // not the intrinsic button text/padding.
-    expect(styles).toMatch(
-      /\.lf-scene\s+\.lf-button,\s*\.lf-scene\s+\.lf-hotspot\s*\{[^}]*width:\s*100%[^}]*height:\s*100%/s,
-    );
-    expect(styles).toMatch(
-      /\.lf-scene\s+\.lf-button,\s*\.lf-scene\s+\.lf-hotspot\s*\{[^}]*box-sizing:\s*border-box/s,
-    );
+    // sizing). An optional pseudo-element supplies the transparent
+    // expansion, never intrinsic text or padding.
+    const canvasBox = styles.match(
+      /\.lf-scene\s+\.lf-element\s*>\s*:is\(\.lf-button,\s*\.lf-hotspot\)\s*\{([^}]*)\}/,
+    )?.[1];
+    expect(canvasBox).toMatch(/\bwidth:\s*100%/);
+    expect(canvasBox).toMatch(/\bheight:\s*100%/);
+    expect(canvasBox).toMatch(/box-sizing:\s*border-box/);
+    expect(canvasBox).toMatch(/border:\s*0;/);
+    expect(canvasBox).toMatch(/padding:\s*0;/);
     // Fallback markers never intercept input.
     expect(styles).toMatch(/\.lf-button-marker\s*\{[^}]*pointer-events:\s*none/s);
     expect(styles).toMatch(/\.lf-hotspot-marker\s*\{[^}]*pointer-events:\s*none/s);
