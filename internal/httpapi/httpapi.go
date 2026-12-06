@@ -59,6 +59,7 @@ var errResponseTooLarge = errors.New("httpapi: response exceeds the size limit")
 type Server struct {
 	svc              *work.WorkService
 	drafts           storydraft.Repository
+	draftGen         *storydraft.GenerationService
 	catalog          *assets.Catalog
 	library          *assets.Library
 	generator        *assets.Generator

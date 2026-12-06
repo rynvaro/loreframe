@@ -100,6 +100,9 @@ func (s *Server) registerStoryDraftRoutes() {
 	s.mux.HandleFunc(storyDraftPath+"/{draft}", s.handleStoryDraft)
 	s.mux.HandleFunc(storyDraftPath+"/{draft}/discard", s.storyDraftTransition(false))
 	s.mux.HandleFunc(storyDraftPath+"/{draft}/confirm", s.storyDraftTransition(true))
+	if s.draftGen != nil {
+		s.registerStoryDraftGenerationRoutes()
+	}
 }
 
 func (s *Server) handleStoryDrafts(w http.ResponseWriter, r *http.Request) {
@@ -141,8 +144,23 @@ func (s *Server) handleStoryDraft(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		result, err := s.drafts.ReadDraft(r.Context(), id)
-		if !s.writeDraftError(w, err) {
+		if s.writeDraftError(w, err) {
+			return
+		}
+		if s.draftGen == nil {
 			s.writeJSON(w, http.StatusOK, result)
+			return
+		}
+		latest, err := s.draftGen.Latest(r.Context(), id)
+		if !s.writeDraftError(w, err) {
+			var requestID string
+			if latest != nil {
+				requestID = latest.RequestID
+			}
+			s.writeJSON(w, http.StatusOK, struct {
+				storydraft.Draft
+				LatestGenerationRequestID string `json:"latestGenerationRequestId,omitempty"`
+			}{result, requestID})
 		}
 	case http.MethodPut:
 		if !s.guardWrite(w, r) {
@@ -187,6 +205,9 @@ func (s *Server) storyDraftTransition(confirm bool) http.HandlerFunc {
 		}
 		result, err := transition(r.Context(), r.PathValue("draft"), in.RequestID, in.ExpectedVersion)
 		if !s.writeDraftError(w, err) {
+			if s.draftGen != nil {
+				s.draftGen.StopAfterTransition(result.ID)
+			}
 			s.writeJSON(w, http.StatusOK, result)
 		}
 	}
@@ -199,9 +220,9 @@ func (s *Server) writeDraftError(w http.ResponseWriter, err error) bool {
 	}
 	status := http.StatusConflict
 	switch d.Code {
-	case storydraft.CodeNotFound:
+	case storydraft.CodeNotFound, storydraft.CodeGenerationMissing:
 		status = http.StatusNotFound
-	case storydraft.CodeCapacity:
+	case storydraft.CodeCapacity, storydraft.CodeModelUnavailable:
 		status = http.StatusServiceUnavailable
 	}
 	e := newAPIError(status, d.Code, d.Message)
