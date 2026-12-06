@@ -1,6 +1,6 @@
 # D9 extension — Durable story drafts and AI-assisted initialization
 
-Status: revised design merged in #74, superseding transient drafts. #75 owns backend and UI after #68; use the [#82 product map](product-map.md) and #83 creation entry. #63 migrates existing works first; #65 integrates acceptance.
+Status: revised design merged in #74, superseding transient drafts. #75 owns backend and UI after #68 and #63; use the [#82 product map](product-map.md) and #83 creation entry. #63 migrates existing works after #68; #65 integrates acceptance.
 
 [Current new/resume wireframe](../assets/diagrams/t158-initialization.svg) · [Historical #74 schematic](../assets/studio-story-initialization.svg)
 
@@ -50,7 +50,7 @@ Use opaque bounded path-safe IDs and D7 error envelope. Save/discard/confirm che
 
 ## 5. Modular implementation and acceptance
 
-#75 owns draft domain/service/repository, migrations, isolated initialization adapter/tool, HTTP DTO and handler boundaries and tests. Keep these responsibilities separate from existing Creator and player; use small focused files/packages where justified, no generic workflow abstraction or monolithic WorkService extension. #75 also consumes the API through a dedicated initialization/draft controller mounted in #83’s creation entry, with focused UI components; presentation must not own persistence/retry authority. Preserve existing Studio/controller ownership and approved workspaces. #65 rehearses actual provider and manual paths including reopening drafts before the scene workflow. #62 is complete; remaining order is #82 → #83 → #63 → #68 → #75 → #64 → #65.
+#75 owns draft domain/service/repository, migrations, isolated initialization adapter/tool, HTTP DTO and handler boundaries and tests. Keep these responsibilities separate from existing Creator and player; use small focused files/packages where justified, no generic workflow abstraction or monolithic WorkService extension. #75 also consumes the API through a dedicated initialization/draft controller mounted in #83’s creation entry, with focused UI components, reusing #68's System/Shared avatar picker; presentation must not own persistence/retry authority. Preserve existing Studio/controller ownership and approved workspaces. #65 rehearses actual provider and manual paths including reopening drafts before the scene workflow. #62 is complete; remaining order is #82 (complete) → #83 → #68 → #63 → #75 → #64 → #65.
 
 Acceptance:
 - Partial manual draft and saved edits survive process/browser restart, resume by list/read; pending unsaved edits have honest UI/guard semantics. Manual fallback without model, explicit discard, bounded storage, conflicts, no hidden generation.

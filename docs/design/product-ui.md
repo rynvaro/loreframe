@@ -53,11 +53,11 @@ These older editable SVG wireframes record the original layout direction. The co
 
 ## Ordered implementation
 
-T15 is a tracking gate. After T16 acceptance, implement [T15.1 / #52](https://github.com/rynvaro/loreframe/issues/52) (application shell/routes/gallery/localization foundation), [T15.2 / #53](https://github.com/rynvaro/loreframe/issues/53) (Studio presentation and safe Markdown), then [T15.3 / #54](https://github.com/rynvaro/loreframe/issues/54) (immersive player, localization completion, integrated visual acceptance). These three children are merged. #62 is complete. Remaining order: #82 → #83 → #63 → #68 → #75 → #64 → #65, then #45 acceptance and #23 delivery. The [product map](product-map.md) and [implementation plan](implementation-plan.md#3-dependency-based-work-breakdown) assign ownership; #83 waits for #82 design approval and merge.
+T15 is a tracking gate. After T16 acceptance, implement [T15.1 / #52](https://github.com/rynvaro/loreframe/issues/52) (application shell/routes/gallery/localization foundation), [T15.2 / #53](https://github.com/rynvaro/loreframe/issues/53) (Studio presentation and safe Markdown), then [T15.3 / #54](https://github.com/rynvaro/loreframe/issues/54) (immersive player, localization completion, integrated visual acceptance). These three children are merged. #62 is complete. Remaining order: #82 (complete) → #83 → #68 → #63 → #75 → #64 → #65, then #45 acceptance and #23 delivery. The [product map](product-map.md) and [implementation plan](implementation-plan.md#3-dependency-based-work-breakdown) assign ownership; #82 design is approved and merged in #84; #83 starts next.
 
 ## Visual-system follow-up
 
-See the [visual system](visual-system.md). #83 establishes Radix Primitives, Lucide and shared CSS tokens; #63 migrates existing-work composition, #68 owns global/contextual library and AI choices, #75 owns initialization backend and UI, #64 consumes their primitives, and #65 verifies actual visual quality.
+See the [visual system](visual-system.md). #83 establishes Radix Primitives, Lucide and shared CSS tokens; #68 owns the actual global library and reusable contextual picker/AI choice components, #63 migrates existing-work composition and connects them, #75 owns initialization backend and UI, #64 consumes their primitives, and #65 verifies actual visual quality.
 
 ## Verification and delivery
 
@@ -136,7 +136,7 @@ Use selection as a hint, not as authority; current resource definitions and actu
 
 ### Extensible asset knowledge and style selection
 
-The maintainer confirmed dynamic upload, safe generation and real style choice. [D11](asset-library.md) defines one catalog with System, Shared and Story scopes, host-bound bounded retrieval, and explicit Shared/Story generation. #68 owns the contract implementation, the standalone Assets surface and contextual picker/verified AI choice UI. #64 consumes them, not a second library. Asset registration or sharing is separate from work selection and approval. Treat actual pending/committed/cancelled/unknown states and retries according to D11, with no rollback promise after publication. No external image provider, mandatory embeddings or arbitrary SVG/HTML/JS.
+The maintainer confirmed dynamic upload, safe generation and real style choice. [D11](asset-library.md) defines one catalog with System, Shared and Story scopes, host-bound bounded retrieval, and explicit Shared/Story generation. #68 owns the contract implementation, standalone Assets surface and reusable contextual picker/verified AI choice components. #63 connects them to the new workspace and Creator conversation; #75 consumes the System/Shared avatar picker and #64 consumes the guided picker, not a second library. Preserve actual configured-provider and production end-to-end acceptance across #68, #63 and #65. Asset registration or sharing is separate from work selection and approval. Treat actual pending/committed/cancelled/unknown states and retries according to D11, with no rollback promise after publication. No external image provider, mandatory embeddings or arbitrary SVG/HTML/JS.
 
 ### Optional persistence boundary
 
