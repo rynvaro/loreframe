@@ -416,6 +416,43 @@ func TestCreatorBadSchemaThenFix(t *testing.T) {
 	}
 }
 
+func TestCreatorCorrectsMissingCharacterID(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	out := env.send(t, "sess-missing-id", "req-missing-id", "creator add character with missing id")
+	if out.Kind != CreatorOutcomeProposalSaved || out.Proposal == nil {
+		t.Fatalf("outcome = %q, want a saved pending proposal", out.Kind)
+	}
+	if got := out.Proposal.Candidate.Characters["brook"]; got.Name != "Brook" || got.Persona != "A bookseller." {
+		t.Fatalf("candidate character = %+v, want Brook the bookseller", got)
+	}
+	if _, found := env.baseRev.Definition.Characters["brook"]; found {
+		t.Fatal("proposal changed the pinned base")
+	}
+	var req wireRequest
+	if err := json.Unmarshal(env.fixture.body(0), &req); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range req.Tools {
+		if tool.Function.Name == ToolProposeChanges {
+			var schema struct {
+				Properties struct {
+					Operations struct {
+						Description string `json:"description"`
+					} `json:"operations"`
+				} `json:"properties"`
+			}
+			if err := json.Unmarshal(tool.Function.Parameters, &schema); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(schema.Properties.Operations.Description, `"op":"upsert_character","id":"brook"`) {
+				t.Fatal("provider did not receive a character operation example with a top-level ID")
+			}
+			return
+		}
+	}
+	t.Fatal("propose_changes tool missing from provider request")
+}
+
 // TestCreatorNoProposal verifies a Run that never proposes returns
 // an answer outcome and persists nothing.
 func TestCreatorNoProposal(t *testing.T) {

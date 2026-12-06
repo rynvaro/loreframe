@@ -105,16 +105,16 @@ var (
 		"properties": {
 			"operations": {
 				"type": "array",
-				"description": "Operations to apply in order to a copy of the pinned base. At most 64 operations; the batch must be self-contained and pass full validation against the approved asset catalog.",
+				"description": "Operations to apply in order to a copy of the pinned base. At most 64 operations; the batch must be self-contained and pass full validation against the approved asset catalog. Put the target ID on the operation, not inside the definition, for upsert_character, upsert_variable, upsert_page, upsert_action, upsert_worldbook_entry and upsert_asset. Example for a new character: {\"op\":\"upsert_character\",\"id\":\"brook\",\"character\":{\"name\":\"Brook\",\"persona\":\"A bookseller.\"}}.",
 				"items": {
 					"type": "object",
 					"properties": {
 						"op": {"type": "string", "enum": ["set_title", "upsert_character", "set_opening", "set_entry_page", "upsert_variable", "upsert_page", "upsert_element", "remove_element", "upsert_action", "upsert_worldbook_entry", "upsert_asset"], "description": "Operation name."},
-						"id": {"type": "string", "description": "Resource ID for remove_element."},
-						"pageId": {"type": "string", "description": "Owning page ID for upsert_element and remove_element."},
+						"id": {"type": "string", "description": "Required top-level target ID for upsert_character, upsert_variable, upsert_page, upsert_action, upsert_worldbook_entry and upsert_asset. Use a unique ASCII ID for a new resource or the exact existing ID for an update. Do not include id in remove_element, which uses pageId and elementId."},
+						"pageId": {"type": "string", "description": "Required for set_entry_page (target page), upsert_element and remove_element (owning page)."},
 						"elementId": {"type": "string", "description": "Element ID for remove_element."},
 						"title": {"type": "string", "description": "New work title for set_title."},
-						"character": {"type": "object", "description": "Character definition for upsert_character."},
+						"character": {"type": "object", "description": "Character definition for upsert_character: name and persona, optionally avatarAssetId. The character ID belongs on the operation, not here."},
 						"opening": {"type": "object", "description": "Opening scene for set_opening."},
 						"page": {"type": "object", "description": "Page header for upsert_page."},
 						"element": {"type": "object", "description": "Element definition for upsert_element."},
@@ -270,6 +270,10 @@ func publicRejection(err error) error {
 		var b strings.Builder
 		fmt.Fprintf(&b, "proposal rejected (%s):", verr.Phase)
 		for _, d := range details {
+			if d.MissingRequiredOperationField() {
+				fmt.Fprintf(&b, " %s at %s (required field missing);", d.Code, d.Path)
+				continue
+			}
 			fmt.Fprintf(&b, " %s at %s;", d.Code, d.Path)
 		}
 		if len(verr.Details) > MaxCreatorDiagnosticDetails {

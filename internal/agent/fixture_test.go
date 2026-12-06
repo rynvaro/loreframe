@@ -333,6 +333,14 @@ func answerRequest(raw []byte, n int) string {
 			return sseToolCallAnswer(fmt.Sprintf("call_prop_fix_%d", n), "propose_changes", `{"operations":[{"op":"set_title","title":"Schema Fixed"}]}`)
 		}
 		return sseToolCallAnswer(fmt.Sprintf("call_prop_schema_%d", n), "propose_changes", `{}`)
+	case "creator add character with missing id":
+		if req.hasToolResultSinceLastUser("candidateId") {
+			return sseTextAnswer("Proposed a new character.")
+		}
+		if req.hasToolResultSinceLastUser("operations[0].id (required field missing)") {
+			return sseToolCallAnswer(fmt.Sprintf("call_character_fixed_%d", n), "propose_changes", `{"operations":[{"op":"upsert_character","id":"brook","character":{"name":"Brook","persona":"A bookseller."}}]}`)
+		}
+		return sseToolCallAnswer(fmt.Sprintf("call_character_missing_%d", n), "propose_changes", `{"operations":[{"op":"upsert_character","character":{"name":"Brook","persona":"A bookseller."}}]}`)
 	case "creator propose bad then chat":
 		if req.hasToolResultSinceLastUser("proposal rejected") {
 			return sseTextAnswer("That did not work.")

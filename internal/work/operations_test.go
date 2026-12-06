@@ -172,8 +172,16 @@ func TestDecodeOperationsReportsAllProblems(t *testing.T) {
 	if !errors.As(err, &ve) || len(ve.Details) != 2 {
 		t.Fatalf("want 2 details, got %v", err)
 	}
-	if ve.Details[0].Path != "operations[0]" || ve.Details[1].Path != "operations[2]" {
+	if ve.Details[0].Path != "operations[0]" || ve.Details[1].Path != "operations[2].title" {
 		t.Fatalf("unexpected paths: %+v", ve.Details)
+	}
+}
+
+func TestDecodeOperationsMissingCharacterID(t *testing.T) {
+	_, err := DecodeOperations([]byte(`[{"op":"upsert_character","character":{"name":"Brook","persona":"A bookseller."}}]`))
+	d := firstDetail(t, err)
+	if d.Code != CodeInvalidInput || d.Path != "operations[0].id" || !d.MissingRequiredOperationField() {
+		t.Fatalf("detail = %+v, want missing required operation id", d)
 	}
 }
 

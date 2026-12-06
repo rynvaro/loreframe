@@ -57,6 +57,14 @@ type FieldError struct {
 	Path    string `json:"path"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
+
+	missingRequiredOperationField bool
+}
+
+// MissingRequiredOperationField distinguishes a missing operation field
+// from other invalid_input values without reusing raw decoder text.
+func (e FieldError) MissingRequiredOperationField() bool {
+	return e.missingRequiredOperationField
 }
 
 // Validation error phases. The phase, not a detail code alone, selects
