@@ -182,6 +182,47 @@ test("one native scene control gains and loses its transparent hit area on resiz
   await expect(page.getByText("lamp", { exact: true })).toBeVisible();
 });
 
+test("expanded native controls cannot steal a neighboring authored target", async ({ page }) => {
+  await page.goto("/?harness=1&scenario=hit-bounds");
+  await page.addStyleTag({ content: ".lf-scene { width: 400px; }" });
+  await selectFixture(page, "nook");
+  const tinyButton = page.getByRole("button", { name: "A long label on the tiny button" });
+  const tinyHotspot = page.getByRole("button", { name: "A long label on the edge hotspot" });
+  for (const control of [tinyButton, tinyHotspot]) {
+    await expect(control.locator("..")).toHaveClass(/lf-expanded-target/);
+  }
+  const origin = await page.locator(".lf-scene-background").boundingBox();
+  if (!origin) throw new Error("Missing scene content box");
+  expect(origin.width).toBe(400);
+  expect(origin.height).toBe(300);
+
+  // The first/third points are outside the tiny visual rects but
+  // inside their planned expansion. The others belong to neighbors.
+  for (const [dx, dy, label, id] of [
+    [85, 110, "A long label on the tiny button", "tiny_button"],
+    [130, 110, "Middle neighbor", "middle_neighbor"],
+    [40, 25, "A long label on the edge hotspot", "tiny_hotspot"],
+    [50, 25, "Edge neighbor", "edge_neighbor"],
+  ] as const) {
+    const x = origin.x + dx;
+    const y = origin.y + dy;
+    const hit = await page.evaluate(
+      ([x, y]) => document.elementFromPoint(x, y)?.closest("button")?.getAttribute("aria-label"),
+      [x, y] as const,
+    );
+    expect(hit, `hit at scene coordinates (${dx}, ${dy})`).toBe(label);
+    await page.mouse.click(x, y);
+    await expect(page.getByText(id, { exact: true })).toBeVisible();
+  }
+
+  // Even the sub-pixel hotspot's native box stays inside its visual wrapper.
+  for (const control of [tinyButton, tinyHotspot]) {
+    const native = await control.boundingBox();
+    const authored = await control.locator("..").boundingBox();
+    expect(native).toEqual(authored);
+  }
+});
+
 test("broken background is a controlled error with no positioned activation", async ({
   page,
 }) => {

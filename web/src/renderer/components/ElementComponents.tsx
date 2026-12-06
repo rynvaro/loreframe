@@ -63,6 +63,7 @@ export function ButtonElement({
   onActivate,
   onSelect,
   selected,
+  presentation,
   markerOnly,
 }: ElementRendererProps) {
   if (markerOnly) {
@@ -84,7 +85,9 @@ export function ButtonElement({
       aria-label={element.label}
       onClick={onClick}
     >
-      {element.label}
+      {presentation === "canvas"
+        ? <span className="lf-canvas-button-label">{element.label}</span>
+        : element.label}
     </button>
   );
 }

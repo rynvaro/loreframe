@@ -116,10 +116,26 @@
   pointer-events: auto;
 }
 
-.lf-scene .lf-button, .lf-scene .lf-hotspot {
+/* Canvas geometry is authoritative: padding and borders would give
+   even a border-box control an intrinsic floor above a tiny rect. */
+.lf-scene .lf-element > :is(.lf-button, .lf-hotspot) {
   width: 100%;
   height: 100%;
   box-sizing: border-box;
+  border: 0;
+  padding: 0;
+}
+
+.lf-scene .lf-element > .lf-button {
+  box-shadow: inset 0 0 0 1px var(--lf-border);
+}
+
+.lf-scene .lf-element > .lf-button:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 1px var(--lf-accent);
+}
+
+.lf-scene .lf-element > .lf-hotspot:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 2px var(--lf-accent);
 }
 
 /* The authored wrapper remains the visual box. Its native button
@@ -204,10 +220,17 @@
   padding: var(--lf-space-1) var(--lf-space-2);
 }
 
-/* A label may wrap outside its box; the text itself never extends
-   the pointer target beyond the authored or planned hit rectangle. */
-.lf-scene .lf-hotspot-label {
+/* Labels never intercept pointer input outside the native control.
+   Clip a canvas button's text, not its native hit-area pseudo-element. */
+.lf-scene :is(.lf-canvas-button-label, .lf-hotspot-label) {
   pointer-events: none;
+}
+
+.lf-canvas-button-label {
+  display: block;
+  max-height: 100%;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 .lf-hotspot:disabled .lf-hotspot-label {
