@@ -122,9 +122,9 @@ T01–T16 are stable top-level planning IDs; T17 is an optional design gate. T16
 | [T15.3 / #54](https://github.com/rynvaro/loreframe/issues/54) | Player presentation and visual acceptance | T15.2 | D9, R-12, P-14–16, full regression |
 | [T15.4 / #62](https://github.com/rynvaro/loreframe/issues/62) | Real-provider creator diagnosis and early rendered scene proof | T15.3, reviewed D9 follow-up | Actual retrieval/tools, approved art, candidate and saved play, same-action hotspot, bounded diagnostics |
 | [T15.4a / #68](https://github.com/rynvaro/loreframe/issues/68) | Extensible asset knowledge library | T15.4, reviewed D11 | Durable upload, safe vector generation, unified search and actual style selection |
-| [T15.5 / #63](https://github.com/rynvaro/loreframe/issues/63) | AI-first contextual workspace | T15.4a | Contextual editor, Radix/Lucide/shared visual tokens, same controller/session, guards |
+| [T15.5 / #63](https://github.com/rynvaro/loreframe/issues/63) | AI-first contextual workspace | T15.4a | [AI-assisted initialization](story-initialization.md), contextual editor, Radix/Lucide/shared visual tokens, same controller/session, guards |
 | [T15.6 / #64](https://github.com/rynvaro/loreframe/issues/64) | Guided operations and preview | T15.5 | Valid references, ratio, batch, preview, errors and shared asset-grid primitives |
-| [T15.7 / #65](https://github.com/rynvaro/loreframe/issues/65) | Usability rehearsal and integrated acceptance | T15.6 | Actual task flow, full verification, visual quality and maintainer approval |
+| [T15.7 / #65](https://github.com/rynvaro/loreframe/issues/65) | Usability rehearsal and integrated acceptance | T15.6 | AI/manual initial creation and actual task flow, full verification, visual quality and maintainer approval |
 | [T17 / #66](https://github.com/rynvaro/loreframe/issues/66) | Optional session continuity design | T15.7 feedback; not a T14 dependency | Separate persistence decision; no implementation yet |
 
 All 74 module-level checks (R-01–12, P-01–17, E-01–15, AI-01–16, S-01–14) remain authoritative in their source documents. Mapping above assigns primary implementation/verification responsibilities; a check can require several layers and is not declared passed by implementing only one layer.
