@@ -1,0 +1,58 @@
+package agent
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/rynvaro/axiom/domain"
+)
+
+func TestCreatorDiagnosticsReportsActionableRejection(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	var summaries []string
+	svc, err := NewCreatorService(env.rt, env.works, env.store, testCreatorCatalog(t),
+		WithCreatorDiagnostics(func(line string) { summaries = append(summaries, line) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.svc = svc
+	out := env.send(t, "diagnostic-session", "diagnostic-request", "creator add character with missing id")
+	if out.Kind != CreatorOutcomeProposalSaved || len(summaries) != 1 {
+		t.Fatalf("outcome=%s, summaries=%d", out.Kind, len(summaries))
+	}
+	for _, token := range []string{"CREATOR_DIAG run=" + string(out.Ref.RunID), "steps=5/16", "outcome=proposal_saved",
+		"2:propose_changes:failed:tool_error:missing_operation_id", "4:propose_changes:succeeded"} {
+		if !strings.Contains(summaries[0], token) {
+			t.Errorf("summary %q missing %q", summaries[0], token)
+		}
+	}
+	for _, secret := range []string{"diagnostic-session", "diagnostic-request", "Brook", "bookseller", "operations["} {
+		if strings.Contains(summaries[0], secret) {
+			t.Fatalf("summary leaks %q", secret)
+		}
+	}
+}
+
+func TestCreatorDiagnosticsRedactsUnknownToolAndRepeatedLookup(t *testing.T) {
+	snapshot := domain.RunSnapshot{
+		Transcript: []domain.Message{{ModelStepID: "private-step", ToolCalls: []domain.ToolCall{
+			{ID: "a", Name: ToolListResources, Arguments: "secret-argument"},
+			{ID: "b", Name: ToolListResources, Arguments: "secret-argument"},
+			{ID: "c", Name: "secret-unregistered-tool"},
+			{ID: "d", Name: ToolProposeChanges},
+		}}, {ToolResult: &domain.ToolResult{ModelStepID: "private-step", CallID: "d", Failure: &domain.RunError{
+			Code: domain.ErrorTool, Message: "proposal rejected (candidate): invalid_reference at secret-resource-id;",
+		}}}},
+		Steps: []domain.Step{
+			{Ordinal: 1, ModelStepID: "private-step", ToolCallID: "a", Kind: domain.StepKindTool, Status: "succeeded"},
+			{Ordinal: 2, ModelStepID: "private-step", ToolCallID: "b", Kind: domain.StepKindTool, Status: "succeeded"},
+			{Ordinal: 3, ModelStepID: "private-step", ToolCallID: "c", Kind: domain.StepKindTool, Status: "failed"},
+			{Ordinal: 4, ModelStepID: "private-step", ToolCallID: "d", Kind: domain.StepKindTool, Status: "failed"},
+		},
+	}
+	line := creatorDiagnosticLine(snapshot, nil, nil)
+	want := "1:list_resources:succeeded,2:list_resources:succeeded:repeat_lookup,3:unknown_tool:failed,4:propose_changes:failed:tool_error:candidate_reference"
+	if !strings.HasSuffix(line, want) || strings.Contains(line, "secret") || strings.Contains(line, "private-step") {
+		t.Fatalf("unexpected diagnostic line: %q", line)
+	}
+}
