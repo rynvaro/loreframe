@@ -43,7 +43,7 @@ func (l *Library) Share(ctx context.Context, workID, id, requestID string) (Deta
 		return Detail{}, libraryError("asset_scope_conflict")
 	}
 	var kind, oldHash, existing string
-	err = tx.QueryRowContext(ctx, `SELECT kind,fingerprint,catalog_id FROM library_operations WHERE request_id=?`, requestID).Scan(&kind, &oldHash, &existing)
+	err = tx.QueryRowContext(ctx, `SELECT kind,fingerprint,coalesce(catalog_id,'') FROM library_operations WHERE request_id=?`, requestID).Scan(&kind, &oldHash, &existing)
 	if err == nil {
 		if kind != "share" || oldHash != fingerprint || existing != id {
 			return Detail{}, libraryError("asset_operation_conflict")

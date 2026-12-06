@@ -1,0 +1,53 @@
+import { randomUUID } from "node:crypto";
+import { expect, test } from "@playwright/test";
+
+test("explicit generation keeps one SVG and recovers a lost response by operation ID", async ({ page, request }) => {
+  const name = `Vector illustration ${randomUUID()}`;
+  let posted = 0;
+  let accepted = "";
+  let generationId = "";
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/assets");
+  await page.getByRole("button", { name: "Shared library", exact: true }).click();
+  await page.getByRole("button", { name: "Generate SVG", exact: true }).click();
+  const panel = page.getByRole("region", { name: "Generate SVG" });
+  await panel.getByLabel("Image name").fill(name);
+  await panel.getByLabel("Drawing brief").fill("A simple warm room with a tall wooden door.");
+  await panel.getByLabel(/Named object marks/).fill("door");
+  await page.route("**/api/asset-library/generations", async route => {
+    posted++;
+    const input = route.request().postDataJSON();
+    generationId = input.generationOperationId;
+    expect(input.brief).toBe("A simple warm room with a tall wooden door.");
+    const result = await route.fetch();
+    expect(result.ok(), await result.text()).toBeTruthy();
+    const receipt = await result.json();
+    expect(receipt.outcome.state).toBe("committed");
+    accepted = receipt.outcome.asset.catalogId;
+    await route.abort();
+  });
+  await panel.getByRole("button", { name: "Review generation" }).click();
+  await expect(panel.getByText(/Confirmation makes a model request/)).toBeVisible();
+  expect(posted).toBe(0);
+  await expect(panel.getByText("Shared library on this computer").filter({ visible: true })).toBeVisible();
+  await panel.getByRole("button", { name: "Confirm and generate" }).click();
+  await expect(panel.getByRole("alert")).toContainText("result is unknown");
+  await page.getByRole("link", { name: "Studio", exact: true }).click();
+  await expect(page).toHaveURL(/\/assets$/);
+  await panel.getByRole("button", { name: "Check status" }).click();
+
+  await expect(page.getByRole("status").filter({ hasText: "Generated image saved to the library" })).toBeVisible();
+  const detail = page.getByRole("region", { name });
+  await expect(detail.getByRole("listitem")).toHaveText("door");
+  await expect(detail.getByRole("img")).toHaveAttribute("src", `/api/assets/${accepted}`);
+  await expect.poll(() => detail.getByRole("img").evaluate(img => (img as HTMLImageElement).naturalWidth)).toBe(640);
+  expect(posted).toBe(1);
+  const status = await request.get(`/api/asset-library/generations/${generationId}`);
+  expect((await status.json()).outcome.asset.catalogId).toBe(accepted);
+  const image = await request.get(`/api/assets/${accepted}`);
+  expect(image.headers()["content-type"]).toBe("image/svg+xml");
+  expect(image.headers()["content-security-policy"]).toContain("sandbox");
+  expect(await image.text()).toContain("<rect");
+  const index = await request.get("/api/asset-library/search", { params: { collection: "shared", q: name } });
+  expect((await index.json()).items.map((item: { catalogId: string }) => item.catalogId)).toEqual([accepted]);
+});

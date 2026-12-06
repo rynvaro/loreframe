@@ -9,6 +9,7 @@ import type {
   LibraryPage,
   LibraryQuery,
   FrozenAssetUpload,
+  GenerationStatus,
   CapabilitySet,
   CreatorMessageResponse,
   CreatorSession,
@@ -96,6 +97,20 @@ function isAssetReceipt(value: unknown, requestId: string, workId?: string, expe
   return typeof catalogId === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(catalogId) &&
     (!expectedCatalogId || catalogId === expectedCatalogId) && isRecord(scope) &&
     (scope.kind === "shared" || (!!workId && scope.kind === "story" && scope.workId === workId));
+}
+
+function isGenerationReceipt(value: unknown, id: string, workId?: string): boolean {
+  if (!isRecord(value) || value.generationOperationId !== id || !isRecord(value.destination) || !isRecord(value.outcome)) return false;
+  const { destination, outcome } = value;
+  if (workId ? destination.kind !== "story" || destination.workId !== workId : destination.kind !== "shared") return false;
+  switch (outcome.state) {
+    case "cancelled": return true;
+    case "pending": return outcome.attempt === "active" || outcome.attempt === "inactive";
+    case "committed":
+      return isAssetReceipt({ requestId: id, asset: outcome.asset }, id, workId) &&
+        isRecord(outcome.asset) && outcome.asset.source === "generated";
+    default: return false;
+  }
 }
 
 export function assetLibraryBase(workId?: string): string {
@@ -400,6 +415,19 @@ export class LoreFrameClient {
   shareAsset(request: FrozenRequest, catalogId: string): Promise<{ requestId: string; asset: LibraryAsset }> {
     return this.transport.send(request, request.method, request.url, request.body, {
       validate: value => isAssetReceipt(value, request.requestId, undefined, catalogId),
+    });
+  }
+
+  generateAsset(request: FrozenRequest, workId?: string): Promise<GenerationStatus> {
+    return this.transport.send(request, request.method, request.url, request.body, {
+      validate: value => isGenerationReceipt(value, request.requestId, workId),
+    });
+  }
+
+  generationStatus(operationId: string, workId?: string): Promise<GenerationStatus> {
+    const url = `${assetLibraryBase(workId)}/generations/${encodeURIComponent(operationId)}`;
+    return this.transport.send(null, "GET", url, undefined, {
+      validate: value => isGenerationReceipt(value, operationId, workId),
     });
   }
 

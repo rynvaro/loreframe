@@ -28,6 +28,10 @@ type uploadResult struct {
 }
 
 func configuredAssetServer(t *testing.T, dbPath string) (*storage.Store, http.Handler) {
+	return configuredAssetGenerator(t, dbPath, nil, nil)
+}
+
+func configuredAssetGenerator(t *testing.T, dbPath string, produce assets.VectorProducer, authorize assets.AuthorizeGenerationSession) (*storage.Store, http.Handler) {
 	t.Helper()
 	ctx := context.Background()
 	catalog, err := assets.Load(filepath.Join("..", "..", "assets", "catalog.json"))
@@ -47,7 +51,7 @@ func configuredAssetServer(t *testing.T, dbPath string) (*storage.Store, http.Ha
 	if err != nil {
 		t.Fatal(err)
 	}
-	return store, NewServerWithOptions(svc, catalog, store.DB(), []string{"localhost:8080"}, ServerOptions{Library: lib}).Handler()
+	return store, NewServerWithOptions(svc, catalog, store.DB(), []string{"localhost:8080"}, ServerOptions{Library: lib, Generator: assets.NewGenerator(lib, produce, authorize, nil)}).Handler()
 }
 
 func assetCall(handler http.Handler, method, path, ct, origin string, body []byte) *httptest.ResponseRecorder {

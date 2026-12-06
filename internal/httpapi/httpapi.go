@@ -59,6 +59,7 @@ type Server struct {
 	svc              *work.WorkService
 	catalog          *assets.Catalog
 	library          *assets.Library
+	generator        *assets.Generator
 	assetUpload      chan struct{}
 	db               *sql.DB
 	allowedHosts     map[string]bool
@@ -162,6 +163,9 @@ func (s *Server) routes() {
 		s.mux.HandleFunc("/api/works/{work}/asset-library/items/{id}/image", s.handleStoryAssetImage)
 		s.mux.HandleFunc("/api/works/{work}/asset-library/items/{id}/share", s.handleAssetShare)
 		s.mux.HandleFunc("/api/works/{work}/asset-library/uploads", s.handleAssetUpload)
+	}
+	if s.generator != nil {
+		s.registerGenerationRoutes()
 	}
 	s.registerSessionRoutes()
 	s.mux.HandleFunc("/", s.handleUnknown)

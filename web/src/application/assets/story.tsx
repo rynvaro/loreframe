@@ -4,7 +4,7 @@ import type { Navigation } from "../navigation";
 import { useAssetCopy } from "./copy";
 
 export function StoryCollection({ client, value, disabled, onSelect }: {
-  client: LoreFrameClient; value: string; disabled: boolean; onSelect: (id: string) => void;
+  client: LoreFrameClient; value: string; disabled: boolean; onSelect: (id: string, title: string) => void;
 }) {
   const copy = useAssetCopy();
   const [works, setWorks] = useState<WorkSummary[]>([]);
@@ -25,7 +25,7 @@ export function StoryCollection({ client, value, disabled, onSelect }: {
   }, [client, request]);
 
   return <div className="lf-library-fields">
-    <label>{copy.chooseStory}<select value={value} disabled={disabled || !works.length} onChange={e => onSelect(e.target.value)}>
+    <label>{copy.chooseStory}<select value={value} disabled={disabled || !works.length} onChange={e => onSelect(e.target.value, e.target.selectedOptions[0]?.text ?? "")}>
       <option value="">{copy.chooseStoryFirst}</option>
       {works.map(work => <option key={work.workId} value={work.workId}>{work.title}</option>)}
     </select></label>
