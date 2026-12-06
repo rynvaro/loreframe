@@ -233,16 +233,21 @@ func (s *Store) revalidate(ctx context.Context, tx *sql.Tx, workID string, def *
 	if def == nil {
 		return work.NewRepositoryError(work.CodeInvalidInput, "definition is required")
 	}
+	catalog := s.transactionCatalog(ctx, tx, workID)
+	if err := work.Validate(def, catalog); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Store) transactionCatalog(ctx context.Context, tx *sql.Tx, workID string) work.Catalog {
 	catalog := s.catalog
 	if scoped, ok := catalog.(interface {
 		CatalogInTransaction(context.Context, *sql.Tx, string) work.Catalog
 	}); ok {
 		catalog = scoped.CatalogInTransaction(ctx, tx, workID)
 	}
-	if err := work.Validate(def, catalog); err != nil {
-		return err
-	}
-	return nil
+	return catalog
 }
 
 // CreateWork inserts a work and its first revision in one
@@ -285,36 +290,43 @@ func (s *Store) CreateWork(ctx context.Context, in work.CreateWorkRequest) (*wor
 				return nil
 			}
 		}
-		if err := s.revalidate(ctx, tx, "", in.Definition); err != nil {
-			return err
-		}
-		workID, err := newID("work_")
-		if err != nil {
-			return err
-		}
-		revID, err := newID("rev_")
-		if err != nil {
-			return err
-		}
-		now := s.nowMillis()
-		if _, err := tx.ExecContext(ctx,
-			"INSERT INTO works (id, head_revision_id, created_at, updated_at) VALUES (?, ?, ?, ?)",
-			workID, revID, now, now); err != nil {
-			return s.mapError(err)
-		}
-		if _, err := tx.ExecContext(ctx,
-			"INSERT INTO work_revisions (id, work_id, parent_revision_id, definition_json, change_source, request_id, request_hash, created_at) VALUES (?, ?, NULL, ?, 'create', ?, ?, ?)",
-			revID, workID, defJSON, nullString(in.RequestID), nullString(in.RequestHash), now); err != nil {
-			return s.mapError(err)
-		}
-		outWork = &work.Work{ID: workID, HeadRevisionID: revID, CreatedAt: millisToTime(now), UpdatedAt: millisToTime(now)}
-		outRev = &work.Revision{ID: revID, WorkID: workID, Definition: in.Definition,
-			Source: work.ChangeSourceCreate, RequestID: in.RequestID, RequestHash: in.RequestHash, CreatedAt: millisToTime(now)}
-		return nil
+		var err error
+		outWork, outRev, err = s.insertInitialWork(ctx, tx, in, defJSON)
+		return err
 	})
 	if err != nil {
 		return nil, nil, err
 	}
+	return outWork, outRev, nil
+}
+
+// insertInitialWork is shared by direct creation and atomic draft conversion.
+func (s *Store) insertInitialWork(ctx context.Context, tx *sql.Tx, in work.CreateWorkRequest, defJSON []byte) (*work.Work, *work.Revision, error) {
+	if err := s.revalidate(ctx, tx, "", in.Definition); err != nil {
+		return nil, nil, err
+	}
+	workID, err := newID("work_")
+	if err != nil {
+		return nil, nil, err
+	}
+	revID, err := newID("rev_")
+	if err != nil {
+		return nil, nil, err
+	}
+	now := s.nowMillis()
+	if _, err := tx.ExecContext(ctx,
+		"INSERT INTO works (id, head_revision_id, created_at, updated_at) VALUES (?, ?, ?, ?)",
+		workID, revID, now, now); err != nil {
+		return nil, nil, s.mapError(err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		"INSERT INTO work_revisions (id, work_id, parent_revision_id, definition_json, change_source, request_id, request_hash, created_at) VALUES (?, ?, NULL, ?, 'create', ?, ?, ?)",
+		revID, workID, defJSON, nullString(in.RequestID), nullString(in.RequestHash), now); err != nil {
+		return nil, nil, s.mapError(err)
+	}
+	outWork := &work.Work{ID: workID, HeadRevisionID: revID, CreatedAt: millisToTime(now), UpdatedAt: millisToTime(now)}
+	outRev := &work.Revision{ID: revID, WorkID: workID, Definition: in.Definition,
+		Source: work.ChangeSourceCreate, RequestID: in.RequestID, RequestHash: in.RequestHash, CreatedAt: millisToTime(now)}
 	return outWork, outRev, nil
 }
 

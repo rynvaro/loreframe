@@ -18,6 +18,7 @@ import (
 	"github.com/rynvaro/loreframe/internal/agent"
 	"github.com/rynvaro/loreframe/internal/assets"
 	"github.com/rynvaro/loreframe/internal/player"
+	"github.com/rynvaro/loreframe/internal/storydraft"
 	"github.com/rynvaro/loreframe/internal/work"
 )
 
@@ -88,6 +89,7 @@ type ServerOptions struct {
 	WebDir     string
 	Library    *assets.Library
 	Generator  *assets.Generator
+	Drafts     storydraft.Repository
 }
 
 // NewServerWithOptions builds a Server with the session services
@@ -106,6 +108,7 @@ func NewServerWithOptions(svc *work.WorkService, catalog *assets.Catalog, db *sq
 	}
 	s := &Server{
 		svc:              svc,
+		drafts:           opts.Drafts,
 		catalog:          catalog,
 		library:          opts.Library,
 		generator:        opts.Generator,

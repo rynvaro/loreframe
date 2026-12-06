@@ -249,6 +249,7 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		Library:    library,
 		Generator:  assets.NewGenerator(library, produce, authorize, gate.TryAcquireRun),
 		WebDir:     cfg.WebDir,
+		Drafts:     store,
 	})
 	// The idle sweeper reclaims idle sessions from both services
 	// once a minute. It runs on its own child context and is

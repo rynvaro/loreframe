@@ -158,17 +158,9 @@ func (s *WorkService) CreateWork(ctx context.Context, in CreateWorkInput) (*Work
 	if err := requireRequestID(in.RequestID); err != nil {
 		return nil, nil, err
 	}
-	if in.Title == "" {
-		return nil, nil, NewRepositoryError(CodeInvalidInput, "title is required")
-	}
-	if in.CharacterName == "" {
-		return nil, nil, NewRepositoryError(CodeInvalidInput, "character name is required")
-	}
-	if in.CharacterPersona == "" {
-		return nil, nil, NewRepositoryError(CodeInvalidInput, "character persona is required")
-	}
-	if in.OpeningText == "" {
-		return nil, nil, NewRepositoryError(CodeInvalidInput, "opening text is required")
+	def, err := BuildInitialDefinition(in)
+	if err != nil {
+		return nil, nil, err
 	}
 	// The fingerprint covers the normalized create input; computing
 	// it needs no validation or database access, so the replay
@@ -189,6 +181,27 @@ func (s *WorkService) CreateWork(ctx context.Context, in CreateWorkInput) (*Work
 	} else if w != nil {
 		return w, rev, nil
 	}
+	if err := Validate(def, s.catalog); err != nil {
+		return nil, nil, err
+	}
+	return s.repo.CreateWork(ctx, CreateWorkRequest{Definition: def, RequestID: in.RequestID, RequestHash: hash})
+}
+
+// BuildInitialDefinition assembles the same chat-only definition for direct
+// creation and draft confirmation. The storage transaction validates catalog references.
+func BuildInitialDefinition(in CreateWorkInput) (*WorkDefinition, error) {
+	if in.Title == "" {
+		return nil, NewRepositoryError(CodeInvalidInput, "title is required")
+	}
+	if in.CharacterName == "" {
+		return nil, NewRepositoryError(CodeInvalidInput, "character name is required")
+	}
+	if in.CharacterPersona == "" {
+		return nil, NewRepositoryError(CodeInvalidInput, "character persona is required")
+	}
+	if in.OpeningText == "" {
+		return nil, NewRepositoryError(CodeInvalidInput, "opening text is required")
+	}
 	// AvatarAssetID is a work-local asset key, not a catalog ID: an
 	// approved avatar adds an Assets entry that the character points
 	// to. Validation resolves the entry against the catalog.
@@ -198,7 +211,7 @@ func (s *WorkService) CreateWork(ctx context.Context, in CreateWorkInput) (*Work
 		avatarKey = "avatar"
 		assets["avatar"] = AssetRef{Kind: "image", CatalogID: in.AvatarCatalogID}
 	}
-	def := &WorkDefinition{
+	return &WorkDefinition{
 		SchemaVersion: CurrentSchemaVersion,
 		Title:         in.Title,
 		Characters: map[string]Character{
@@ -217,11 +230,7 @@ func (s *WorkService) CreateWork(ctx context.Context, in CreateWorkInput) (*Work
 		Actions:   map[string]Action{},
 		Worldbook: map[string]WorldbookEntry{},
 		Assets:    assets,
-	}
-	if err := Validate(def, s.catalog); err != nil {
-		return nil, nil, err
-	}
-	return s.repo.CreateWork(ctx, CreateWorkRequest{Definition: def, RequestID: in.RequestID, RequestHash: hash})
+	}, nil
 }
 
 // SaveManual stages and validates the operation batch from the exact

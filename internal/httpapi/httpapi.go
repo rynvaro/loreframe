@@ -15,6 +15,7 @@ import (
 	"github.com/rynvaro/loreframe/internal/agent"
 	"github.com/rynvaro/loreframe/internal/assets"
 	"github.com/rynvaro/loreframe/internal/player"
+	"github.com/rynvaro/loreframe/internal/storydraft"
 	"github.com/rynvaro/loreframe/internal/work"
 )
 
@@ -57,6 +58,7 @@ var errResponseTooLarge = errors.New("httpapi: response exceeds the size limit")
 // empty means the UI is disabled while the API keeps working.
 type Server struct {
 	svc              *work.WorkService
+	drafts           storydraft.Repository
 	catalog          *assets.Catalog
 	library          *assets.Library
 	generator        *assets.Generator
@@ -168,6 +170,9 @@ func (s *Server) routes() {
 		s.registerGenerationRoutes()
 	}
 	s.registerSessionRoutes()
+	if s.drafts != nil {
+		s.registerStoryDraftRoutes()
+	}
 	s.mux.HandleFunc("/", s.handleUnknown)
 }
 
