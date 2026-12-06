@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { choosePreference, revealWorkLink } from "./shell-helpers";
 
 async function fillOpening(page: Page, title: string) {
@@ -90,6 +90,45 @@ test("bundled Assets retries read-only and cannot create works or sessions", asy
   await page.reload();
   await expect(page.getByRole("heading", { name: "bookshop_v1" })).toBeVisible();
   expect(writes).toHaveLength(0);
+});
+
+test("phone chrome keeps 44px touch targets in both locales without horizontal overflow", async ({ page }) => {
+  const width = 320;
+  await page.setViewportSize({ width, height: 640 });
+  await page.goto("/");
+
+  async function expectTouchTarget(target: Locator) {
+    await expect(target).toBeVisible();
+    const box = (await target.boundingBox())!;
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+  }
+
+  for (const [lang, navName, preferenceName] of [
+    ["en-US", "Application navigation", "Preferences"],
+    ["zh-CN", "应用导航", "偏好设置"],
+  ] as const) {
+    await expect(page.locator("html")).toHaveAttribute("lang", lang);
+    const nav = page.getByRole("navigation", { name: navName });
+    const trigger = page.getByRole("button", { name: preferenceName, exact: true });
+    await expectTouchTarget(page.getByRole("link", { name: "Loreframe", exact: true }));
+    await expect(nav.getByRole("link")).toHaveCount(3);
+    for (const link of await nav.getByRole("link").all()) await expectTouchTarget(link);
+    await expectTouchTarget(trigger);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+
+    await trigger.click();
+    const preferences = page.getByRole("dialog", { name: preferenceName });
+    await expect(preferences.getByRole("combobox")).toHaveCount(2);
+    for (const select of await preferences.getByRole("combobox").all()) await expectTouchTarget(select);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    if (lang === "en-US") await preferences.getByLabel("Language").selectOption("zh-CN");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "偏好设置", exact: true })).toBeFocused();
+  }
 });
 
 for (const [width, height, lang, theme] of [

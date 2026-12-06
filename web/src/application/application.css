@@ -204,10 +204,24 @@
 @media (max-width: 39rem) {
   .lf-product-brand[aria-label="Loreframe"] span, .lf-preference-trigger span { display: none; }
   .lf-app-links { gap: .25rem; font-size: .88rem; }
+  .lf-product-brand[aria-label="Loreframe"], .lf-app-links a, .lf-preference-trigger {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+    justify-content: center;
+  }
+  .lf-preferences select {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
   .lf-story-grid, .lf-shelf-hero, .lf-create-story { grid-template-columns: minmax(0, 1fr); }
   .lf-shelf-art { display: none; }
   .lf-studio-shelf .lf-shelf-card { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); padding: .4rem; align-items: start; }
   .lf-studio-shelf .lf-shelf-cover { aspect-ratio: 1; margin: .4rem; border-radius: var(--lf-radius-small); }
   .lf-studio-shelf .lf-shelf-cover svg { width: 1.5rem; }
   .lf-studio-shelf .lf-shelf-card-body { padding: .4rem; }
+}
+@media (max-width: 22rem) {
+  .lf-product-bar { padding-inline: .5rem; gap: .25rem; }
+  .lf-app-links { gap: .125rem; }
+  .lf-app-links a { padding-inline: .2rem; }
 }
