@@ -223,6 +223,8 @@ type creatorStaging struct {
 	catalog       *assets.Catalog
 	workID        string
 	revisionID    string
+	choiceID      string
+	choiceRole    string
 	catalogBudget creatorCatalogBudget
 	candidate     *stagedCandidate
 	attempts      int
@@ -707,6 +709,9 @@ func (e proposeChangesExecutor) Execute(ctx context.Context, call domain.ToolCal
 			note.rejected(err)
 		}
 		return "", publicRejection(err)
+	}
+	if st.choiceID != "" && !usesChosenAsset(st.base, cand, st.choiceID, st.choiceRole) {
+		return "", &tool.PublicError{Message: "use the creator's exact selected catalog image in the requested visual role; do not substitute another image"}
 	}
 	diff, err := work.ComputeDiff(st.base, cand)
 	if err != nil {

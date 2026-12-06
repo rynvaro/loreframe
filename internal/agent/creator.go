@@ -93,12 +93,13 @@ func NewCreatorService(runtime *Runtime, works *work.WorkService, repo work.Repo
 // request identity and the author's instruction. Selection is optional
 // and, when present, names the resource the instruction is about.
 type CreatorMessageRequest struct {
-	SessionID      string
-	WorkID         string
-	BaseRevisionID string
-	RequestID      string
-	Input          string
-	Selection      *work.CreatorSelection
+	SessionID           string
+	WorkID              string
+	BaseRevisionID      string
+	RequestID           string
+	Input               string
+	Selection           *work.CreatorSelection
+	verifiedAssetChoice bool
 }
 
 // CreatorOutcomeKind distinguishes what a completed Run produced.
@@ -122,12 +123,14 @@ const (
 // original Run's text is not retained. Proposal is set only for
 // proposal_saved.
 type CreatorOutcome struct {
-	Ref        domain.RunRef
-	RunStatus  domain.RunStatus
-	Kind       CreatorOutcomeKind
-	Reply      string
-	Proposal   *work.Proposal
-	Diagnostic string
+	Ref                domain.RunRef
+	RunStatus          domain.RunStatus
+	Kind               CreatorOutcomeKind
+	Reply              string
+	Proposal           *work.Proposal
+	Diagnostic         string
+	AssetChoices       []CreatorAssetChoice
+	choiceBaseRevision string
 }
 
 // CreatorError is a typed creator failure. Code is one of the D7
@@ -233,6 +236,10 @@ func (s *CreatorService) SendMessageRetained(ctx context.Context, req CreatorMes
 		}, nil, nil
 	}
 
+	if req.Selection != nil && req.Selection.AnswerRunID != "" && !req.verifiedAssetChoice {
+		return nil, nil, unavailableAssetChoice()
+	}
+
 	// The named base must be the current saved head (D7 §7). A
 	// historical revision is loadable but never editable: admitting
 	// it would spend a paid Run on a base the host will refuse to
@@ -273,6 +280,13 @@ func (s *CreatorService) SendMessageRetained(ctx context.Context, req CreatorMes
 
 	staging := newCreatorStaging(rev.Definition, s.catalog)
 	staging.workID, staging.revisionID = req.WorkID, req.BaseRevisionID
+	if req.verifiedAssetChoice {
+		chosen, err := s.catalog.AuthoringDetail(ctx, req.WorkID, req.Selection.ID)
+		if err != nil {
+			return nil, nil, unavailableAssetChoice()
+		}
+		staging.choiceID, staging.choiceRole = chosen.CatalogID, chosen.Role
+	}
 	if s.diagnostics != nil {
 		staging.proposalDiagnostics = &creatorProposalDiagnostics{}
 	}
@@ -435,7 +449,8 @@ func (s *CreatorService) finalize(ctx context.Context, req CreatorMessageRequest
 			if encodedCreatorReplyBytes(reply) > MaxCreatorFinalTextEncodedBytes {
 				return nil, creatorError(player.CodeCapacityExceeded, "creator reply exceeds the returnable size limit", snap.Ref, snap.Status)
 			}
-			return &CreatorOutcome{Ref: snap.Ref, RunStatus: snap.Status, Kind: CreatorOutcomeAnswer, Reply: reply}, nil
+			return &CreatorOutcome{Ref: snap.Ref, RunStatus: snap.Status, Kind: CreatorOutcomeAnswer, Reply: reply,
+				AssetChoices: s.assetChoices(ctx, req.WorkID, snap), choiceBaseRevision: req.BaseRevisionID}, nil
 		}
 		if result == nil || result.Failure != nil {
 			// The reply is never published for a failed
@@ -515,6 +530,9 @@ func validateCreatorMessageRequest(req CreatorMessageRequest) error {
 		return creatorError("invalid_input", "selection kind is unknown", empty, "")
 	case req.Selection != nil && !work.ValidID(req.Selection.ID):
 		return creatorError("invalid_input", "selection id is invalid", empty, "")
+	case req.Selection != nil && req.Selection.AnswerRunID != "" &&
+		(req.Selection.Kind != "catalog_asset" || len(req.Selection.AnswerRunID) > 128):
+		return unavailableAssetChoice()
 	case req.Selection != nil && req.Selection.Kind == "element" && req.Selection.ParentPageID == "":
 		return creatorError("invalid_input", "element selection requires a parent page", empty, "")
 	case req.Selection != nil && req.Selection.Kind != "element" && req.Selection.ParentPageID != "":
@@ -560,6 +578,9 @@ func creatorInstructions(workID, baseRevisionID string, selection *work.CreatorS
 	fmt.Fprintf(&b, "You are editing work %s from base revision %s.", workID, baseRevisionID)
 	if selection != nil && selection.Kind != "" {
 		fmt.Fprintf(&b, " The author's instruction is about the %s %q", selection.Kind, selection.ID)
+		if selection.AnswerRunID != "" {
+			b.WriteString(" The creator explicitly chose this exact catalog image. Use it in the requested visual role. Do not substitute another image.")
+		}
 		if selection.ParentPageID != "" {
 			fmt.Fprintf(&b, " on page %q", selection.ParentPageID)
 		}

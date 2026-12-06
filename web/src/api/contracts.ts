@@ -270,6 +270,13 @@ export interface RunRef {
   runId: string;
 }
 
+export interface CreatorAssetChoice {
+  catalogId: string;
+  name: string;
+  style?: string;
+  imageUrl: string;
+}
+
 export interface CreatorMessageResponse {
   runRef: RunRef;
   runStatus: string;
@@ -278,12 +285,14 @@ export interface CreatorMessageResponse {
   proposalId?: string;
   proposalStatus?: string;
   diagnostic?: string;
+  assetChoices?: CreatorAssetChoice[];
 }
 
 export interface CreatorSelection {
   kind?: string;
   id?: string;
   parentPageId?: string;
+  answerRunId?: string;
 }
 
 export interface PlayStartResult {
@@ -443,7 +452,10 @@ export type LibraryCard = {
   hasAnchors: boolean; imageUrl: string;
 };
 export type LibraryAsset = LibraryCard & { digest: string; anchors: Record<string, AssetRegion> };
-export type LibraryQuery = { collection?: LibraryCollection; workId?: string; q?: string; role?: AssetRole; category?: string; style?: string; cursor?: string };
+type LibraryFilters = { q?: string; role?: AssetRole; category?: string; style?: string; cursor?: string };
+export type GlobalLibraryQuery = LibraryFilters & { workId?: undefined; collection?: Exclude<LibraryCollection, "story"> };
+export type WorkLibraryQuery = LibraryFilters & { workId: string; collection?: LibraryCollection | "available" };
+export type LibraryQuery = GlobalLibraryQuery | WorkLibraryQuery;
 export type LibraryPage = {
   items: LibraryCard[];
   facets: Record<"roles" | "categories" | "styles", { value: string; count: number }[]>;

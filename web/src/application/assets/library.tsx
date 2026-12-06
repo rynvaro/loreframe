@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiError, type AssetRole, type LibraryAsset, type LibraryCard, type LibraryCollection, type LibraryPage, type LibraryQuery, type LoreFrameClient } from "../../api";
+import { ApiError, type AssetRole, type LibraryAsset, type GlobalLibraryQuery, type LibraryCollection, type LibraryPage, type LoreFrameClient } from "../../api";
 import type { Navigation } from "../navigation";
 import { useLocale } from "../locale";
+import { AssetCard } from "./card";
 import { MarkedImage } from "./annotation";
 import { roles, useAssetCopy } from "./copy";
 import { AssetUpload } from "./upload";
@@ -71,7 +72,7 @@ export function AssetLibrary({ client, navigation }: { client: LoreFrameClient; 
   const copy = useAssetCopy();
   const generationCopy = useGenerationCopy();
   const { copy: appCopy } = useLocale();
-  const [query, setQuery] = useState<LibraryQuery>({ collection: "system" });
+  const [query, setQuery] = useState<Omit<GlobalLibraryQuery, "collection" | "workId"> & { collection: LibraryCollection; workId?: string }>({ collection: "system" });
   const [page, setPage] = useState<LibraryPage | null>(null);
   const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
   const [refresh, setRefresh] = useState(0);
@@ -89,9 +90,11 @@ export function AssetLibrary({ client, navigation }: { client: LoreFrameClient; 
   const collectionTrigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (!hasCollection) return;
+    if (query.collection === "story" && !workId) return;
     let active = true;
-    void client.searchLibrary(query).then(next => {
+    void client.searchLibrary(workId
+      ? { ...query, collection: "story", workId }
+      : { ...query, collection: query.collection === "shared" ? "shared" : "system", workId: undefined }).then(next => {
       if (!active) return;
       setPage(prev => query.cursor && prev ? { ...next, items: [...prev.items, ...next.items] } : next);
       setPhase("ready");
@@ -104,9 +107,9 @@ export function AssetLibrary({ client, navigation }: { client: LoreFrameClient; 
       } else setPhase("error");
     });
     return () => { active = false; };
-  }, [client, query, refresh, hasCollection]);
+  }, [client, query, refresh, workId]);
 
-  function change(fields: Partial<LibraryQuery>) {
+  function change(fields: Partial<typeof query>) {
     setPage(null);
     setPhase("loading");
     setQuery(prev => ({ ...prev, ...fields, cursor: undefined }));
@@ -209,18 +212,4 @@ export function AssetLibrary({ client, navigation }: { client: LoreFrameClient; 
       onClick={() => { setPhase("loading"); setQuery(prev => ({ ...prev, cursor: page.nextCursor })); }}>{copy.loadMore}</button>}
     </>}
   </section>;
-}
-
-export function AssetCard({ item, disabled = false, onSelect }: { item: LibraryCard; disabled?: boolean; onSelect: (trigger: HTMLButtonElement) => void }) {
-  return <li className="lf-shelf-card">
-    <div className="lf-catalog-preview">
-      <img src={item.imageUrl} alt={item.description || ""} loading="lazy" />
-    </div>
-    <div className="lf-shelf-card-body">
-      <h3><button type="button" className="lf-product-button" disabled={disabled} onClick={event => onSelect(event.currentTarget)}>
-        {item.name || item.catalogId}
-      </button></h3>
-      <p>{[item.category, item.style, `${item.width} × ${item.height}`].filter(Boolean).join(" · ")}</p>
-    </div>
-  </li>;
 }

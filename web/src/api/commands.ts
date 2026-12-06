@@ -1,5 +1,5 @@
 // Endpoint-specific factories bind one request ID to one exact payload.
-import type { CreatorSelection } from "./contracts";
+import type { CreatorMessageResponse, CreatorSelection } from "./contracts";
 import { freezeJson, freezeRaw, newRequestId, type FrozenRequest } from "./request";
 
 /** Build a create-work frozen request (stable requestId, exact body). */
@@ -73,6 +73,24 @@ export function freezeCreatorMessage(
       ...(selection ? { selection } : {}),
     },
   );
+}
+
+/** Freeze a separate explicit follow-up to the original creator brief. */
+export function freezeCreatorAssetChoice(
+  sessionId: string,
+  baseRevisionId: string,
+  input: string,
+  answer: CreatorMessageResponse,
+  catalogId: string,
+): FrozenRequest {
+  if (answer.outcome !== "answer" || answer.runStatus !== "completed" ||
+      answer.runRef.sessionId !== sessionId || !answer.runRef.runId ||
+      !answer.assetChoices?.some(choice => choice.catalogId === catalogId)) {
+    throw new Error("Asset choice is not in this completed Creator answer.");
+  }
+  return freezeCreatorMessage(sessionId, baseRevisionId, input, {
+    kind: "catalog_asset", id: catalogId, answerRunId: answer.runRef.runId,
+  });
 }
 
 /** Build a play-session creation frozen request. */

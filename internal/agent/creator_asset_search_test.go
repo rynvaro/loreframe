@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/rynvaro/axiom/domain"
+	"github.com/rynvaro/loreframe/internal/admission"
 	"github.com/rynvaro/loreframe/internal/assets"
 	"github.com/rynvaro/loreframe/internal/storage"
 	"github.com/rynvaro/loreframe/internal/work"
@@ -84,6 +85,7 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 	warm := f.upload(t, ctx, amber.WorkID, "Amber-lantern", category, "Warm illustration")
 	pixel := f.upload(t, ctx, "", "Pixel-lantern", category, "Pixel art")
 	hidden := f.upload(t, ctx, blue.WorkID, "Foreign-ink", category, "Ink wash")
+	unoffered := f.upload(t, ctx, "", "Unrelated-background", "town square", "Flat")
 
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req wireRequest
@@ -109,13 +111,19 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 				reply = sseToolCallAnswer("exact-selected", ToolReadResource,
 					fmt.Sprintf(`{"kind":"catalog_asset","id":%q}`, pixel.CatalogID))
 			case 1:
+				proposedID := pixel.CatalogID
+				if strings.HasPrefix(req.lastUserText(), "Use the pixel room but fixture substitutes") {
+					proposedID = warm.CatalogID
+				}
 				reply = sseToolCallAnswer("propose-room", ToolProposeChanges,
 					fmt.Sprintf(`{"operations":[
 						{"op":"upsert_asset","id":"chosen_art","asset":{"kind":"image","catalogId":%q}},
 						{"op":"upsert_page","id":"room","page":{"title":"Sitting room","layout":{"kind":"scene","backgroundAssetId":"chosen_art","aspectRatio":2}}},
 						{"op":"upsert_action","id":"leave","action":{"effects":[{"kind":"navigate","pageId":"chat"}]}},
-						{"op":"upsert_element","pageId":"room","element":{"id":"door","kind":"hotspot","label":"Return","actionId":"leave","rect":{"x":0.1,"y":0.1,"width":0.3,"height":0.6}}}
-					]}`, pixel.CatalogID))
+						{"op":"upsert_element","pageId":"room","element":{"id":"door","kind":"hotspot","label":"Return","actionId":"leave","rect":{"x":0.1,"y":0.1,"width":0.3,"height":0.6}}},
+						{"op":"upsert_asset","id":"independent_art","asset":{"kind":"image","catalogId":%q}},
+						{"op":"upsert_page","id":"second_room","page":{"title":"Warm room","layout":{"kind":"scene","backgroundAssetId":"independent_art","aspectRatio":2}}}
+					]}`, proposedID, warm.CatalogID))
 			default:
 				reply = sseTextAnswer("Proposed the pixel room using its door mark.")
 			}
@@ -141,9 +149,25 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	manager, err := NewCreatorSessions(creator, rt, admission.NewGate(admission.Config{}), nil, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := manager.Create(ctx, amber.WorkID, "amber-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherSession, err := manager.Create(ctx, amber.WorkID, "other-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := func(req CreatorMessageRequest) (*CreatorOutcome, error) {
+		return manager.SendMessage(ctx, req.SessionID, CreatorMessageInput{WorkID: req.WorkID,
+			BaseRevisionID: req.BaseRevisionID, RequestID: req.RequestID, Input: req.Input, Selection: req.Selection})
+	}
 	send := func(req CreatorMessageRequest) (*CreatorOutcome, map[string]domain.ToolResult) {
 		t.Helper()
-		res, err := creator.SendMessage(ctx, req)
+		res, err := wire(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -159,7 +183,7 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 		}
 		return res, tools
 	}
-	query := CreatorMessageRequest{SessionID: "creative-session", RequestID: "find-rooms", WorkID: amber.WorkID,
+	query := CreatorMessageRequest{SessionID: session, RequestID: "find-rooms", WorkID: amber.WorkID,
 		BaseRevisionID: amber.ID, Input: "Find a sitting room; I have not picked a style yet."}
 	out, results := send(query)
 	if out.Kind != CreatorOutcomeAnswer || out.Proposal != nil || out.Reply != "Choose Warm illustration or Pixel art." {
@@ -179,10 +203,39 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 		t.Fatalf("clarification created a proposal: %+v %v", replay, err)
 	}
 
+	if len(out.AssetChoices) != 2 || out.AssetChoices[0].CatalogID != warm.CatalogID ||
+		out.AssetChoices[0].ImageURL != warm.ImageURL || out.AssetChoices[1].CatalogID != pixel.CatalogID {
+		t.Fatalf("missing or ungrounded answer cards: %+v", out.AssetChoices)
+	}
+	answerRunID := out.Ref.RunID
+	replayed, err := wire(query)
+	if err != nil || replayed.Ref.RunID != answerRunID || len(replayed.AssetChoices) != 2 {
+		t.Fatalf("answer replay lost its choices: %+v / %v", replayed, err)
+	}
+
+	fake := query
+	fake.RequestID = "forged-card"
+	fake.Selection = &work.CreatorSelection{Kind: "catalog_asset", ID: unoffered.CatalogID, AnswerRunID: answerRunID}
+	if _, err := wire(fake); !isCreatorError(err, "invalid_input") {
+		t.Fatalf("an authorized but unoffered card was accepted: %v", err)
+	}
+	fake.SessionID = otherSession
+	fake.Selection.ID = pixel.CatalogID
+	if _, err := wire(fake); !isCreatorError(err, "invalid_input") {
+		t.Fatalf("a card crossed sessions: %v", err)
+	}
+
 	follow := query
 	follow.RequestID = "choose-pixel"
-	follow.Input = "Use the pixel room and let the player leave through the marked door."
-	follow.Selection = &work.CreatorSelection{Kind: "catalog_asset", ID: pixel.CatalogID}
+	follow.Input = "Use the pixel room with its marked door, and add a separate room with warm art."
+	follow.Selection = &work.CreatorSelection{Kind: "catalog_asset", ID: pixel.CatalogID, AnswerRunID: answerRunID}
+	wrong := follow
+	wrong.RequestID = "fixture-substitution"
+	wrong.Input = "Use the pixel room but fixture substitutes a different background."
+	rejected, _ := send(wrong)
+	if rejected.Kind != CreatorOutcomeNoValidCandidate || rejected.Proposal != nil {
+		t.Fatalf("substituted the wrong image: %+v", rejected)
+	}
 	out, results = send(follow)
 	if out.Kind != CreatorOutcomeProposalSaved || out.Proposal == nil || results["exact-selected"].Failure != nil ||
 		!strings.Contains(results["exact-selected"].Text, pixel.CatalogID) ||
@@ -196,10 +249,14 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 		t.Fatalf("proposal did not use the chosen asset and verified door: %+v", room)
 	}
 
+	if def.Assets[def.Pages["second_room"].Layout.BackgroundAssetID].CatalogID != warm.CatalogID {
+		t.Fatal("the explicit choice must not prevent an independent background edit")
+	}
+
 	missing := query
-	missing.SessionID, missing.RequestID, missing.Input = "missing-session", "missing-request", "Find absent art"
+	missing.SessionID, missing.RequestID, missing.Input = otherSession, "missing-request", "Find absent art"
 	out, results = send(missing)
-	if out.Kind != CreatorOutcomeAnswer || out.Proposal != nil || !strings.Contains(out.Reply, "Upload") ||
+	if out.Kind != CreatorOutcomeAnswer || out.Proposal != nil || len(out.AssetChoices) != 0 || !strings.Contains(out.Reply, "Upload") ||
 		!strings.Contains(results["find-missing"].Text, `"items":[]`) {
 		t.Fatalf("missing results did not end in a real clarification: %+v / %+v", out, results)
 	}
@@ -207,6 +264,20 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 	if err != nil || head.HeadRevisionID != amber.ID {
 		t.Fatalf("discovery and selection must not mutate the saved head: %+v %v", head, err)
 	}
+	moved, err := f.works.SaveManual(ctx, work.SaveManualInput{WorkID: amber.WorkID, BaseRevisionID: amber.ID,
+		RequestID: "move-head", Operations: []work.Operation{{Op: work.OpSetTitle, Title: "New head"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	follow.RequestID = "old-card"
+	if _, err := wire(follow); !isCreatorError(err, "stale_revision") {
+		t.Fatalf("old card silently rebased: %v", err)
+	}
+	follow.BaseRevisionID = moved.ID
+	if _, err := wire(follow); !isCreatorError(err, "invalid_input") {
+		t.Fatalf("old card was accepted with a substituted revision: %v", err)
+	}
+
 }
 
 func TestCreatorCatalogBudgetCoversSearchAndAliases(t *testing.T) {
