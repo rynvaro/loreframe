@@ -7,7 +7,7 @@ import { useAssetCopy } from "./copy";
 type WorkAssetPickerProps = {
   client: LoreFrameClient;
   workId?: string;
-  role: AssetRole;
+  role?: AssetRole;
   disabled?: boolean;
   onSelect: (item: LibraryAsset) => void;
 };
@@ -102,7 +102,8 @@ function PickerPreview({ client, workId, catalogId, role, disabled, onSelect }: 
     let current = true;
     void client.libraryAsset(catalogId, workId).then(result => {
       if (!current) return;
-      if (result.catalogId !== catalogId || result.role !== role) setFailed(true);
+      if (result.catalogId !== catalogId || (role !== undefined && result.role !== role) ||
+          (result.scope.kind === "story" && result.scope.workId !== workId)) setFailed(true);
       else setAsset(result);
     }, () => { if (current) setFailed(true); });
     return () => { current = false; };

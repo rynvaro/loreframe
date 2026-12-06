@@ -117,7 +117,13 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
   }, []);
   const [view, setView] = useState<WorkspaceView>("create");
   const [phonePane, setPhonePane] = useState<"canvas" | "inspector">("canvas");
+  const [workspacePreviewSource, setWorkspacePreviewSource] = useState<PreviewChoice | null>(null);
   const [versionPreview, setVersionPreview] = useState<string | null>(null);
+  const [guidedScene, setGuidedScene] = useState<{ workGen: number; workId: string; revisionId: string; pageId?: string } | null>(null);
+  const guidedBackgroundRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (guidedScene) guidedBackgroundRef.current?.focus();
+  }, [guidedScene]);
   const [railExpanded, setRailExpanded] = useState(true);
   const historyRegion = useRef<HTMLDivElement>(null);
   const previewRegion = useRef<HTMLDivElement>(null);
@@ -147,6 +153,9 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
     clearConfirm();
     return true;
   }, [coordinator, clearConfirm]);
+  useEffect(() => {
+    setWorkspacePreviewSource(value => value?.kind === "proposal" ? value : null);
+  }, [head?.revisionId]);
   const onAdd = useCallback((kind: AddKind, pageId?: string, subtype?: ElementKind) => {
     coordinator.addResource(assets, kind, pageId, subtype);
   }, [assets, coordinator]);
@@ -213,6 +222,8 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
     setPlayRevisionId(null);
     setView("create");
     setVersionPreview(null);
+    setWorkspacePreviewSource(null);
+    setGuidedScene(null);
     setRailExpanded(true);
     setPhonePane("canvas");
     playEntryRef.current = null;
@@ -424,15 +435,23 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
     const alreadySelected = active && selectionKey(active) === selectionKey(next);
     if (!alreadySelected) onSelectResource(next);
     if (alreadySelected || coordinator.getSnapshot().selection === next) {
+      setGuidedScene(null);
       setView(next.kind === "action" || next.kind === "variable" || next.kind === "asset" ? "advanced" : "edit");
       setPhonePane("inspector");
     }
+  };
+  const openGuidedScene = (targetPageId?: string) => {
+    const current = coordinator.getSnapshot();
+    if (assetLockRef.current || current.editsBlocked || current.formInvalid || current.staleDraft ||
+        !current.openWorkId || !current.head) return;
+    setGuidedScene({ workGen: current.workGen, workId: current.openWorkId, revisionId: current.head.revisionId, pageId: targetPageId });
   };
   const addWorkspaceResource = (kind: AddKind, targetPageId?: string, subtype?: ElementKind) => {
     if (assetLockRef.current) return;
     const old = coordinator.getSnapshot().selection;
     onAdd(kind, targetPageId, subtype);
     if (old !== coordinator.getSnapshot().selection) {
+      setGuidedScene(null);
       setView(kind === "action" || kind === "variable" || kind === "asset" ? "advanced" : "edit");
       setPhonePane("inspector");
     }
@@ -440,9 +459,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
 
   const previewForPane: PreviewChoice =
     previewChoice ??
-    (head
-      ? { kind: "revision", revisionId: head.revisionId }
-      : { kind: "manual" });
+    (dirty || !head ? { kind: "manual" } : { kind: "revision", revisionId: head.revisionId });
 
   const proposalPanel =
         head && openWorkId ? (
@@ -565,7 +582,9 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
               onMore={() => void loadMoreProposals()}
             />);
   const advancedSelection = selection?.kind === "asset" || selection?.kind === "action" || selection?.kind === "variable";
-  const pageId = selection?.kind === "page" ? selection.id : selection?.kind === "element" ? selection.pageId : undefined;
+  const selectedPage = selection?.kind === "page" ? selection.id : selection?.kind === "element" ? selection.pageId : undefined;
+  const lostPage = !!selectedPage && !!workingDefinition && !workingDefinition.pages[selectedPage];
+  const pageId = lostPage ? workingDefinition?.entryPageId : selectedPage;
   const affectedPages = selectedProposal?.diff.changes.flatMap(change => {
     const id = change.kind === "page" ? change.id : change.pageId;
     return id && selectedProposal.candidate.pages[id] ? [id] : [];
@@ -574,9 +593,9 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
   const candidateShown = view === "create" && previewForPane.kind === "proposal" &&
     selectedProposal?.proposalId === previewForPane.proposalId;
   const showCanvas = view === "preview" || (view === "edit" && Boolean(pageId)) || (candidateShown && !!affectedPage);
-  const contextualPreview: PreviewChoice = view === "edit"
-    ? (dirty ? { kind: "manual" } : { kind: "revision", revisionId: head?.revisionId ?? "" })
-    : previewForPane;
+  const autoPreview: PreviewChoice = dirty || !head ? { kind: "manual" } : { kind: "revision", revisionId: head.revisionId };
+  const contextualPreview: PreviewChoice = view === "edit" ? autoPreview :
+    view === "preview" ? workspacePreviewSource ?? autoPreview : previewForPane;
 
   const renderPreview = (choice: PreviewChoice, editing = false) => head && openWorkId && workingDefinition ? (
 <PreviewPane
@@ -586,7 +605,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
               definition={workingDefinition}
               choice={choice}
               selectedPageId={editing ? pageId : undefined}
-              initialPageId={choice.kind === "proposal" ? affectedPage : undefined}
+              initialPageId={choice.kind === "proposal" ? affectedPage : view === "preview" ? pageId : undefined}
               candidateStatus={choice.kind === "proposal" && selectedProposal?.proposalId === choice.proposalId
                 ? selectedProposal.status : undefined}
               mode={view === "create" ? "candidate" : view === "versions" ? "historical" : editing ? "canvas" : "standard"}
@@ -613,7 +632,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
               // operations, so it is blocked while a field is
               // invalid instead of showing a candidate that
               // disagrees with what the author sees.
-              manualBlocked={formInvalid}
+              manualBlocked={formInvalid || staleDraft}
             />
   ) : null;
 
@@ -635,7 +654,12 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
           onLibrary={requestLibrary}
           onHistory={() => { if (!assetLockRef.current) setView("versions"); }}
           onPlay={() => startPlay()}
-          onPreview={() => { if (!assetLockRef.current) setView("preview"); }}
+          onPreview={() => {
+             if (!assetLockRef.current) {
+               if (view !== "preview") setWorkspacePreviewSource(null);
+               setView("preview");
+             }
+           }}
           viewBlocked={assetLocked} versionsActive={view === "versions"}
           playBlocked={assetLocked || busy || confirm !== null || recovery.kind === "unknown" || recovery.kind === "sync-required"}
           onDiscard={() => setConfirm({
@@ -658,6 +682,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
                 <ResourceNav
                   definition={workingDefinition} selection={view === "edit" ? selection : null}
                   onSelect={selectWorkspaceResource} onAdd={addWorkspaceResource}
+                  onAddScene={() => openGuidedScene()}
                   onAdvanced={() => { if (!assetLockRef.current) setView("advanced"); }}
                 />
               </fieldset>
@@ -744,6 +769,30 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
             />
           </div> : null}
 
+          {guidedScene && isCurrent(guidedScene.workGen, guidedScene.workId) && head && <div className="ed-panel"
+            ref={guidedBackgroundRef} tabIndex={-1} role="region" aria-label={t(guidedScene.pageId ? "Replace background" : "Add scene")}>
+            <div className="ed-actions">
+              <h2>{t(guidedScene.pageId ? "Replace background" : "Add scene")}</h2>
+              <button type="button" className="ed-button" disabled={assetLocked}
+                onClick={() => setGuidedScene(null)}>{t("Cancel")}</button>
+            </div>
+            <p>{t("Choose a background. The scene uses the image’s original ratio.")}</p>
+            <StudioAssets key={`${guidedScene.workGen}:${guidedScene.revisionId}:${guidedScene.pageId ?? "new-scene"}`}
+              client={client} navigation={navigation} workId={guidedScene.workId} storyTitle={head.definition.title}
+              anyImage disabled={editsBlocked || formInvalid || staleDraft || guidedScene.revisionId !== head.revisionId}
+              onLocked={onAssetLock} onSelect={asset => {
+                if (assetLockRef.current || !isCurrent(guidedScene.workGen, guidedScene.workId)) return;
+                if (coordinator.getSnapshot().head?.revisionId !== guidedScene.revisionId ||
+                    !coordinator.applyGuidedScene(asset, guidedScene.pageId)) {
+                  setNotice(t("This background could not be used in the current draft. Reopen the picker and try again."));
+                  return;
+                }
+                setGuidedScene(null);
+                setView("edit");
+                setPhonePane("canvas");
+              }} />
+          </div>}
+          {view === "edit" && lostPage && <p role="status">{t("The selected page is no longer in this draft. Preview shows the entry page.")}</p>}
           {view === "edit" && pageId && <div className="studio-phone-switch ed-actions">
             <button type="button" className="ed-button" aria-pressed={phonePane === "canvas"} onClick={() => setPhonePane("canvas")}>{t("Canvas")}</button>
             <button type="button" className="ed-button" aria-pressed={phonePane === "inspector"} onClick={() => setPhonePane("inspector")}>{t("Inspector")}</button>
@@ -772,13 +821,14 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
               choice={contextualPreview}
               revisionId={head.revisionId}
               proposalId={selectedProposal?.proposalId ?? null}
-              manualBlocked={formInvalid}
-              onChoice={setPreviewChoice}
+              manualBlocked={formInvalid || staleDraft}
+              onChoice={setWorkspacePreviewSource}
             />}
 
             {view === "edit" && pageId
               ? <SceneTools definition={workingDefinition} pageId={pageId} selection={selection}
                   blocked={editsBlocked || assetLocked} onSelect={selectWorkspaceResource}
+                  onBackground={() => openGuidedScene(pageId)}
                   onAdd={kind => addWorkspaceResource("element", pageId, kind)}>
                   {renderPreview(contextualPreview, true)}
                 </SceneTools>

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ApiError, TransportError, type RevisionDetail, type WorkDefinition } from "../../api";
+import { ApiError, TransportError, type RevisionDetail, type LibraryAsset, type WorkDefinition } from "../../api";
 import { rawNumber, setTitleOp, upsertElementOp, upsertVariableOp } from "../operations";
 import { WorkbenchCoordinator } from "./workbench-coordinator";
 
@@ -40,6 +40,36 @@ async function open(f: ReturnType<typeof setup>, workId = "work") {
 }
 
 describe("WorkbenchCoordinator", () => {
+  it("publishes a guided scene atomically, reuses an asset, and blocks invalid or out-of-scope selection", async () => {
+    const f = setup();
+    await open(f);
+    const asset: LibraryAsset = {
+      kind: "image", catalogId: "parcel", name: "Parcel", width: 300, height: 250, aspectRatio: 1.2,
+      mediaType: "image/svg+xml", tags: [], source: "bundled", scope: { kind: "system" },
+      hasAnchors: false, imageUrl: "/api/assets/parcel", digest: "", anchors: {},
+    };
+    const seen: number[] = [];
+    const unsubscribe = f.controller.subscribe(() => seen.push(f.controller.getSnapshot().buffer.length));
+    expect(f.controller.applyGuidedScene({ ...asset, scope: { kind: "story", workId: "another" } })).toBe(false);
+    expect(f.controller.applyGuidedScene({ ...asset, aspectRatio: Number.NaN })).toBe(false);
+    expect(seen).toEqual([]);
+    expect(f.controller.applyGuidedScene(asset)).toBe(true);
+    expect(seen).toEqual([2]);
+    const snapshot = f.controller.getSnapshot();
+    expect(snapshot.buffer.map(op => op.op)).toEqual(["upsert_asset", "upsert_page"]);
+    expect(snapshot.bufferBase).toBe("base");
+    expect(snapshot.head?.revisionId).toBe("base");
+    f.controller.onFormValidityChange(false);
+    expect(f.controller.applyGuidedScene(asset)).toBe(false);
+    f.controller.onFormValidityChange(true);
+    expect(f.controller.applyGuidedScene(asset)).toBe(true);
+    expect(f.controller.getSnapshot().buffer.filter(op => op.op === "upsert_asset")).toHaveLength(1);
+    expect(f.controller.getSnapshot().buffer.filter(op => op.op === "upsert_page")).toHaveLength(2);
+    expect(f.api.saveRevision).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
+
   it("ignores an older A read after opening A, B, and A again", async () => {
     const f = setup();
     const old = deferred<RevisionDetail>();

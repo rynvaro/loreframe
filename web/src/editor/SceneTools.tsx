@@ -5,13 +5,14 @@ import type { ResourceSelection } from "./domain/editor-contracts";
 import { contextualSelectionLabel } from "./resource-selection";
 import { useStudioText } from "./studio-copy";
 
-export function SceneTools({ definition, pageId, selection, blocked, onSelect, onAdd, children }: {
+export function SceneTools({ definition, pageId, selection, blocked, onSelect, onAdd, onBackground, children }: {
   definition: WorkDefinition;
   pageId: string;
   selection: ResourceSelection | null;
   blocked: boolean;
   onSelect: (selection: ResourceSelection) => void;
   onAdd: (kind: ElementKind) => void;
+  onBackground?: () => void;
   children: ReactNode;
 }) {
   const t = useStudioText();
@@ -24,7 +25,7 @@ export function SceneTools({ definition, pageId, selection, blocked, onSelect, o
         <h2>{pageLabel}</h2></div>
       <div className="ed-actions">
         {page.layout.kind === "scene" && <button className="ed-button" type="button" disabled={blocked}
-          onClick={() => onSelect({ kind: "page", id: pageId })}><Image size={16} aria-hidden /> {t("Background")}</button>}
+          onClick={onBackground ?? (() => onSelect({ kind: "page", id: pageId }))}><Image size={16} aria-hidden /> {t(onBackground ? "Replace background" : "Background")}</button>}
         {page.layout.kind === "scene" && <button className="ed-button" type="button" disabled={blocked} onClick={() => onAdd("image")}>
           <Image size={16} aria-hidden /> {t("Add image")}
         </button>}
