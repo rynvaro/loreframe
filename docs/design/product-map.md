@@ -18,13 +18,19 @@ All paths are same-origin with exact GET/HEAD shell allowlisting shared by navig
 
 Desktop uses a compact labeled top navigation (Play, Studio, Assets; preferences at right); launcher/library pages share a content grid. Mobile keeps three labeled destinations in the compact top bar, with preferences in a labeled menu; high-focus Player uses a back-to-Play header instead. No fixed global chrome may cover the player composer or scene action area. In-work mobile uses a **Workspace** menu for AI, resources and Versions, and bounded in-view panels for preview/inspector. Desktop uses resource rail, primary panel and optional contextual pane. Resize/reflow is not a lifecycle event.
 
+### Play home and common navigation
+
+Use board 01 as the product-led visual reference: Play is the functional home at `/`, not an intermediate welcome screen or an administration dashboard. A compact illustrated introduction leads immediately into the saved-story collection. The **Create a story** action navigates to `/studio/new` (read-only entry, with existing manual creation until #75); it creates neither a work nor a draft on navigation. Story cards open the read-only saved-work entry, never implicitly Start a session. Use real saved titles and approved available covers or neutral placeholders, not invented story metadata. The introductory artwork is decorative, not a story asset or a generated result. No promotional carousel, feed, marketplace, or empty landing route.
+
+Use the same book mark/wordmark, Play / Studio / Assets labels, active underline, typography, accent and Preferences control throughout the outer shell. The narrow layout may reduce the wordmark to its accessible icon but keeps all three destinations directly reachable with comfortable touch targets; preferences open a labeled menu. Player retains its focused exit header. Other surfaces may have independent, task-appropriate layouts. Board 01 supersedes the previous Play gallery composition; the remaining boards are pending maintainer-led visual consolidation, not instructions to independently redesign the approved product.
+
 ## 2. Screen review set
 
 Editable light-theme wireframes; captions and illustrative story/art are not runtime evidence. Each board pairs desktop with phone, labels the real authority and includes relevant variants. [Visual tokens and primitive rules](visual-system.md) apply equally in dark/system and en-US/zh-CN.
 
 | Board | Review focus |
 | --- | --- |
-| [01 · Play gallery](../assets/diagrams/t158-play-gallery.svg) | Default route, real saved cards, independent Studio/Assets; honest empty and retry states. |
+| [01 · Play home and global navigation](../assets/diagrams/t158-play-gallery.svg) | Maintainer-led visual direction: illustrated entry, real saved cards, Create a story, independent Studio/Assets; honest empty and retry states. |
 | [02 · Saved entry and player](../assets/diagrams/t158-player.svg) | Read-only entry, explicit Start, chat and immersive scene, unchanged geometry/actions and feedback. |
 | [03 · Studio library](../assets/diagrams/t158-studio-library.svg) | Saved vs unfinished, new/resume, explicit saved play. |
 | [04 · New or resume story](../assets/diagrams/t158-initialization.svg) | Shared AI/manual draft, durable save/status, no hidden creation/generation. |
