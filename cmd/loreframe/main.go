@@ -56,6 +56,9 @@ type Config struct {
 	// (redacted at capture) and its exposure on the traces route.
 	// It is off by default.
 	DebugTrace bool
+	// CreatorDiagnostics enables one bounded local summary per reconciled
+	// creator Run. It does not capture provider request or response bodies.
+	CreatorDiagnostics bool
 }
 
 // LoadConfig reads configuration from the environment using getenv.
@@ -81,6 +84,9 @@ func LoadConfig(getenv func(string) string) Config {
 	}
 	if v := getenv("LOREFRAME_DEBUG_TRACE"); v == "1" || v == "true" {
 		cfg.DebugTrace = true
+	}
+	if v := getenv("LOREFRAME_CREATOR_DIAGNOSTICS"); v == "1" || v == "true" {
+		cfg.CreatorDiagnostics = true
 	}
 	if v := getenv("LLM_BASE_URL"); v != "" {
 		cfg.LLMBaseURL = v
@@ -171,7 +177,13 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		if err != nil {
 			return fmt.Errorf("create agent runtime: %w", err)
 		}
-		creatorSvc, err := agent.NewCreatorService(rt, svc, store, catalog)
+		var creatorOptions []agent.CreatorServiceOption
+		if cfg.CreatorDiagnostics {
+			creatorOptions = append(creatorOptions, agent.WithCreatorDiagnostics(func(summary string) {
+				logger.Print(summary)
+			}))
+		}
+		creatorSvc, err := agent.NewCreatorService(rt, svc, store, catalog, creatorOptions...)
 		if err != nil {
 			return fmt.Errorf("create creator service: %w", err)
 		}

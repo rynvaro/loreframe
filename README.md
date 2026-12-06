@@ -120,6 +120,14 @@ do not call a live provider. Frontend dependencies install from the lockfile
 (`npm ci`); intentional dependency updates use `npm install` outside the
 Makefile targets.
 
+To diagnose a failing Studio creator turn on the actual work, start with
+`LOREFRAME_CREATOR_DIAGNOSTICS=1 make run-app`, reproduce the turn, and look
+for the terminal line starting with `CREATOR_DIAG`. It contains the Run ID,
+step budget, ordered model/tool outcomes, repeated lookup markers and
+bounded rejection categories. It does not contain prompts, tool arguments
+or results, provider payloads, credentials, or work resource IDs. This is
+separate from player request tracing and is off by default.
+
 ## Work domain model and asset catalog
 
 `internal/work` owns the canonical authored work contract: `WorkDefinition`

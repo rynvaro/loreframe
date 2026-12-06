@@ -61,15 +61,16 @@ import (
 //   - Creator traces are never captured (the creator model is built
 //     without a trace store) until T10 redaction safety lands.
 type CreatorService struct {
-	runtime *Runtime
-	works   *work.WorkService
-	repo    work.Repository
-	catalog *assets.Catalog
+	runtime     *Runtime
+	works       *work.WorkService
+	repo        work.Repository
+	catalog     *assets.Catalog
+	diagnostics func(string)
 }
 
 // NewCreatorService builds a creator service. All dependencies are
 // required; a nil one is a host wiring error.
-func NewCreatorService(runtime *Runtime, works *work.WorkService, repo work.Repository, catalog *assets.Catalog) (*CreatorService, error) {
+func NewCreatorService(runtime *Runtime, works *work.WorkService, repo work.Repository, catalog *assets.Catalog, options ...CreatorServiceOption) (*CreatorService, error) {
 	switch {
 	case runtime == nil:
 		return nil, fmt.Errorf("agent: creator service requires a runtime")
@@ -80,7 +81,11 @@ func NewCreatorService(runtime *Runtime, works *work.WorkService, repo work.Repo
 	case catalog == nil:
 		return nil, fmt.Errorf("agent: creator service requires an asset catalog")
 	}
-	return &CreatorService{runtime: runtime, works: works, repo: repo, catalog: catalog}, nil
+	svc := &CreatorService{runtime: runtime, works: works, repo: repo, catalog: catalog}
+	for _, option := range options {
+		option(svc)
+	}
+	return svc, nil
 }
 
 // CreatorMessageRequest is one creator message: the conversation and
@@ -382,7 +387,11 @@ func (s *CreatorService) reconcile(ctx context.Context, req CreatorMessageReques
 	if err := verifyTerminalPublication(ref, snap, session); err != nil {
 		return nil, creatorError("outcome_unavailable", "creator run outcome cannot be reconciled", ref, snap.Status)
 	}
-	return s.finalize(ctx, req, snap, staging, model)
+	outcome, err := s.finalize(ctx, req, snap, staging, model)
+	if s.diagnostics != nil {
+		s.diagnostics(creatorDiagnosticLine(snap, outcome, err))
+	}
+	return outcome, err
 }
 
 // encodedCreatorReplyBytes measures a creator final text as it
