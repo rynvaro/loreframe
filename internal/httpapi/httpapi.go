@@ -58,6 +58,8 @@ var errResponseTooLarge = errors.New("httpapi: response exceeds the size limit")
 type Server struct {
 	svc              *work.WorkService
 	catalog          *assets.Catalog
+	library          *assets.Library
+	assetUpload      chan struct{}
 	db               *sql.DB
 	allowedHosts     map[string]bool
 	maxResponseBytes int
@@ -151,6 +153,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/capabilities", s.handleCapabilities)
 	s.mux.HandleFunc("/api/assets", s.handleAssets)
 	s.mux.HandleFunc("/api/assets/{id}", s.handleAsset)
+	if s.library != nil {
+		s.mux.HandleFunc("/api/asset-library/search", s.handleAssetSearch)
+		s.mux.HandleFunc("/api/asset-library/items/{id}", s.handleAssetDetail)
+		s.mux.HandleFunc("/api/asset-library/uploads", s.handleAssetUpload)
+	}
 	s.registerSessionRoutes()
 	s.mux.HandleFunc("/", s.handleUnknown)
 }

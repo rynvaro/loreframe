@@ -28,7 +28,7 @@ export class ApiTransport {
     frozen: FrozenRequest | null,
     method: string,
     url: string,
-    body?: string,
+    body?: string | FormData,
     opts?: { validate?: (value: unknown) => boolean },
   ): Promise<T> {
     // A frozen request is the exact scope: a retry resends its
@@ -43,7 +43,7 @@ export class ApiTransport {
     try {
       response = await this.fetchFn(url, {
         method,
-        headers: { "Content-Type": "application/json" },
+        headers: body instanceof FormData ? undefined : { "Content-Type": "application/json" },
         body,
       });
     } catch (error) {

@@ -22,11 +22,13 @@
         }
       },
       "aspectRatio": 1.5,
+      "category": "bookshop",
       "description": "The Quiet Bookshop interior: shelves, counter, window and sign.",
       "digest": "sha256:0df0045ec30b3b87df2bb3379bd1512aab8fae8febaa61ce8d8466fddc3f7c90",
       "height": 1000,
       "kind": "image",
       "path": "backgrounds/bookshop.svg",
+      "role": "background",
       "width": 1500
     },
     "living_room_v1": {
@@ -39,29 +41,35 @@
         }
       },
       "aspectRatio": 1.5,
+      "category": "living room",
       "description": "Warm evening living room with a sofa, floor lamp and empty walnut coffee table; use the table anchor for a dinner plate or hotspot.",
       "digest": "sha256:7c9f50c86f0b22a4963eaeda066c1deb877c723bab1e603cec6af9ae2be52767",
       "height": 1000,
       "kind": "image",
       "path": "backgrounds/living-room.svg",
+      "role": "background",
       "width": 1500
     },
     "parcel_v1": {
       "aspectRatio": 1.2,
+      "category": "parcel",
       "description": "A wrapped parcel with a ribbon bow.",
       "digest": "sha256:8d6177a6229638c14bc4aab0203e3d9b2d297aef01d6081ca7296040741f43e0",
       "height": 250,
       "kind": "image",
       "path": "objects/parcel.svg",
+      "role": "object",
       "width": 300
     },
     "supper_v1": {
       "aspectRatio": 1.5,
+      "category": "meal",
       "description": "Transparent dinner plate with roast, potatoes and greens, for setting down a meal on a table.",
       "digest": "sha256:0049bc1ec67801a0569bf941547cd39339aac07f009c5aa4363ebfa3a27d6d08",
       "height": 240,
       "kind": "image",
       "path": "objects/supper.svg",
+      "role": "object",
       "width": 360
     }
   },

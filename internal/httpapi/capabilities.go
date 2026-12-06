@@ -65,6 +65,15 @@ func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	entry, ok := s.catalog.Entry(id)
+	if !ok && s.library != nil {
+		detail, data, err := s.library.ReadShared(r.Context(), id)
+		if err != nil {
+			s.assetError(w, err)
+			return
+		}
+		serveCatalogImage(w, detail.MediaType, detail.Digest, data)
+		return
+	}
 	if !ok {
 		s.writeError(w, newAPIError(http.StatusNotFound, "asset_not_found", "asset is not in the approved catalog"))
 		return
@@ -74,9 +83,13 @@ func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, newAPIError(http.StatusInternalServerError, work.CodeStorageFailed, "approved asset bytes cannot be verified"))
 		return
 	}
-	w.Header().Set("Content-Type", "image/svg+xml")
+	serveCatalogImage(w, "image/svg+xml", entry.Digest, data)
+}
+
+func serveCatalogImage(w http.ResponseWriter, mediaType, digest string, data []byte) {
+	w.Header().Set("Content-Type", mediaType)
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	w.Header().Set("ETag", `"`+entry.Digest+`"`)
+	w.Header().Set("ETag", `"`+digest+`"`)
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")

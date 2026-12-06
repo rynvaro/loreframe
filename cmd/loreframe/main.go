@@ -150,6 +150,10 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		return err
 	}
 	defer store.Close()
+	library, err := catalog.OpenLibrary(ctx, store.DB())
+	if err != nil {
+		return fmt.Errorf("open asset library: %w", err)
+	}
 	svc, err := work.NewWorkService(store, catalog)
 	if err != nil {
 		return fmt.Errorf("create work service: %w", err)
@@ -238,6 +242,7 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		Creators:   creators,
 		Traces:     traces,
 		DebugTrace: cfg.DebugTrace,
+		Library:    library,
 		WebDir:     cfg.WebDir,
 	})
 	// The idle sweeper reclaims idle sessions from both services

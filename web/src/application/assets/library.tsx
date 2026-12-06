@@ -1,0 +1,170 @@
+import { useEffect, useRef, useState } from "react";
+import { ApiError, type AssetRole, type LibraryAsset, type LibraryCard, type LibraryCollection, type LibraryPage, type LibraryQuery, type LoreFrameClient } from "../../api";
+import type { Navigation } from "../navigation";
+import { useLocale } from "../locale";
+import { MarkedImage } from "./annotation";
+import { roles, useAssetCopy } from "./copy";
+import { AssetUpload } from "./upload";
+
+function AssetDetails({ client, catalogId, onClose }: {
+  client: LoreFrameClient; catalogId: string; onClose: () => void;
+}) {
+  const copy = useAssetCopy();
+  const [detail, setDetail] = useState<LibraryAsset | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [copied, setCopied] = useState<null | boolean>(null);
+  const [retry, setRetry] = useState(0);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { heading.current?.focus(); }, []);
+  useEffect(() => {
+    let active = true;
+    void client.libraryAsset(catalogId).then(
+      item => { if (active) setDetail(item); },
+      () => { if (active) setFailed(true); },
+    );
+    return () => { active = false; };
+  }, [client, catalogId, retry]);
+  return <section className="ed-panel lf-asset-detail" aria-labelledby="lf-asset-detail-title">
+    <div className="lf-library-actions">
+      <h2 id="lf-asset-detail-title" tabIndex={-1} ref={heading}>{detail?.name || catalogId}</h2>
+      <button className="lf-product-button" onClick={onClose}>{copy.close}</button>
+    </div>
+    {failed ? <div role="alert">
+      <p>{copy.failed}</p>
+      <button className="lf-product-button" onClick={() => { setFailed(false); setDetail(null); setRetry(x => x + 1); }}>{copy.retry}</button>
+    </div> : !detail ? <p role="status">{copy.loadingImage}</p> : <>
+      <MarkedImage src={detail.imageUrl} alt={detail.description || detail.name || catalogId}
+        marks={Object.entries(detail.anchors).map(([name, rect]) => ({ name, rect }))}
+        onError={() => setFailed(true)} />
+      {detail.description && <p>{detail.description}</p>}
+      <p>{detail.width} × {detail.height}</p>
+      {detail.tags.length > 0 && <p>{detail.tags.join(" · ")}</p>}
+      {Object.keys(detail.anchors).length > 0
+        ? <ul aria-label={copy.marks}>{Object.keys(detail.anchors).map(name => <li key={name}>{name}</li>)}</ul>
+        : <p>{copy.noMarks}</p>}
+      <div className="lf-library-actions">
+        <code>{catalogId}</code>
+        <button className="lf-product-button" onClick={async () => {
+          try { await navigator.clipboard.writeText(catalogId); setCopied(true); } catch { setCopied(false); }
+        }}>{copy.copyId}</button>
+      </div>
+      {copied !== null && <p role="status">{copied ? copy.copied : copy.copyFailed}</p>}
+    </>}
+  </section>;
+}
+
+export function AssetLibrary({ client, navigation }: { client: LoreFrameClient; navigation: Navigation }) {
+  const copy = useAssetCopy();
+  const { copy: appCopy } = useLocale();
+  const [query, setQuery] = useState<LibraryQuery>({ collection: "system" });
+  const [page, setPage] = useState<LibraryPage | null>(null);
+  const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
+  const [refresh, setRefresh] = useState(0);
+  const [upload, setUpload] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [uploaded, setUploaded] = useState(false);
+  const detailTrigger = useRef<HTMLElement | null>(null);
+  const collectionTrigger = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    void client.searchLibrary(query).then(next => {
+      if (!active) return;
+      setPage(prev => query.cursor && prev ? { ...next, items: [...prev.items, ...next.items] } : next);
+      setPhase("ready");
+    }, error => {
+      if (!active) return;
+      if (error instanceof ApiError && error.code === "asset_cursor_invalid" && query.cursor) {
+        setPage(null);
+        setPhase("loading");
+        setQuery(prev => ({ ...prev, cursor: undefined }));
+      } else setPhase("error");
+    });
+    return () => { active = false; };
+  }, [client, query, refresh]);
+
+  function change(fields: Partial<LibraryQuery>) {
+    setPage(null);
+    setPhase("loading");
+    setQuery(prev => ({ ...prev, ...fields, cursor: undefined }));
+  }
+  function selectCollection(collection: LibraryCollection) {
+    setActiveId(null);
+    setUpload(false);
+    setUploaded(false);
+    change({ collection, q: "", role: undefined, category: undefined, style: undefined });
+  }
+
+  return <section className="lf-shelf lf-dynamic-library">
+    <h1>{appCopy.assets}</h1>
+    <div className="lf-library-actions">
+      {(["system", "shared"] as const).map(collection => <button key={collection} type="button"
+        ref={collection === "shared" ? collectionTrigger : undefined}
+        disabled={locked} className="lf-product-button" aria-pressed={collection === query.collection}
+        onClick={() => { if (collection !== query.collection) selectCollection(collection); }}>{copy[collection]}</button>)}
+      {query.collection === "shared" && <button type="button" className="lf-product-button lf-product-primary"
+        disabled={locked} aria-expanded={upload} onClick={() => { setUpload(x => !x); setUploaded(false); }}>
+        {upload ? copy.hideUpload : copy.upload}
+      </button>}
+    </div>
+    <h2>{copy[query.collection]}</h2>
+    <p>{query.collection === "system" ? copy.systemHelp : copy.sharedHelp}</p>
+    {upload && <AssetUpload client={client} navigation={navigation} onLocked={setLocked} onUploaded={asset => {
+      setUpload(false);
+      change({ collection: "shared", q: "", role: undefined, category: undefined, style: undefined });
+      detailTrigger.current = collectionTrigger.current;
+      setActiveId(asset.catalogId);
+      setUploaded(true);
+    }} />}
+    {uploaded && <p role="status">{copy.uploaded}</p>}
+    {activeId && <AssetDetails key={activeId} client={client} catalogId={activeId}
+      onClose={() => { setActiveId(null); (detailTrigger.current?.isConnected ? detailTrigger.current : collectionTrigger.current)?.focus(); }} />}
+    <div className="lf-library-fields">
+      <label>{copy.search}<input type="search" value={query.q ?? ""} maxLength={160}
+        onChange={event => change({ q: event.target.value })} /></label>
+      <label>{copy.role}<select value={query.role ?? ""} onChange={event => change({ role: event.target.value as AssetRole || undefined })}>
+        <option value="">{copy.all}</option>
+        {roles.map(role => <option key={role} value={role}>{copy[role]}</option>)}
+      </select></label>
+      {(["category", "style"] as const).map(key => {
+        const options = page?.facets[key === "category" ? "categories" : "styles"] ?? [];
+        const selected = query[key];
+        return <label key={key}>{copy[key]}<select value={selected ?? ""}
+          onChange={event => change({ [key]: event.target.value || undefined })}>
+          <option value="">{copy.all}</option>
+          {selected && !options.some(row => row.value === selected) && <option value={selected}>{selected}</option>}
+          {options.map(row => <option value={row.value} key={row.value}>{row.value} ({row.count})</option>)}
+        </select></label>;
+      })}
+    </div>
+    {phase === "loading" && <p role="status">{appCopy.loadingAssets}</p>}
+    {phase === "error" && <div role="alert">
+      <p>{copy.failed}</p>
+      <button className="lf-product-button" onClick={() => { setPhase("loading"); setRefresh(x => x + 1); }}>{copy.retry}</button>
+    </div>}
+    {phase === "ready" && page?.items.length === 0 && <p>{copy.empty}</p>}
+    {page && page.items.length > 0 && <ul className="lf-story-grid">{page.items.map(item =>
+      <AssetCard key={item.catalogId} item={item} onSelect={trigger => {
+        detailTrigger.current = trigger;
+        setActiveId(item.catalogId);
+      }} />
+    )}</ul>}
+    {page?.nextCursor && <button className="lf-product-button" disabled={phase !== "ready"}
+      onClick={() => { setPhase("loading"); setQuery(prev => ({ ...prev, cursor: page.nextCursor })); }}>{copy.loadMore}</button>}
+  </section>;
+}
+
+export function AssetCard({ item, onSelect }: { item: LibraryCard; onSelect: (trigger: HTMLButtonElement) => void }) {
+  return <li className="lf-shelf-card">
+    <div className="lf-catalog-preview">
+      <img src={item.imageUrl} alt={item.description || ""} loading="lazy" />
+    </div>
+    <div className="lf-shelf-card-body">
+      <h3><button type="button" className="lf-product-button" onClick={event => onSelect(event.currentTarget)}>
+        {item.name || item.catalogId}
+      </button></h3>
+      <p>{[item.category, item.style, `${item.width} × ${item.height}`].filter(Boolean).join(" · ")}</p>
+    </div>
+  </li>;
+}

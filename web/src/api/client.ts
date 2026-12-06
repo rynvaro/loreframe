@@ -5,6 +5,10 @@ import type { FrozenRequest } from "./request";
 import { ApiTransport, type FetchFn } from "./transport";
 import type {
   AssetSummary,
+  LibraryAsset,
+  LibraryPage,
+  LibraryQuery,
+  FrozenAssetUpload,
   CapabilitySet,
   CreatorMessageResponse,
   CreatorSession,
@@ -351,6 +355,30 @@ export class LoreFrameClient {
 
   getCapabilities(): Promise<CapabilitySet> {
     return this.transport.get<CapabilitySet>("/api/capabilities");
+  }
+
+  searchLibrary(query: LibraryQuery): Promise<LibraryPage> {
+    const { collection, q, role, category, style, cursor } = query;
+    const params = new URLSearchParams({ collection });
+    for (const [key, value] of Object.entries({ q, role, category, style, cursor })) {
+      if (value) params.set(key, value);
+    }
+    return this.transport.get<LibraryPage>(`/api/asset-library/search?${params}`);
+  }
+
+  libraryAsset(catalogId: string): Promise<LibraryAsset> {
+    return this.transport.get<LibraryAsset>(`/api/asset-library/items/${encodeURIComponent(catalogId)}`);
+  }
+
+  uploadAsset(upload: FrozenAssetUpload): Promise<{ requestId: string; asset: LibraryAsset }> {
+    const data = new FormData();
+    data.set("requestId", upload.requestId);
+    data.set("metadata", upload.metadata);
+    data.set("image", upload.file);
+    return this.transport.send(null, "POST", "/api/asset-library/uploads", data, {
+      validate: value => isRecord(value) && value.requestId === upload.requestId &&
+        isRecord(value.asset) && hasString(value.asset, "catalogId"),
+    });
   }
 
   listAssets(): Promise<ListPage<AssetSummary>> {

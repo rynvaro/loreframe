@@ -394,10 +394,8 @@ func TestRunStartsWithMigrations(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, cfg, logger) }()
 
-	// Wait until migrations have committed (the version row exists),
-	// which means startup is past database work and the server is
-	// serving; only then cancel, so the cancel cannot land inside
-	// Ping or Migrate and surface as a startup error.
+	// Wait for the migrated schema and library bootstrap before cancelling.
+	// Cancellation must not interrupt Ping, migration or cursor seeding.
 	deadline := time.Now().Add(10 * time.Second)
 	ready := false
 	for !ready {
@@ -407,8 +405,10 @@ func TestRunStartsWithMigrations(t *testing.T) {
 		}
 		probe, err := sql.Open("sqlite", dbPath)
 		if err == nil {
-			var version string
-			if err := probe.QueryRow("SELECT value FROM schema_meta WHERE key = 'version'").Scan(&version); err == nil && version == "1" {
+			var version, keyBytes int
+			if err := probe.QueryRow(`SELECT m.value, length(s.value) FROM schema_meta m CROSS JOIN library_settings s
+				WHERE m.key = 'version' AND s.key = 'cursor_key'`).Scan(&version, &keyBytes); err == nil &&
+				version == storage.LatestSchemaVersion && keyBytes == 32 {
 				ready = true
 			}
 			_ = probe.Close()
@@ -435,8 +435,8 @@ func TestRunStartsWithMigrations(t *testing.T) {
 	if err := db.QueryRow("SELECT value FROM schema_meta WHERE key = 'version'").Scan(&version); err != nil {
 		t.Fatalf("schema version after run: %v", err)
 	}
-	if version != "1" {
-		t.Fatalf("schema version = %q, want 1", version)
+	if version != fmt.Sprint(storage.LatestSchemaVersion) {
+		t.Fatalf("schema version = %q, want %d", version, storage.LatestSchemaVersion)
 	}
 }
 

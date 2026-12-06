@@ -86,6 +86,7 @@ type ServerOptions struct {
 	Traces     *agent.TraceStore
 	DebugTrace bool
 	WebDir     string
+	Library    *assets.Library
 }
 
 // NewServerWithOptions builds a Server with the session services
@@ -105,6 +106,8 @@ func NewServerWithOptions(svc *work.WorkService, catalog *assets.Catalog, db *sq
 	s := &Server{
 		svc:              svc,
 		catalog:          catalog,
+		library:          opts.Library,
+		assetUpload:      make(chan struct{}, 2),
 		db:               db,
 		allowedHosts:     hosts,
 		maxResponseBytes: MaxHTTPResponseBytes,

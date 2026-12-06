@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react
 import { LoreFrameClient } from "./api";
 import { ApplicationToolbar, ProductChrome } from "./application/chrome";
 import { StoryShelf } from "./application/StoryShelf";
-import { AssetLibrary } from "./application/catalog";
+import { AssetLibrary } from "./application/assets/library";
 import { NewStory } from "./application/NewStory";
 import { LocaleProvider, useLocale } from "./application/locale";
 import { createNavigation } from "./application/navigation";
@@ -42,7 +42,7 @@ function Product() {
         {route.kind === "gallery" || route.kind === "studio"
           ? <StoryShelf key={route.kind} studio={route.kind === "studio"} client={client} navigation={navigation} />
           : route.kind === "create" ? <NewStory client={client} navigation={navigation} />
-          : route.kind === "assets" ? <AssetLibrary client={client} />
+          : route.kind === "assets" ? <AssetLibrary client={client} navigation={navigation} />
           : route.kind === "play" ? <SavedWorkEntry key={route.workId} workId={route.workId} client={client}
             navigation={navigation} onCleanupFailed={cleanup.report} />
           : <h1>{copy.notFound}</h1>}
