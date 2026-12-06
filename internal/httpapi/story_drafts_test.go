@@ -3,10 +3,13 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/rynvaro/loreframe/internal/agent"
 	"github.com/rynvaro/loreframe/internal/storydraft"
 	"github.com/rynvaro/loreframe/internal/work"
 )
@@ -176,7 +179,7 @@ func TestStoryDraftUTF8FieldLimitsAndInvalidAvatarOnWire(t *testing.T) {
 			var current storydraft.Draft
 			res := call("GET", path, nil, 200, "")
 			decodeJSON(t, res.Body.Bytes(), &current)
-			if current != d {
+			if !reflect.DeepEqual(current, d) {
 				t.Fatalf("rejected field changed the draft: version %d != %d", current.Version, version)
 			}
 			// The previously rejected operation did not claim this ID.
@@ -205,5 +208,67 @@ func TestStoryDraftUTF8FieldLimitsAndInvalidAvatarOnWire(t *testing.T) {
 		if err := env.store.DB().QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != want {
 			t.Fatalf("%s count=%d want=%d: %v", table, n, want, err)
 		}
+	}
+}
+
+func TestStoryDraftInitialWorldbookWireAndMatcher(t *testing.T) {
+	env := newTestServer(t)
+	s := NewServerWithOptions(env.svc, env.catalog, env.store.DB(), []string{"localhost:8080"}, ServerOptions{Drafts: env.store})
+	handler := s.Handler()
+	call := func(method, path, body string, status int, code string) *httptest.ResponseRecorder {
+		t.Helper()
+		res := assetCall(handler, method, path, "application/json", "", []byte(body))
+		expectAssetCode(t, res, status, code)
+		return res
+	}
+	var d storydraft.Draft
+	created := call("POST", storyDraftPath, `{"requestId":"initial-draft"}`, 201, "")
+	decodeJSON(t, created.Body.Bytes(), &d)
+	path := storyDraftPath + "/" + d.ID
+	update := func(request string, version int64, rows string) string {
+		return fmt.Sprintf(`{"requestId":%q,"expectedVersion":%d,"content":{"title":"Sea","characterName":"Ava","characterPersona":"Guide","opening":"Welcome"%s}}`, request, version, rows)
+	}
+	for _, raw := range []string{`null`, `[null]`, `[{"Keywords":[]}]`, `[{"keywords":[null]}]`, `[{"keywords":[],"keywords":[]}]`, `[{"content":null}]`} {
+		call("PUT", path, update("strict", 1, `,"initialWorldbook":`+raw), 400, "malformed_request")
+	}
+	noRows := call("PUT", path, update("empty-save", 1, ""), 200, "")
+	emptyRows := call("PUT", path, update("empty-save", 1, `,"initialWorldbook":[]`), 200, "")
+	if noRows.Body.String() != emptyRows.Body.String() || strings.Contains(emptyRows.Body.String(), "initialWorldbook") {
+		t.Fatal("empty worldbook changed replay bytes")
+	}
+	equal := call("PUT", path, update("equal-save", 2, `,"initialWorldbook":[]`), 200, "")
+	if equal.Body.String() != noRows.Body.String() {
+		t.Fatal("empty worldbook advanced version")
+	}
+	partial := call("PUT", path, update("partial", 2, `,"initialWorldbook":[{"content":"  The door is revealed at low tide.  "}]`), 200, "")
+	if out := call("GET", path, "", 200, ""); out.Body.String() != partial.Body.String() {
+		t.Fatal("partial row or spelling not retained")
+	}
+	fail := call("POST", path+"/confirm", `{"requestId":"confirm","expectedVersion":3}`, 400, "invalid_input")
+	if !strings.Contains(fail.Body.String(), "content.initialWorldbook[0].keywords") {
+		t.Fatalf("missing row path: %s", fail.Body.String())
+	}
+	var count int
+	if err := env.store.DB().QueryRow("SELECT count(*) FROM works").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("partial conversion created a Work: %d %v", count, err)
+	}
+	call("PUT", path, update("complete", 3, `,"initialWorldbook":[{"content":" "},{"keywords":[" Lighthouse ","","Lighthouse","灯塔"],"content":"  The door is revealed at low tide.  "}]`), 200, "")
+	confirm := call("POST", path+"/confirm", `{"requestId":"confirm","expectedVersion":4}`, 200, "")
+	decodeJSON(t, confirm.Body.Bytes(), &d)
+	rev, err := env.store.Revision(context.Background(), d.WorkID, d.RevisionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rev.Definition.Opening.Text != "Welcome" || len(rev.Definition.Pages) != 1 || len(rev.Definition.Worldbook) != 1 {
+		t.Fatalf("wrong confirmed Work: %+v", rev.Definition)
+	}
+	for _, msg := range []string{"I see the lighthouse.", "看看灯塔"} {
+		hits, _, err := agent.MatchWorldbook(rev.Definition, msg, nil)
+		if err != nil || len(hits) != 1 || hits[0].ID != "initial_lore_1" || hits[0].Content != "The door is revealed at low tide." {
+			t.Fatalf("worldbook matching %q: %+v %v", msg, hits, err)
+		}
+	}
+	if hits, _, err := agent.MatchWorldbook(rev.Definition, "Hello", nil); err != nil || len(hits) != 0 {
+		t.Fatalf("nonmatch: %+v %v", hits, err)
 	}
 }

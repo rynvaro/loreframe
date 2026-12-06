@@ -2,9 +2,13 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -46,15 +50,15 @@ func TestStoryDraftRestartAndDiscardFence(t *testing.T) {
 	}
 	s = open()
 	active, err := s.ListDrafts(ctx)
-	if err != nil || len(active) != 1 || active[0] != saved {
+	if err != nil || len(active) != 1 || !reflect.DeepEqual(active[0], saved) {
 		t.Fatalf("resumed drafts: %+v %v", active, err)
 	}
 	same, err := s.CreateDraft(ctx, "create-one")
-	if err != nil || same != d {
+	if err != nil || !reflect.DeepEqual(same, d) {
 		t.Fatalf("create replay: %+v %v", same, err)
 	}
 	discarded, err := s.DiscardDraft(ctx, d.ID, "explicit-discard", 2)
-	if err != nil || discarded.State != storydraft.Discarded || discarded.Content != saved.Content {
+	if err != nil || discarded.State != storydraft.Discarded || !reflect.DeepEqual(discarded.Content, saved.Content) {
 		t.Fatalf("discard: %+v %v", discarded, err)
 	}
 	if err := s.Close(); err != nil {
@@ -62,7 +66,7 @@ func TestStoryDraftRestartAndDiscardFence(t *testing.T) {
 	}
 	s = open()
 	again, err := s.DiscardDraft(ctx, d.ID, "explicit-discard", 2)
-	if err != nil || again != discarded {
+	if err != nil || !reflect.DeepEqual(again, discarded) {
 		t.Fatalf("discard replay: %+v %v", again, err)
 	}
 	if _, err := s.DiscardDraft(ctx, d.ID, "explicit-discard", 1); repositoryCode(err) != work.CodeIdempotencyConflict {
@@ -126,7 +130,7 @@ func TestStoryDraftConfirmAtomicAndOnce(t *testing.T) {
 		if out.d.State != storydraft.Converted || out.d.WorkID == "" || out.d.RevisionID == "" {
 			t.Fatalf("bad conversion: %+v", out)
 		}
-		if winner.request != "" && (out.d != winner.d || out.request != winner.request) {
+		if winner.request != "" && (!reflect.DeepEqual(out.d, winner.d) || out.request != winner.request) {
 			t.Fatalf("two independent conversions: %+v %+v", winner, out)
 		}
 		winner = out
@@ -144,7 +148,7 @@ func TestStoryDraftConfirmAtomicAndOnce(t *testing.T) {
 	}
 	defer reopened.Close()
 	replay, err := reopened.ConfirmDraft(ctx, d.ID, winner.request, 2)
-	if err != nil || replay != winner.d {
+	if err != nil || !reflect.DeepEqual(replay, winner.d) {
 		t.Fatalf("confirm replay: %+v %v", replay, err)
 	}
 	if _, err := reopened.ConfirmDraft(ctx, d.ID, winner.request, 1); repositoryCode(err) != work.CodeIdempotencyConflict {
@@ -217,7 +221,7 @@ func TestStoryDraftReceiptCapacityReservesTerminalTransitions(t *testing.T) {
 	_, err = s.CreateDraft(ctx, "too-late-create")
 	expectCapacity(err)
 	last, err := s.SaveDraft(ctx, a.ID, "last-ordinary", saved.Version, content)
-	if err != nil || last != saved {
+	if err != nil || !reflect.DeepEqual(last, saved) {
 		t.Fatalf("last ordinary save: %+v %v", last, err)
 	}
 	_, err = s.SaveDraft(ctx, b.ID, "over-limit", b.Version, storydraft.Content{Title: "Cannot save"})
@@ -246,7 +250,7 @@ func TestStoryDraftReceiptCapacityReservesTerminalTransitions(t *testing.T) {
 	defer reopened.Close()
 	replay := func(got storydraft.Draft, err error, want storydraft.Draft) {
 		t.Helper()
-		if err != nil || got != want {
+		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("capacity replay: %+v, want %+v; %v", got, want, err)
 		}
 	}
@@ -294,17 +298,17 @@ func TestStoryDraftSaveReplayConflictAndUnchangedOrder(t *testing.T) {
 	}
 	now = now.Add(time.Second)
 	equal, err := s.SaveDraft(ctx, a.ID, "save-equal", 3, second)
-	if err != nil || equal != v3 {
+	if err != nil || !reflect.DeepEqual(equal, v3) {
 		t.Fatalf("equal save reordered or changed draft: %+v %v", equal, err)
 	}
 	list, err := s.ListDrafts(ctx)
-	if err != nil || len(list) != 2 || list[0].ID != b.ID || list[1] != v3 {
+	if err != nil || len(list) != 2 || list[0].ID != b.ID || !reflect.DeepEqual(list[1], v3) {
 		t.Fatalf("equal save changed list order: %+v %v", list, err)
 	}
 	checkOriginal := func() {
 		t.Helper()
 		got, err := s.SaveDraft(ctx, a.ID, "save-first", 1, first)
-		if err != nil || got != v2 {
+		if err != nil || !reflect.DeepEqual(got, v2) {
 			t.Fatalf("save replay did not return original receipt: %+v %v", got, err)
 		}
 	}
@@ -324,7 +328,7 @@ func TestStoryDraftSaveReplayConflictAndUnchangedOrder(t *testing.T) {
 			t.Fatalf("wrong stale-save response: %v", err)
 		}
 	}
-	if current, err := s.ReadDraft(ctx, a.ID); err != nil || current != v3 || draftReceiptCount(t, s) != before {
+	if current, err := s.ReadDraft(ctx, a.ID); err != nil || !reflect.DeepEqual(current, v3) || draftReceiptCount(t, s) != before {
 		t.Fatalf("replay or rejected save changed saved state: %+v %v", current, err)
 	}
 	if _, err := s.DiscardDraft(ctx, a.ID, "discard-a", 3); err != nil {
@@ -344,4 +348,61 @@ func draftReceiptCount(t *testing.T, s *Store) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+// Seed the exact version/content wrapper used before initialWorldbook existed.
+func TestStoryDraftLegacySaveReceiptSurvivesWorldbookExtension(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	d, err := s.CreateDraft(ctx, "legacy-create")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"brief":"","title":"\u003c海边\u003e","characterName":"Ava","characterPersona":"Guide","opening":"Welcome"}`
+	hash := sha256.Sum256([]byte(`{"Version":1,"Content":` + body + `}`))
+	old := fmt.Sprintf(`{"draftId":%q,"version":2,"state":"active","content":%s,"createdAt":%q,"updatedAt":%q}`, d.ID, body, d.CreatedAt.Format(time.RFC3339Nano), d.UpdatedAt.Format(time.RFC3339Nano))
+	if _, err := s.db.Exec(`UPDATE story_drafts SET version=2,content_json=? WHERE id=?`, body, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO story_draft_operations (kind,scope,request_id,fingerprint,draft_id,result_json) VALUES ('save',?,'legacy-save',?,?,?)`, d.ID, hex.EncodeToString(hash[:]), d.ID, old); err != nil {
+		t.Fatal(err)
+	}
+	payload := storydraft.Content{Title: "<海边>", CharacterName: "Ava", CharacterPersona: "Guide", Opening: "Welcome", InitialWorldbook: []storydraft.InitialEntry{}}
+	newer := payload.Clone()
+	newer.InitialWorldbook = []storydraft.InitialEntry{{Keywords: []string{" 灯塔 "}, Content: "  Low tide reveals a door. "}}
+	saved, err := s.SaveDraft(ctx, d.ID, "save-worldbook", 2, newer)
+	if err != nil || saved.Version != 3 {
+		t.Fatalf("adding content: %+v %v", saved, err)
+	}
+	newer.InitialWorldbook[0].Keywords[0] = "edited locally"
+	if saved.Content.InitialWorldbook[0].Keywords[0] == "edited locally" {
+		t.Fatal("save aliased caller's draft")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := s.ReadDraft(ctx, d.ID)
+	if err != nil || !reflect.DeepEqual(saved, current) {
+		t.Fatalf("worldbook lost on restart: %+v %v", current, err)
+	}
+	if _, err := s.ConfirmDraft(ctx, d.ID, "confirm-worldbook", 3); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := s.SaveDraft(ctx, d.ID, "legacy-save", 1, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(replay)
+	if err != nil || string(got) != old {
+		t.Fatalf("legacy receipt changed: %s want %s (%v)", got, old, err)
+	}
 }

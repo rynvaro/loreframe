@@ -58,3 +58,38 @@ new drafts or saves. There is no silent eviction or terminal cleanup in this sli
 SQLite database with the normal SQLite backup method (or after clean shutdown),
 not by copying a live database file without its WAL. Resetting to a new
 database is not a retention or replay-preserving cleanup procedure.
+
+## Initial worldbook in manual drafts
+
+The [initial worldbook extension](initial-worldbook.md) adds the optional
+`content.initialWorldbook` field to Save and the draft response. An omitted
+field or `[]` is the same empty value and is omitted from saved responses,
+including legacy replay receipts. Store partial rows without trimming their
+text. Rows accept only `keywords` (up to five keyword strings) and `content`
+(setting text), and a draft accepts up to three rows. Each keyword is at most
+64 UTF-8 bytes and setting text is at most 4,096 UTF-8 bytes. Empty keyword
+arrays may be omitted in partial-row responses. Example partial save body:
+
+```json
+{
+  "requestId": "save-lore-1",
+  "expectedVersion": 2,
+  "content": {
+    "title": "Seaside",
+    "initialWorldbook": [{"content": "Low tide reveals a door beneath the lighthouse."}]
+  }
+}
+```
+
+Confirm ignores wholly blank rows, trims complete rows, and removes exact
+duplicate trimmed keywords in input order. Nonblank incomplete rows return
+400 `invalid_input` with a row field in the error details (for example
+`content.initialWorldbook[0].keywords`). Valid rows are copied into enabled
+entries in the initial Work revision; no condition is added and the opening
+does not render setting text. The player's existing matcher handles later
+turns. The normalized Work entries do not overwrite the saved draft receipt.
+
+The encoded draft and receipt limits are 96 KiB and 100 KiB respectively.
+No existing receipt is rewritten or truncated. These limits apply to the
+manual persistence path; AI initialization and its staging and recovery
+endpoints are not implemented here.

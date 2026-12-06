@@ -3,6 +3,7 @@ package storydraft
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -11,12 +12,14 @@ import (
 )
 
 const (
-	Active        = "active"
-	Discarded     = "discarded"
-	Converted     = "converted"
-	MaxDrafts     = 128
-	MaxOperations = 2048
-	MaxBriefBytes = 4096
+	Active          = "active"
+	Discarded       = "discarded"
+	Converted       = "converted"
+	MaxDrafts       = 128
+	MaxOperations   = 2048
+	MaxBriefBytes   = 4096
+	MaxContentBytes = 96 << 10
+	MaxReceiptBytes = 100 << 10
 
 	CodeNotFound        = "draft_not_found"
 	CodeNotActive       = "draft_not_active"
@@ -25,12 +28,13 @@ const (
 )
 
 type Content struct {
-	Brief            string `json:"brief"`
-	Title            string `json:"title"`
-	CharacterName    string `json:"characterName"`
-	CharacterPersona string `json:"characterPersona"`
-	Opening          string `json:"opening"`
-	AvatarCatalogID  string `json:"avatarCatalogId,omitempty"`
+	Brief            string         `json:"brief"`
+	Title            string         `json:"title"`
+	CharacterName    string         `json:"characterName"`
+	CharacterPersona string         `json:"characterPersona"`
+	Opening          string         `json:"opening"`
+	AvatarCatalogID  string         `json:"avatarCatalogId,omitempty"`
+	InitialWorldbook []InitialEntry `json:"initialWorldbook,omitempty"`
 }
 
 type Draft struct {
@@ -53,8 +57,10 @@ type Repository interface {
 	ConfirmDraft(context.Context, string, string, int64) (Draft, error)
 }
 
-// CheckContent permits incomplete fields but bounds the persisted editor values.
-func CheckContent(c Content) error {
+// EncodeContent validates and encodes the bounded editor values. Keep the
+// existing field order and omit the optional empty array to retain #96's
+// exact empty-worldbook fingerprint and receipt representation.
+func EncodeContent(c Content) ([]byte, error) {
 	for _, f := range []struct {
 		name, value string
 		max         int
@@ -63,21 +69,43 @@ func CheckContent(c Content) error {
 		{"characterName", c.CharacterName, work.MaxNameLength},
 		{"characterPersona", c.CharacterPersona, work.MaxTextLength}, {"opening", c.Opening, work.MaxTextLength},
 	} {
-		if len(f.value) > f.max || !utf8.ValidString(f.value) || strings.ContainsRune(f.value, 0) {
-			return work.NewRepositoryError(work.CodeInvalidInput, f.name+" is invalid or too long")
+		if !validDraftText(f.value, f.max) {
+			return nil, work.NewRepositoryError(work.CodeInvalidInput, f.name+" is invalid or too long")
 		}
 	}
 	if c.AvatarCatalogID != "" && !work.ValidID(c.AvatarCatalogID) {
-		return work.NewRepositoryError(work.CodeInvalidInput, "avatarCatalogId is not a valid catalog ID")
+		return nil, work.NewRepositoryError(work.CodeInvalidInput, "avatarCatalogId is not a valid catalog ID")
 	}
-	return nil
+	if err := checkInitialWorldbook(c.InitialWorldbook); err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(c)
+	if err != nil {
+		return nil, work.NewRepositoryError(work.CodeStorageFailed, "encode story draft content")
+	}
+	if len(data) > MaxContentBytes {
+		return nil, fieldError("content", "encoded draft content exceeds 96 KiB")
+	}
+	return data, nil
+}
+
+func validDraftText(value string, max int) bool {
+	return len(value) <= max && utf8.ValidString(value) && !strings.ContainsRune(value, 0)
 }
 
 func (c Content) InitialDefinition() (*work.WorkDefinition, error) {
-	return work.BuildInitialDefinition(work.CreateWorkInput{
+	def, err := work.BuildInitialDefinition(work.CreateWorkInput{
 		Title: strings.TrimSpace(c.Title), CharacterName: strings.TrimSpace(c.CharacterName),
 		CharacterPersona: c.CharacterPersona, OpeningText: c.Opening, AvatarCatalogID: c.AvatarCatalogID,
 	})
+	if err != nil {
+		return nil, err
+	}
+	def.Worldbook, err = initialWorldbook(c.InitialWorldbook)
+	if err != nil {
+		return nil, err
+	}
+	return def, nil
 }
 
 // Error describes a draft lifecycle conflict without echoing authored content.
