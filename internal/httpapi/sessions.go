@@ -197,8 +197,13 @@ func (in *creatorMessageRequest) UnmarshalJSON(data []byte) error {
 	if _, err := decodeStrictField(fields, "input", &in.Input); err != nil {
 		return err
 	}
-	if _, err := decodeStrictField(fields, "selection", &in.Selection); err != nil {
-		return err
+	if raw, present := fields["selection"]; present {
+		if _, err := strictFields(raw, "kind", "id", "parentPageId", "answerRunId"); err != nil {
+			return err
+		}
+		if _, err := decodeStrictField(fields, "selection", &in.Selection); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -237,22 +242,24 @@ type runRefResponse struct {
 // ProposalStatus are set only for proposal_saved. Diagnostic is the
 // safe reason for no_valid_candidate.
 type creatorMessageResponse struct {
-	RunRef         runRefResponse `json:"runRef"`
-	RunStatus      string         `json:"runStatus"`
-	Outcome        string         `json:"outcome"`
-	Reply          string         `json:"reply,omitempty"`
-	ProposalID     string         `json:"proposalId,omitempty"`
-	ProposalStatus string         `json:"proposalStatus,omitempty"`
-	Diagnostic     string         `json:"diagnostic,omitempty"`
+	RunRef         runRefResponse             `json:"runRef"`
+	RunStatus      string                     `json:"runStatus"`
+	Outcome        string                     `json:"outcome"`
+	Reply          string                     `json:"reply,omitempty"`
+	ProposalID     string                     `json:"proposalId,omitempty"`
+	ProposalStatus string                     `json:"proposalStatus,omitempty"`
+	Diagnostic     string                     `json:"diagnostic,omitempty"`
+	AssetChoices   []agent.CreatorAssetChoice `json:"assetChoices,omitempty"`
 }
 
 func summarizeCreatorOutcome(out *agent.CreatorOutcome) creatorMessageResponse {
 	res := creatorMessageResponse{
-		RunRef:     runRefResponse{SessionID: out.Ref.SessionID, RunID: out.Ref.RunID},
-		RunStatus:  string(out.RunStatus),
-		Outcome:    string(out.Kind),
-		Reply:      out.Reply,
-		Diagnostic: out.Diagnostic,
+		RunRef:       runRefResponse{SessionID: out.Ref.SessionID, RunID: out.Ref.RunID},
+		RunStatus:    string(out.RunStatus),
+		Outcome:      string(out.Kind),
+		Reply:        out.Reply,
+		Diagnostic:   out.Diagnostic,
+		AssetChoices: out.AssetChoices,
 	}
 	if out.Proposal != nil {
 		res.ProposalID = out.Proposal.ID

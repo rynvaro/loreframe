@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiError, type AssetRole, type LibraryAsset, type LibraryCard, type LibraryCollection, type LibraryPage, type LibraryQuery, type LoreFrameClient } from "../../api";
+import { ApiError, type AssetRole, type LibraryAsset, type LibraryCollection, type LibraryPage, type LibraryQuery, type LoreFrameClient } from "../../api";
 import type { Navigation } from "../navigation";
 import { useLocale } from "../locale";
+import { AssetCard } from "./card";
 import { MarkedImage } from "./annotation";
 import { roles, useAssetCopy } from "./copy";
 import { AssetUpload } from "./upload";
@@ -209,18 +210,4 @@ export function AssetLibrary({ client, navigation }: { client: LoreFrameClient; 
       onClick={() => { setPhase("loading"); setQuery(prev => ({ ...prev, cursor: page.nextCursor })); }}>{copy.loadMore}</button>}
     </>}
   </section>;
-}
-
-export function AssetCard({ item, disabled = false, onSelect }: { item: LibraryCard; disabled?: boolean; onSelect: (trigger: HTMLButtonElement) => void }) {
-  return <li className="lf-shelf-card">
-    <div className="lf-catalog-preview">
-      <img src={item.imageUrl} alt={item.description || ""} loading="lazy" />
-    </div>
-    <div className="lf-shelf-card-body">
-      <h3><button type="button" className="lf-product-button" disabled={disabled} onClick={event => onSelect(event.currentTarget)}>
-        {item.name || item.catalogId}
-      </button></h3>
-      <p>{[item.category, item.style, `${item.width} × ${item.height}`].filter(Boolean).join(" · ")}</p>
-    </div>
-  </li>;
 }

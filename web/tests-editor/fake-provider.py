@@ -21,6 +21,7 @@ stream:
     disconnects.
 """
 import json
+import re
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -53,7 +54,9 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length) if length else b""
         body = raw.decode("utf-8", "replace")
         request = json.loads(body)
-        last_message = request.get("messages", [{}])[-1]
+        messages = request.get("messages", [{}])
+        last_message = messages[-1]
+        user_text = next((str(item.get("content", "")) for item in reversed(messages) if item.get("role") == "user"), "")
         if last_message.get("role") == "user" and str(last_message.get("content", "")).split("\n\n", 1)[0] == "Please fail this reply.":
             self.send_response(500)
             self.send_header("Content-Type", "application/json")
@@ -96,6 +99,30 @@ class Handler(BaseHTTPRequestHandler):
                         ]}
                     ]})
                 payload = tool_call_answer("draw_fixture", "generate_asset", {"groups": groups})
+        elif user_text.startswith("fixture suggest coast"):
+            if last_message.get("role") == "tool":
+                payload = text_answer("Choose the amber coast or the blue coast.")
+            else:
+                payload = tool_call_answer("coast_search", "search_assets", {"category": "fixture coast", "role": "background"})
+        elif user_text.startswith("fixture use selected coast"):
+            selected = re.search(r"^Selection: catalog_asset ([A-Za-z0-9_-]+)$", user_text, re.MULTILINE)
+            id = selected.group(1) if selected else ""
+            if not id:
+                payload = text_answer("No host-selected asset.")
+            elif last_message.get("role") != "tool":
+                payload = tool_call_answer("coast_read", "read_resource", {"kind": "catalog_asset", "id": id})
+            elif "candidateId" in str(last_message.get("content", "")):
+                payload = text_answer("The beach proposal is ready.")
+            else:
+                item = json.loads(last_message["content"])["asset"]
+                payload = tool_call_answer("coast_propose", "propose_changes", {"operations": [
+                    {"op": "upsert_asset", "id": "coast_art", "asset": {"kind": "image", "catalogId": id}},
+                    {"op": "upsert_page", "id": "beach", "page": {"title": "Beach", "layout": {
+                        "kind": "scene", "backgroundAssetId": "coast_art", "aspectRatio": item["aspectRatio"]}}},
+                    {"op": "upsert_action", "id": "go_beach", "action": {"effects": [{"kind": "navigate", "pageId": "beach"}]}},
+                    {"op": "upsert_element", "pageId": "chat", "element": {
+                        "id": "go_beach", "kind": "button", "label": "Go to beach", "actionId": "go_beach"}},
+                ]})
         elif "candidateId" in body:
             payload = text_answer("Proposed.")
         elif "creator propose page" in body:

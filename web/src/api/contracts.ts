@@ -270,6 +270,13 @@ export interface RunRef {
   runId: string;
 }
 
+export interface CreatorAssetChoice {
+  catalogId: string;
+  name: string;
+  style?: string;
+  imageUrl: string;
+}
+
 export interface CreatorMessageResponse {
   runRef: RunRef;
   runStatus: string;
@@ -278,12 +285,14 @@ export interface CreatorMessageResponse {
   proposalId?: string;
   proposalStatus?: string;
   diagnostic?: string;
+  assetChoices?: CreatorAssetChoice[];
 }
 
 export interface CreatorSelection {
   kind?: string;
   id?: string;
   parentPageId?: string;
+  answerRunId?: string;
 }
 
 export interface PlayStartResult {

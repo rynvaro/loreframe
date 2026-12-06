@@ -1,6 +1,8 @@
 import { useLocale } from "../locale";
 
 const en = {
+  picker: "Choose an image", pick: "Use this image", choices: "Images found in the library",
+  pickerPrompt: "Select an image to preview it before using it.",
   system: "System library", shared: "Shared library", search: "Search assets", hideUpload: "Hide upload",
   story: "Story library", storyHelp: "Private assets are visible only to the selected story until you share them locally.",
   chooseStory: "Choose story", chooseStoryFirst: "Choose an existing story to browse or upload private assets.",
@@ -29,6 +31,8 @@ const en = {
   unsupported: "Choose a static PNG or JPEG image.", noMarks: "No objects marked.", retry: "Retry",
 };
 const zh: typeof en = {
+  picker: "选择图片", pick: "使用这张图", choices: "在素材库找到的图片",
+  pickerPrompt: "选一张图，先预览再使用。",
   system: "系统素材库", shared: "共享素材库", search: "搜索素材", hideUpload: "收起上传",
   story: "故事素材库", storyHelp: "私有素材只供所选故事使用，除非你主动共享到本机素材库。",
   chooseStory: "选择故事", chooseStoryFirst: "请选择一个已保存的故事，再浏览或上传私有素材。",

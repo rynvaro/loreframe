@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -90,30 +91,34 @@ func (p *retainedPending) pendingFingerprint() (string, error) {
 // not retained: the incoming input is used for the durable lookup
 // after the fingerprint match, which is the same payload.
 type creatorRequestOutcome struct {
-	fingerprint string
-	ref         domain.RunRef
-	runStatus   domain.RunStatus
-	kind        CreatorOutcomeKind
-	reply       string // Answer reply only; bounded by the publication bound.
-	diagnostic  string // NoValidCandidate diagnostic.
-	proposalID  string // Durable proposal identity; the proposal itself lives in the store.
-	err         error  // Terminal *CreatorError, or nil.
+	fingerprint        string
+	ref                domain.RunRef
+	runStatus          domain.RunStatus
+	kind               CreatorOutcomeKind
+	reply              string // Answer reply only; bounded by the publication bound.
+	diagnostic         string // NoValidCandidate diagnostic.
+	proposalID         string // Durable proposal identity; the proposal itself lives in the store.
+	choices            []CreatorAssetChoice
+	choiceBaseRevision string
+	err                error // Terminal *CreatorError, or nil.
 }
 
 // retainedCreatorOutcome is the canonical JSON form of one retained
 // creator request outcome, used only to measure the record: the
 // same fields the manager retains, nothing else.
 type retainedCreatorOutcome struct {
-	Fingerprint string `json:"fingerprint"`
-	SessionID   string `json:"sessionId"`
-	RunID       string `json:"runId"`
-	RunStatus   string `json:"runStatus"`
-	Kind        string `json:"kind"`
-	Reply       string `json:"reply,omitempty"`
-	Diagnostic  string `json:"diagnostic,omitempty"`
-	ProposalID  string `json:"proposalId,omitempty"`
-	ErrCode     string `json:"errorCode,omitempty"`
-	ErrMessage  string `json:"errorMessage,omitempty"`
+	Fingerprint        string               `json:"fingerprint"`
+	SessionID          string               `json:"sessionId"`
+	RunID              string               `json:"runId"`
+	RunStatus          string               `json:"runStatus"`
+	Kind               string               `json:"kind"`
+	Reply              string               `json:"reply,omitempty"`
+	Diagnostic         string               `json:"diagnostic,omitempty"`
+	ProposalID         string               `json:"proposalId,omitempty"`
+	Choices            []CreatorAssetChoice `json:"assetChoices,omitempty"`
+	ChoiceBaseRevision string               `json:"choiceBaseRevision,omitempty"`
+	ErrCode            string               `json:"errorCode,omitempty"`
+	ErrMessage         string               `json:"errorMessage,omitempty"`
 }
 
 // recordBytes measures one retained creator outcome as canonical
@@ -135,6 +140,7 @@ func (r *creatorRequestOutcome) recordBytes() int64 {
 		Reply:       r.reply,
 		Diagnostic:  r.diagnostic,
 		ProposalID:  r.proposalID,
+		Choices:     r.choices, ChoiceBaseRevision: r.choiceBaseRevision,
 	}
 	if cerr, ok := r.err.(*CreatorError); ok {
 		rec.ErrCode = cerr.Code
@@ -147,7 +153,7 @@ func (r *creatorRequestOutcome) recordBytes() int64 {
 	}
 	n := len(rec.Fingerprint) + len(rec.SessionID) + len(rec.RunID) + len(rec.RunStatus) +
 		len(rec.Kind) + len(rec.Reply) + len(rec.Diagnostic) + len(rec.ProposalID) +
-		len(rec.ErrCode) + len(rec.ErrMessage) + 64
+		len(rec.ErrCode) + len(rec.ErrMessage) + len(rec.ChoiceBaseRevision) + maxChoiceWireBytes + 64
 	return int64(n)
 }
 
@@ -178,6 +184,10 @@ func newCreatorRequestOutcome(fingerprint string, outcome *CreatorOutcome, err e
 			// record keeps ref/status/diagnostic and no reply,
 			// however large the model's text was.
 			rec.reply = outcome.Reply
+			rec.choices = slices.Clone(outcome.AssetChoices)
+			if len(rec.choices) > 0 {
+				rec.choiceBaseRevision = outcome.choiceBaseRevision
+			}
 		}
 	} else if cerr, ok := err.(*CreatorError); ok {
 		rec.ref = cerr.RunRef
@@ -630,6 +640,12 @@ func (m *CreatorSessions) SendMessage(ctx context.Context, sessionID string, in 
 			Proposal:  prop,
 		}, nil
 	}
+	if req.Selection != nil && req.Selection.AnswerRunID != "" {
+		if !sess.offeredAsset(req.BaseRevisionID, req.Selection) {
+			return nil, unavailableAssetChoice()
+		}
+		req.verifiedAssetChoice = true
+	}
 	if sess.attempts >= MaxCreatorAttemptsPerSession {
 		return nil, creatorError("capacity_exceeded", "creator attempt capacity reached", domain.RunRef{}, "")
 	}
@@ -741,6 +757,7 @@ func (m *CreatorSessions) replayRequestOutcome(ctx context.Context, sess *creato
 	out := &CreatorOutcome{
 		Ref: rec.ref, RunStatus: rec.runStatus, Kind: rec.kind,
 		Reply: rec.reply, Diagnostic: rec.diagnostic,
+		AssetChoices: slices.Clone(rec.choices), choiceBaseRevision: rec.choiceBaseRevision,
 	}
 	if rec.kind == CreatorOutcomeProposalSaved {
 		// The durable proposal is the authority: read it from

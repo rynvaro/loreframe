@@ -72,6 +72,7 @@ type CreatorSelection struct {
 	Kind         string `json:"kind,omitempty"`
 	ID           string `json:"id,omitempty"`
 	ParentPageID string `json:"parentPageId,omitempty"`
+	AnswerRunID  string `json:"answerRunId,omitempty"`
 }
 
 // SaveProposalInput is the creator input for persisting a staged
