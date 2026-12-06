@@ -182,3 +182,7 @@ Local single-user scope is intentional. Separate product roles are not authentic
 | S-14 | Creator retry after response loss/restart finds stored proposal without another Run. |
 
 Test actual SQLite and HTTP handlers, not mock-only persistence. Cross-check D3/D4/D5/D6 scenarios, deterministic fixtures, race/fault tests and real-provider acceptance. Exact driver, schema migration SQL, DTO implementation and budget tuning belong to scoped implementation issues; the agreed semantics above are mandatory.
+
+## Pre-work initialization extension (proposed D9)
+
+[Durable story drafts](story-initialization.md) extends D7 with an independent pre-work aggregate, bounded operation records, draft/version-scoped generation and read-only durable status, and atomic conversion into a valid Work and initial Revision. #75 implements the reviewed draft API and migration before #63. Existing POST /api/works wire contract and independent durable replay remain authoritative; share initial-work validation and transaction primitives. No Work/Revision/Proposal writes before confirmation, no automatic model invocation on recovery, and no T17 conversation persistence.
