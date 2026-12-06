@@ -7,12 +7,13 @@
 // work.Catalog port; the work package never imports this package.
 // SVG assets are trusted bundled content rendered as images; there is
 // no arbitrary SVG upload and no general-purpose sanitizer. Uploaded raster
-// images enter through the bounded Shared library in library.go.
+// images enter through the bounded asset library in library.go.
 package assets
 
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -72,9 +73,10 @@ type manifest struct {
 // consistent with the declared aspect ratio, and anchors must be
 // valid normalized rectangles.
 type Catalog struct {
-	root    string
-	entries map[string]Entry
-	library *Library
+	root       string
+	entries    map[string]Entry
+	library    *Library
+	bundledKey [32]byte
 }
 
 // Load reads and verifies the catalog manifest at path. The catalog
@@ -114,6 +116,9 @@ func Load(path string) (*Catalog, error) {
 		return nil, fmt.Errorf("resolve catalog root: %w", err)
 	}
 	c := &Catalog{root: root, entries: make(map[string]Entry, len(m.Assets))}
+	if _, err := rand.Read(c.bundledKey[:]); err != nil {
+		return nil, fmt.Errorf("create bundled catalog cursor key: %w", err)
+	}
 	for _, id := range sortedKeys(m.Assets) {
 		entry := m.Assets[id]
 		if err := c.verifyEntry(id, entry); err != nil {
