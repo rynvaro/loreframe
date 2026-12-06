@@ -145,6 +145,20 @@ func (op Operation) MarshalJSON() ([]byte, error) {
 
 func opPath(i int) string { return fmt.Sprintf("operations[%d]", i) }
 
+// missingOperationField is created only for fields named by the work
+// contract, never from a model- or author-supplied key.
+type missingOperationField struct {
+	op    OpName
+	field string
+}
+
+func (e *missingOperationField) Error() string {
+	if e.op == "" {
+		return fmt.Sprintf("field %q is required", e.field)
+	}
+	return fmt.Sprintf("%s: field %q is required", e.op, e.field)
+}
+
 // DecodeOperations strictly decodes a JSON array of operations. It
 // rejects oversized input, duplicate keys, unknown operations, and
 // fields that are missing or not allowed for the operation. All
@@ -203,7 +217,13 @@ func DecodeOperations(data []byte) ([]Operation, error) {
 	var details []FieldError
 	for i, raw := range raws {
 		if err := decodeOperation(raw, &ops[i]); err != nil {
-			details = append(details, FieldError{Path: opPath(i), Code: CodeInvalidInput, Message: err.Error()})
+			detail := FieldError{Path: opPath(i), Code: CodeInvalidInput, Message: err.Error()}
+			var missing *missingOperationField
+			if errors.As(err, &missing) {
+				detail.Path += "." + missing.field
+				detail.missingRequiredOperationField = true
+			}
+			details = append(details, detail)
 			continue
 		}
 		details = append(details, targetIDErrors(i, &ops[i])...)
@@ -249,7 +269,7 @@ func decodeOperation(raw json.RawMessage, op *Operation) error {
 		return err
 	}
 	if err := requireField(fields, "op"); err != nil {
-		return err
+		return &missingOperationField{field: "op"}
 	}
 	if _, err := decodeField(fields, "op", &op.Op); err != nil {
 		return err
@@ -270,7 +290,7 @@ func decodeOperation(raw json.RawMessage, op *Operation) error {
 	}
 	for _, name := range allowed {
 		if err := requireField(fields, name); err != nil {
-			return fmt.Errorf("%s: %w", string(op.Op), err)
+			return &missingOperationField{op: op.Op, field: name}
 		}
 	}
 	targets := map[string]any{
