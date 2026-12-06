@@ -33,12 +33,11 @@ test("Studio opens a real story card by keyboard and starts only the saved head 
   await expect(card.getByRole("link", { name: "Play: The Quiet Bookshop" })).toHaveAttribute("href", `/play/${workId}`);
   await capture(page, "studio-library-desktop");
   await card.getByRole("link", { name: "Continue editing" }).press("Enter");
-  await expect(page.getByRole("heading", { name: "AI Copilot" })).toBeVisible();
-  await expect(page.getByText("The bookshop bell rings.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "AI Create" })).toBeVisible();
+  await expect(page.getByRole("log")).toBeVisible();
   await page.getByRole("button", { name: "Create a new character", exact: true }).press("Enter");
   await expect(page.getByLabel("Message to the creator")).toHaveValue("Create a new character");
   await page.getByRole("button", { name: "Title", exact: true }).click();
-  await page.getByRole("button", { name: "Properties", exact: true }).press("Enter");
   await expect(page.getByRole("heading", { name: "Work title" })).toBeVisible();
   await page.evaluate(() => window.scrollTo(0, 0));
   await capture(page, "studio-editor-desktop");
@@ -75,7 +74,6 @@ test.describe("Studio on a touch viewport", () => {
     await expect(link).toHaveAccessibleName("Continue editing");
     await link.tap();
     await page.getByRole("button", { name: "Title", exact: true }).tap();
-    await page.getByRole("button", { name: "Properties", exact: true }).tap();
     const draft = page.getByRole("textbox", { name: "Title", exact: true });
     await draft.fill("Keep the authored text");
     await choosePreference(page, "Language", "zh-CN");
@@ -83,10 +81,12 @@ test.describe("Studio on a touch viewport", () => {
     await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await expect(page.getByRole("textbox", { name: "标题", exact: true })).toHaveValue("Keep the authored text");
-    await expect(page.getByRole("heading", { name: "AI 创作助手" })).toBeVisible();
+    await page.getByRole("button", { name: "AI 创作", exact: true }).tap();
+    await expect(page.getByRole("heading", { name: "AI 创作" })).toBeVisible();
+    await page.getByRole("button", { name: "标题", exact: true }).tap();
+    await expect(page.getByRole("textbox", { name: "标题", exact: true })).toHaveValue("Keep the authored text");
     await expect(page.getByText("● 有未保存编辑")).toBeVisible();
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
-    await page.getByRole("button", { name: "属性", exact: true }).tap();
     await capture(page, "studio-editor-mobile-zh");
     await page.getByRole("button", { name: "我的故事", exact: true }).tap();
     await expect(page.getByRole("alertdialog", { name: "未保存编辑" })).toContainText("离开创作者工作台前");
@@ -150,6 +150,7 @@ test("Studio localizes invalid numeric and JSON input without changing the draft
   expect(edited.ok(), await edited.text()).toBeTruthy();
   await page.goto("/studio");
   await openStudioWork(page, workId);
+  await page.locator("summary").filter({ hasText: "Advanced" }).click();
   await page.getByRole("button", { name: "counter (integer)", exact: true }).click();
   await page.getByRole("textbox", { name: "Default (JSON literal)", exact: true }).fill("1.25");
   await expect(page.getByText("expected a safe integer, got 1.25", { exact: true })).toBeVisible();
@@ -220,4 +221,27 @@ test("Studio translates a committed-but-unread save and keeps the revision throu
   await page.getByRole("button", { name: "重载当前版本", exact: true }).click();
   await expect(page.getByText(`已重载当前版本 ${committed}。`, { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Committed by the server", exact: true })).toBeVisible();
+});
+
+test("AI Create identifies the current named resource and preserves draft text across views", async ({ page, request }) => {
+  const { workId, revisionId } = await seed(request, "Context fixture");
+  const saved = await request.post(`/api/works/${workId}/revisions`, { data: {
+    requestId: randomUUID(), baseRevisionId: revisionId,
+    operations: [
+      { op: "upsert_page", id: "internal_reading", page: { title: "Reading corner", layout: { kind: "chat", characterId: "character_1" } } },
+      { op: "upsert_page", id: "internal_kitchen", page: { title: "Kitchen", layout: { kind: "chat", characterId: "character_1" } } },
+    ],
+  } });
+  expect(saved.ok(), await saved.text()).toBeTruthy();
+  await page.goto(`/studio/works/${workId}`);
+  await page.getByRole("button", { name: "Reading corner", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Page title" })).toHaveValue("Reading corner");
+  await page.getByRole("textbox", { name: "Page title" }).fill("Reading corner draft");
+  await page.getByRole("button", { name: "AI Create", exact: true }).click();
+  await expect(page.getByText("Editing context: Reading corner draft", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Kitchen", exact: true }).click();
+  await page.getByRole("button", { name: "AI Create", exact: true }).click();
+  await expect(page.getByText("Editing context: Kitchen", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Reading corner draft", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Page title" })).toHaveValue("Reading corner draft");
 });

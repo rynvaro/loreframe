@@ -1,5 +1,27 @@
 // Studio chrome only; story text, model output, DTOs and IDs never pass here.
 export const zhStudio: Readonly<Record<string, string>> = {
+  "Editing context: {name}": "当前编辑对象：{name}",
+  "Unnamed character": "未命名角色",
+  "Untitled page": "未命名页面",
+  "Untitled worldbook entry": "未命名世界书条目",
+  "Unnamed element": "未命名元素",
+  "{name} ({number})": "{name}（{number}）",
+
+  "Advanced": "高级",
+  "Story assets": "故事素材",
+  "Browse images": "浏览图片",
+  "Upload image": "上传图片",
+  "Generate SVG": "生成 SVG",
+  "Saved to story assets: {name}": "已保存到故事素材：{name}",
+  "Image role": "图片用途",
+  "Object image": "物体图片",
+
+  "AI Create": "AI 创作",
+  "Conversation details": "对话详情",
+  "Use image: {name}": "使用图片：{name}",
+  "This image choice is no longer current. Search again.": "这张候选图已过期，请重新搜索。",
+  "Canvas": "画布",
+
   "Creator Studio": "创作者工作台",
   "Your story starts here": "从这里开始创作",
   "Turn your story into a world.": "把你的故事变成一个世界。",

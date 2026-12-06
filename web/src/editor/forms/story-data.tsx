@@ -172,6 +172,8 @@ export function AssetForm({
             onChange({ ...asset, catalogId: event.target.value })
           }
         >
+          {asset.catalogId && !catalog.some(a => a.catalogId === asset.catalogId) &&
+            <option value={asset.catalogId}>{asset.catalogId}</option>}
           {catalog.map((a) => (
             <option key={a.catalogId} value={a.catalogId}>
               {a.catalogId} ({a.width}x{a.height})

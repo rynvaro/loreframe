@@ -168,6 +168,8 @@ export interface PreviewPaneProps {
   /** Whether a clicked element may be selected into the edit buffer. */
   allowSelect: boolean;
   selectedElementId: string | null;
+  selectedPageId?: string;
+  initialPageId?: string;
   onSelectElement: (pageId: string, elementId: string) => void;
   /**
    * A manual preview omits invalid draft text from its
@@ -187,12 +189,15 @@ export function PreviewPane({
   operationsText,
   allowSelect,
   selectedElementId,
+  selectedPageId,
+  initialPageId,
   onSelectElement,
   manualBlocked,
 }: PreviewPaneProps) {
   const t = useStudioText();
   const rendererText = usePlayText();
-  const [pageId, setPageId] = useState<string>(definition.entryPageId);
+  const [localPageId, setPageId] = useState<string>(initialPageId ?? definition.entryPageId);
+  const pageId = selectedPageId ?? localPageId;
   const [sourceDefinition, setSourceDefinition] =
     useState<WorkDefinition | null>(null);
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
@@ -339,6 +344,7 @@ export function PreviewPane({
         <label>
           {t("Page")}<select
             value={pageId}
+            disabled={selectedPageId !== undefined}
             onChange={(event) => setPageId(event.target.value)}
           >
             {pageIds.map((id) => (

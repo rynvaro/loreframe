@@ -110,3 +110,58 @@ test("a typed refusal of an inactive retry keeps the original operation recovera
   const status = await request.get(`/api/asset-library/generations/${id}`);
   expect((await status.json()).outcome.state).toBe("cancelled");
 });
+
+test("Studio retains the generation recovery owner from the first held status read", async ({ page, request }) => {
+  const created = await request.post("/api/works", { data: {
+    requestId: randomUUID(), title: "Recovery fixture", opening: "Welcome.",
+    character: { name: "Mira", persona: "A guide." },
+  } });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const { workId } = await created.json();
+  const id = randomUUID();
+  const base = `/api/works/${workId}/asset-library/generations`;
+  const pending = await request.post(base, { data: {
+    generationOperationId: id, brief: "Fixture: do not draw.",
+    constraints: { width: 320, height: 200, metadata: { name: "Pending image", role: "background" } },
+  } });
+  expect(pending.ok(), await pending.text()).toBeTruthy();
+  expect((await pending.json()).outcome).toEqual({ state: "pending", attempt: "inactive" });
+
+  await page.goto(`/studio/works/${workId}`);
+  await page.locator("summary").filter({ hasText: "Advanced" }).click();
+  await page.getByRole("button", { name: "Add asset", exact: true }).click();
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await expect(page.getByRole("alertdialog")).toBeVisible();
+  await page.getByRole("button", { name: "Generate SVG", exact: true }).click();
+  const owner = page.getByRole("region", { name: "Generate SVG" });
+  await owner.getByLabel("Generation ID").fill(id);
+
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  await page.route(`**${base}/${id}`, async route => {
+    await hold;
+    await route.continue();
+  }, { times: 1 });
+  const lookup = page.waitForRequest(req => req.method() === "GET" && req.url().endsWith(`/generations/${id}`));
+  await owner.getByRole("button", { name: "Recover by generation ID" }).click();
+  try {
+    await lookup;
+    await expect(page.getByRole("button", { name: "Browse images", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Title", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Discard and continue" })).toBeDisabled();
+    await page.getByRole("link", { name: "Studio", exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/studio/works/${workId}$`));
+  } finally {
+    release();
+  }
+  await expect(owner.getByRole("status")).toContainText("No image has been registered");
+  await expect(owner.getByRole("button", { name: "Check status" })).toBeEnabled();
+  await owner.getByRole("button", { name: "Cancel generation" }).click();
+  await expect(owner.getByRole("status")).toHaveText("Generation cancelled.");
+  await expect(page.getByRole("button", { name: "Title", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Discard and continue" })).toBeEnabled();
+  await page.getByRole("button", { name: "Browse images", exact: true }).click();
+  await expect(owner).toHaveCount(0);
+  expect((await (await request.get(`${base}/${id}`)).json()).outcome).toEqual({ state: "cancelled" });
+});

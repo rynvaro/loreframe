@@ -28,6 +28,7 @@ test("plays a saved revision, navigates in the same session, and shows committed
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/studio");
   await openStudioWork(page, workId);
+  await page.getByRole("button", { name: "History", exact: true }).click();
   await page.getByRole("listitem").filter({ hasText: "(head)" }).getByRole("button", { name: "Inspect" }).click();
   await page.getByRole("button", { name: "Play this revision" }).click();
 
@@ -96,6 +97,7 @@ test("dismisses removed sessions and recovers from a lost close response without
   const { workId } = await created.json();
   await page.goto("/studio");
   await openStudioWork(page, workId);
+  await page.getByRole("button", { name: "History", exact: true }).click();
   await page.getByRole("listitem").filter({ hasText: "(head)" }).getByRole("button", { name: "Inspect" }).click();
   const player = page.getByRole("region", { name: "Interactive player" });
   const play = page.getByRole("button", { name: "Play this revision" });
@@ -140,6 +142,7 @@ test("does not resend a committed capacity-limited reply after a failed feed ref
   const { workId } = await created.json();
   await page.goto("/studio");
   await openStudioWork(page, workId);
+  await page.getByRole("button", { name: "History", exact: true }).click();
   await page.getByRole("listitem").filter({ hasText: "(head)" }).getByRole("button", { name: "Inspect" }).click();
   await page.getByRole("button", { name: "Play this revision" }).click();
   const player = page.getByRole("region", { name: "Interactive player" });

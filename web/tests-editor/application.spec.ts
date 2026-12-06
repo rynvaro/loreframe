@@ -125,7 +125,7 @@ test("cancels both back and forward with an invalid Studio draft without changin
   await expect(page).toHaveURL(workURL);
   await page.getByRole("button", { name: "Title", exact: true }).click();
   await page.getByLabel("Title").fill("Locally edited title");
-  await page.getByRole("button", { name: /\(chat\)$/ }).click();
+  await page.getByRole("button", { name: "Messages", exact: true }).click();
   await page.getByLabel("Layout kind").selectOption("scene");
   const field = page.getByRole("textbox", { name: "Aspect ratio (width / height)" });
   await field.fill("-");
@@ -240,7 +240,7 @@ test("approved back navigation rechecks invalid edits made before the delayed ta
   await page.goto("/");
   await page.getByRole("link", { name: "Studio", exact: true }).click();
   await openStudioWork(page, workId);
-  await page.getByRole("button", { name: /\(chat\)$/ }).click();
+  await page.getByRole("button", { name: "Room", exact: true }).click();
   const field = page.getByRole("textbox", { name: "Aspect ratio (width / height)" });
   await expect(field).toHaveValue("1.5");
 

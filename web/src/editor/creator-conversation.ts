@@ -33,16 +33,25 @@ import {
   describeApiError,
   freezeCreateCreatorSession,
   freezeCreatorMessage,
+  freezeCreatorAssetChoice,
   LoreFrameClient,
   TransportError,
   type CreatorSelection,
+  type CreatorMessageResponse,
   type FrozenRequest,
 } from "../api";
 import type { ResourceSelection } from "./domain/editor-contracts";
 
+export type AssetOffer = {
+  answer: CreatorMessageResponse;
+  baseRevisionId: string;
+  brief: string;
+};
+
 export interface AssistantMessage {
   role: "user" | "assistant" | "system";
   text: string;
+  offer?: AssetOffer;
 }
 
 export interface CreatorConversationProps {
@@ -231,7 +240,12 @@ export function createCreatorConversation({ client, workId, generation, onCreati
         });
         onProposalSaved(gen, wid, response.proposalId);
       } else if (response.outcome === "answer") {
+        const request = JSON.parse(frozen.body) as { input: string; baseRevisionId: string };
+        const offer = response.runStatus === "completed" && response.runRef.sessionId === id && response.assetChoices?.length
+          ? { answer: response, baseRevisionId: request.baseRevisionId, brief: request.input }
+          : undefined;
         append({
+          ...(offer && { offer }),
           role: "assistant",
           text:
             response.reply !== undefined && response.reply !== ""
@@ -315,7 +329,7 @@ export function createCreatorConversation({ client, workId, generation, onCreati
   };
 
   const submit = ({ headBlocked, dirty, headRevisionId, selection, canDispatchNewMessage,
-    onDirtyGuard, onProposalSaved }: SubmitContext, retry = false) => {
+    onDirtyGuard, onProposalSaved }: SubmitContext, retry = false, choice?: { offer: AssetOffer; catalogId: string; label: string }) => {
     const { lostFrozen, creationLost, pending, input } = state;
     if (!mounted || (retry && !lostFrozen && !creationLost)) return;
     const retryFrozen = retry ? lostFrozen ?? undefined : undefined;
@@ -324,7 +338,8 @@ export function createCreatorConversation({ client, workId, generation, onCreati
     // abandonment (Discard lost request) resolves it.
     if ((lostFrozen || creationLost) && !retry) return;
     if (pending || (headBlocked && !retryFrozen)) return;
-    const text = input;
+    const text = choice?.offer.brief ?? input;
+    const choiceRequest = choice || (retryFrozen && (JSON.parse(retryFrozen.body).selection?.kind === "catalog_asset"));
     if (!retryFrozen && !creationLost && !text.trim()) return;
     const proceed = async (baseRevisionId: string) => {
       if (!mounted || state.pending || state.lostFrozen !== lostFrozen || state.creationLost !== creationLost) return;
@@ -334,34 +349,40 @@ export function createCreatorConversation({ client, workId, generation, onCreati
       // session.
       const gen = generation;
       const wid = workId;
+      if (choice && (baseRevisionId !== choice.offer.baseRevisionId ||
+          state.sessionId !== choice.offer.answer.runRef.sessionId || state.sessionGone)) {
+        setError("This image choice is no longer current. Search again.");
+        return;
+      }
       setPending(true);
       setError(null);
       if (!retryFrozen && !creationLost) {
-        append({ role: "user", text });
+        append({ role: "user", text: choice?.label ?? text });
       }
       try {
-        await ensureSession();
+        if (!choice) await ensureSession();
         // A creation that resolved after unmount (a work switch
         // while the creation was in flight) must not proceed to
         // dispatch its message: the session is being closed by
         // the unmount cleanup, and the message was never sent.
         if (!mounted) return;
         if (!retryFrozen && canDispatchNewMessage &&
-            !canDispatchNewMessage(baseRevisionId, selection)) {
+            !canDispatchNewMessage(baseRevisionId, choice ? null : selection)) {
           setError("The head or selected resource changed while preparing the message. Reload or select a saved resource and try again.");
           return;
         }
         const frozen =
           retryFrozen ??
+          (choice ? freezeCreatorAssetChoice(state.sessionId ?? "", baseRevisionId, text, choice.offer.answer, choice.catalogId) :
           freezeCreatorMessage(
             state.sessionId ?? "",
             baseRevisionId,
             text,
             selectionForMessage(selection),
-          );
+          ));
         const ok = await send(frozen, gen, wid, onProposalSaved);
         if (ok) {
-          setInput("");
+          if (!choiceRequest) setInput("");
           setLostFrozen(null);
           setCreationLost(false);
         }
@@ -473,6 +494,9 @@ export function createCreatorConversation({ client, workId, generation, onCreati
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    setInput, submit, discardLost, closeSession, startNewConversation,
+    setInput, submit,
+    chooseAsset: (context: SubmitContext, offer: AssetOffer, catalogId: string, label: string) =>
+      submit(context, false, { offer, catalogId, label }),
+    discardLost, closeSession, startNewConversation,
   };
 }

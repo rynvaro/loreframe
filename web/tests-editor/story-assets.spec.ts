@@ -26,7 +26,7 @@ test("privately uploads to one Story, renders owned images, and explicitly share
     const more = page.getByRole("button", { name: "Load more stories" });
     const option = chooser.locator(`option[value="${workId}"]`);
     for (let i = 0; i < 5; i++) {
-      await expect.poll(async () => await option.count() > 0 || await more.isEnabled()).toBe(true);
+      await expect.poll(async () => await option.count() > 0 || (await more.count() > 0 && await more.isEnabled())).toBe(true);
       if (await option.count()) break;
       await more.click();
     }
