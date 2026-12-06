@@ -55,6 +55,10 @@ These editable SVG wireframes are high-fidelity layout references recreated from
 
 T15 is a tracking gate. After T16 acceptance, implement [T15.1 / #52](https://github.com/rynvaro/loreframe/issues/52) (application shell/routes/gallery/localization foundation), [T15.2 / #53](https://github.com/rynvaro/loreframe/issues/53) (Studio presentation and safe Markdown), then [T15.3 / #54](https://github.com/rynvaro/loreframe/issues/54) (immersive player, localization completion, integrated visual acceptance). The first three children are merged. The ordered follow-up below extends T15 before acceptance; preserve original contracts except any explicitly reviewed, evidence-backed creator diagnostic/fix.
 
+## Visual-system follow-up (proposed)
+
+See [Loreframe visual system](visual-system.md) and its English component specimen. #63 introduces Radix Primitives, Lucide and a refined shared CSS token/component system without a Tailwind migration; #64 applies the same primitives to image-first asset discovery and guided editing; #65 verifies actual visual quality across gallery, Studio and player at desktop/phone widths, both themes/locales. Preserve all controllers and guards. This refines D9/D11 presentation only and changes no dependency edges.
+
 ## Verification and delivery
 
 Use #45 acceptance criteria: actual empty/populated screens, both locales/themes, keyboard/touch, desktop/mobile, navigation/deep-link reload, safe Markdown, no loss of dirty/uncertain state on controlled navigation, explicit browser unload limitations and full regression. Maintainer visual and usability acceptance is required. T14 retains original AC-01–07, R-12 and AI-14, actual configured provider and delivery evidence. Deliver one runnable product; record two complementary demo flows (Creator Studio and Player Experience) using the same saved reference work. Mockups do not count as evidence. No credentials or private assessment materials.
