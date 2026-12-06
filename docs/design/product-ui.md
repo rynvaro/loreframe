@@ -26,7 +26,7 @@ Hard reload, tab close, browser termination and external navigation are differen
 
 ## Original PR #46 visual concepts (historical)
 
-These editable SVG wireframes are high-fidelity layout references recreated from the conversation's proposed SVG designs, with a separate player gallery added. Illustrations and example data are hypothetical; they are not actual product screenshots, nor new story-specific assets. Use real existing approved assets or neutral placeholders in implementation. The SVG hotspots/selection frame illustrate existing selection and geometry controls, not a requirement for drag-and-drop resizing.
+These older editable SVG wireframes record the original layout direction. The consolidated [nine-board product map](product-map.md#2-screen-review-set) supersedes their compositions and is the proposed implementation reference after #84 approval. Illustrations and example data are hypothetical; they are not actual product screenshots, nor new story-specific assets. Use real existing approved assets or neutral placeholders in implementation. The SVG hotspots/selection frame illustrate existing selection and geometry controls, not a requirement for drag-and-drop resizing.
 
 ### Creator Studio library
 
