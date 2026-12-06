@@ -94,9 +94,9 @@ test("creator proposal can be rejected and stays listed as rejected", async ({
   // The rejected proposal stays listed (all statuses, not only
   // pending) and can be reopened and previewed.
   await expect(
-    page.getByRole("button", { name: /Review prop_/ }),
+    page.getByRole("button", { name: /Review proposal/ }),
   ).toBeVisible();
-  await page.getByRole("button", { name: /Review prop_/ }).click();
+  await page.getByRole("button", { name: /Review proposal/ }).click();
   await expect(page.getByText("Proposal review")).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Apply proposal" }),

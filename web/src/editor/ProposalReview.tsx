@@ -1,3 +1,5 @@
+import { Eye, FileCheck2 } from "lucide-react";
+import type { ResourceChange } from "../api";
 import { studioStatus, useStudioText } from "./studio-copy";
 import { useProposalActions, type ProposalReviewProps } from "./use-proposal-actions";
 
@@ -8,14 +10,36 @@ function prettyJson(value: unknown): string {
   return JSON.stringify(value, null, 2);
 }
 
+function changeLabel(change: ResourceChange): string | undefined {
+  const value = change.after ?? change.before;
+  if (typeof value !== "object" || value === null) return undefined;
+  for (const field of ["title", "name", "label", "alt"] as const) {
+    const label = (value as Record<string, unknown>)[field];
+    if (typeof label === "string" && label.trim()) return label;
+  }
+  return undefined;
+}
+
 export function ProposalReview(props: ProposalReviewProps) {
   const t = useStudioText();
   const { proposal, onPreview, busy, recoveryActive, retainedOperation } = props;
   const { pending, error, apply, reject } = useProposalActions(props);
   const isPending = proposal.status === "pending";
   return (
-    <div className="ed-panel">
-      <h2>{t("Proposal review")}</h2>
+    <section className="studio-proposal-focus" aria-label={t("Proposal review")}>
+      <div className="studio-proposal-top">
+        <div><span className="studio-eyebrow"><FileCheck2 size={15} aria-hidden /> {t(isPending ? "Proposal ready" : "Saved proposal")}</span>
+          <h2>{t("Proposal review")}</h2></div>
+        <span className="studio-source-label">{t(proposal.validation.valid ? "Validated" : "Validation failed")}</span>
+      </div>
+      {isPending && <p className="ed-status">{t("Not applied to the saved story.")}</p>}
+      <ul className="studio-change-summary">
+        {proposal.diff.changes.slice(0, 5).map((change, index) => <li key={index}>
+          <strong>{t(change.status)}</strong> {t(change.kind)}{changeLabel(change) ? ": " + changeLabel(change) : ""}
+        </li>)}
+      </ul>
+      <details className="studio-proposal-diff">
+        <summary>{t("View changes")}</summary>
       <p className="ed-status">
         {t("Proposal") + " "}{proposal.proposalId} {" " + t("— status")}{" "}
         <strong>{t(proposal.status)}</strong>
@@ -67,6 +91,7 @@ export function ProposalReview(props: ProposalReviewProps) {
         {proposal.operations.length} {" " + t("operation(s); validation")}{" "}
         {proposal.validation.valid ? t("passed") : t("failed")}.
       </p>
+      </details>
       {error ? (
         <p className="ed-status ed-status-error" role="alert">
           {studioStatus(t, error)}
@@ -78,7 +103,7 @@ export function ProposalReview(props: ProposalReviewProps) {
           className="ed-button"
           onClick={() => onPreview(proposal.proposalId)}
         >
-          {t("Preview candidate")}</button>
+          <Eye size={16} aria-hidden /> {t("Preview candidate")}</button>
         <button
           type="button"
           className="ed-button ed-button-primary"
@@ -108,6 +133,6 @@ export function ProposalReview(props: ProposalReviewProps) {
         <p className="ed-status">
           {t("This proposal is terminal; it cannot be applied or rejected again.")}</p>
       ) : null}
-    </div>
+    </section>
   );
 }

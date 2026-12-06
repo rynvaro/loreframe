@@ -1,0 +1,115 @@
+import { randomUUID } from "node:crypto";
+import { expect, test } from "@playwright/test";
+import { choosePreference } from "./shell-helpers";
+
+for (const [width, height, locale, theme] of [
+  [1440, 900, "en-US", "light"], [1440, 900, "zh-CN", "dark"],
+  [390, 844, "en-US", "dark"], [390, 844, "zh-CN", "light"],
+] as const) {
+  test(`Studio boards 05–07 run at ${width} ${locale} ${theme}`, async ({ page, request }, info) => {
+    const zh = locale === "zh-CN";
+    const title = zh ? "灯笼小屋" : "The Lantern Room";
+    const room = zh ? "客厅" : "Living room";
+    const leave = zh ? "留下晚餐" : "Leave supper";
+    const feedback = zh ? "晚餐已经放在桌上。" : "Supper is on the table.";
+    const first = await request.post("/api/works", { data: {
+      requestId: randomUUID(), title, opening: zh ? "欢迎回来。" : "Welcome home.",
+      character: { name: "Sophie", persona: "A patient host." },
+    } });
+    expect(first.ok(), await first.text()).toBeTruthy();
+    const { workId, revisionId } = await first.json();
+    const current = await request.post(`/api/works/${workId}/revisions`, { data: {
+      requestId: randomUUID(), baseRevisionId: revisionId, operations: [
+        { op: "upsert_asset", id: "room_art", asset: { kind: "image", catalogId: "bookshop_v1" } },
+        { op: "upsert_page", id: "room", page: { title: room, layout: { kind: "scene", backgroundAssetId: "room_art", aspectRatio: 1.5 } } },
+        { op: "upsert_action", id: "serve_supper", action: { effects: [{ kind: "notify", text: feedback }] } },
+        { op: "upsert_element", pageId: "room", element: { id: "supper", kind: "hotspot", label: leave, actionId: "serve_supper",
+          rect: { x: 0.2, y: 0.25, width: 0.3, height: 0.25 } } },
+      ],
+    } });
+    expect(current.ok(), await current.text()).toBeTruthy();
+    const head = (await current.json()).revisionId;
+    let writes = 0;
+    page.on("request", req => {
+      if (req.method() === "POST" && /\/(apply|restore|revisions|play-sessions)$/.test(new URL(req.url()).pathname)) writes++;
+    });
+    await page.setViewportSize({ width, height });
+    await page.goto(`/studio/works/${workId}`);
+    await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
+    await choosePreference(page, "Appearance:", theme);
+    if (zh) await choosePreference(page, "Language", locale);
+    const shot = async (name: string) => {
+      const workspace = page.getByRole("button", { name: zh ? "工作区" : "Workspace", exact: true });
+      if (width === 390) await workspace.click();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      const path = info.outputPath(`${name}.png`);
+      await page.screenshot({ path, fullPage: true, animations: "disabled" });
+      await info.attach(name, { path, contentType: "image/png" });
+      if (width === 390) await workspace.click();
+    };
+
+    await page.getByLabel(zh ? "发给创作助手的消息" : "Message to the creator").fill("creator propose page: add a quiet shop");
+    await page.getByRole("button", { name: zh ? "发送" : "Send", exact: true }).click();
+    await page.getByRole("button", { name: zh ? "预览提案" : "Preview candidate", exact: true }).click();
+    await expect(page.getByRole("region", { name: zh ? "提案预览" : "Candidate preview", exact: true })).toBeVisible();
+    await expect(page.locator(".studio-rendered-preview img.lf-scene-background")).toBeVisible();
+    await shot("05-ai-create");
+
+    await page.getByRole("button", { name: room, exact: true }).click();
+    await expect(page.getByRole("textbox", { name: zh ? "页面标题" : "Page title" })).toHaveValue(room);
+    if (width === 390) await page.getByRole("button", { name: zh ? "画布" : "Canvas", exact: true }).click();
+    const elements = page.getByRole("region", { name: zh ? "页面元素" : "Page elements" });
+    await elements.getByRole("button", { name: new RegExp(leave) }).click();
+    const action = page.getByRole("region", { name: zh ? "现有动作反馈" : "Existing action feedback" });
+    await expect(action).toContainText(feedback);
+    await expect(page.getByRole("combobox", { name: zh ? "互动" : "Action", exact: true })).toHaveValue("serve_supper");
+    await shot("06-scene-inspector");
+
+    await page.getByRole("button", { name: zh ? "版本" : "Versions", exact: true }).click();
+    const versions = page.getByRole("region", { name: zh ? "版本" : "Versions", exact: true });
+    await versions.getByRole("listitem").filter({ hasNotText: zh ? "（当前版本）" : "(head)" })
+      .getByRole("button", { name: zh ? "查看" : "Inspect", exact: true }).click();
+    const detail = page.getByRole("region", { name: zh ? "选中的版本" : "Selected version" });
+    await expect(detail.getByText(zh ? /历史版本/ : /Historical version/)).toBeVisible();
+    await detail.getByRole("button", { name: zh ? "预览此版本" : "Preview this revision" }).click();
+    await expect(page.getByRole("region", { name: zh ? "保存版本预览" : "Saved version preview" })).toContainText(zh ? "欢迎回来。" : "Welcome home.");
+    await shot("07-versions");
+    expect(writes).toBe(0);
+    expect((await (await request.get(`/api/works/${workId}`)).json()).headRevisionId).toBe(head);
+  });
+}
+
+test("a late version read cannot replace the most recently inspected version", async ({ page, request }) => {
+  const first = await request.post("/api/works", { data: {
+    requestId: randomUUID(), title: "First version", opening: "First opening.",
+    character: { name: "Mira", persona: "Host." },
+  } });
+  expect(first.ok(), await first.text()).toBeTruthy();
+  const { workId, revisionId } = await first.json();
+  const second = await request.post(`/api/works/${workId}/revisions`, { data: {
+    requestId: randomUUID(), baseRevisionId: revisionId, operations: [{ op: "set_title", title: "Second version" }],
+  } });
+  expect(second.ok(), await second.text()).toBeTruthy();
+  await page.goto(`/studio/works/${workId}`);
+  await page.getByRole("button", { name: "Versions", exact: true }).click();
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  await page.route(`**/api/works/${workId}/revisions/${revisionId}`, async route => {
+    await hold;
+    await route.continue();
+  }, { times: 1 });
+  const readStarted = page.waitForRequest(req => req.url().endsWith(`/revisions/${revisionId}`));
+  const readFinished = page.waitForResponse(res => res.url().endsWith(`/revisions/${revisionId}`));
+  const versions = page.getByRole("region", { name: "Versions", exact: true });
+  await versions.getByRole("listitem").filter({ hasText: "First version" }).getByRole("button", { name: "Inspect" }).click();
+  try {
+    await readStarted;
+    await versions.getByRole("listitem").filter({ hasText: "Second version" }).getByRole("button", { name: "Inspect" }).click();
+    await expect(page.getByRole("region", { name: "Selected version" }).getByRole("heading")).toHaveText("Second version");
+  } finally {
+    release();
+  }
+  await readFinished;
+  await expect(page.getByRole("region", { name: "Selected version" }).getByRole("heading")).toHaveText("Second version");
+});

@@ -157,12 +157,21 @@ export function useRevisionHistory({
     }
   };
 
+  const inspectSequence = useRef(0);
   const inspect = async (revisionId: string) => {
+    const sequence = ++inspectSequence.current;
     setError(null);
+    setSelected(null);
     try {
-      setSelected(await client.getRevision(workId, revisionId));
+      const detail = await client.getRevision(workId, revisionId);
+      if (sequence !== inspectSequence.current) return;
+      if (detail.workId !== workId || detail.revisionId !== revisionId) {
+        setError("The saved version response did not match the selected version.");
+        return;
+      }
+      setSelected(detail);
     } catch (err) {
-      setError(describeApiError(err));
+      if (sequence === inspectSequence.current) setError(describeApiError(err));
     }
   };
 

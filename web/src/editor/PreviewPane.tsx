@@ -170,6 +170,7 @@ export interface PreviewPaneProps {
   selectedElementId: string | null;
   selectedPageId?: string;
   initialPageId?: string;
+  mode?: "standard" | "candidate" | "historical" | "canvas";
   onSelectElement: (pageId: string, elementId: string) => void;
   /**
    * A manual preview omits invalid draft text from its
@@ -191,6 +192,7 @@ export function PreviewPane({
   selectedElementId,
   selectedPageId,
   initialPageId,
+  mode = "standard",
   onSelectElement,
   manualBlocked,
 }: PreviewPaneProps) {
@@ -332,15 +334,22 @@ export function PreviewPane({
     : undefined;
 
   return (
-    <div className="ed-panel">
-      <h2>{t("Preview")}</h2>
+    <section className="ed-panel studio-rendered-preview" aria-label={t(mode === "candidate" ? "Candidate preview" : mode === "historical" ? "Saved version preview" : "Preview")}>
+      <h2>{t(mode === "candidate" ? "Candidate preview" : mode === "historical" ? "Saved version preview" : "Preview")}</h2>
+      {mode !== "standard" && <p className="studio-source-label">
+        {t(mode === "candidate" ? "Read only · Not applied" : mode === "historical" ? "Read-only saved content" :
+          choice.kind === "manual" ? "Draft preview" : "Saved preview")}
+      </p>}
+      <details className="studio-diagnostics" open={mode === "standard" ? true : undefined}>
+      {mode !== "standard" && <summary>{t("Preview source details")}</summary>}
       <p className="ed-preview-source">
         {t("Source:") + " "}<strong>{previewChoiceLabel(choice, t)}</strong>
         {preview?.source.proposalStatus
           ? " " + t("(status: {status})", { status: t(preview.source.proposalStatus) })
           : ""}
-        {" — "}{t("chat input disabled; clicks select elements for editing.")}</p>
-      <div className="ed-field">
+        {" — "}{t(allowSelect ? "chat input disabled; clicks select elements for editing." : "Preview is read only.")}</p>
+      </details>
+      {selectedPageId === undefined && <div className="ed-field">
         <label>
           {t("Page")}<select
             value={pageId}
@@ -354,7 +363,7 @@ export function PreviewPane({
             ))}
           </select>
         </label>
-      </div>
+      </div>}
       {loading ? <p className="ed-status">{t("Loading preview…")}</p> : null}
       {error ? (
         <p className="ed-status ed-status-error" role="alert">
@@ -390,6 +399,6 @@ export function PreviewPane({
           }
         />
       ) : null}
-    </div>
+    </section>
   );
 }

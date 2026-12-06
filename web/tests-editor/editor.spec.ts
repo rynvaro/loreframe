@@ -27,6 +27,9 @@ test("manual edit flow: create, edit, save, preview, history, restore, play", as
   await createWork(page);
 
   // The explicit saved revision preview renders the real PageView.
+  if (!await page.getByRole("button", { name: "Preview", exact: true }).isVisible()) {
+    await page.locator("summary").filter({ hasText: "Work tools" }).click();
+  }
   await page.getByRole("button", { name: "Preview", exact: true }).click();
   await expect(page.getByText("Mira", { exact: true }).first()).toBeVisible();
   await expect(page.getByText("Welcome.")).toBeVisible();
@@ -42,6 +45,9 @@ test("manual edit flow: create, edit, save, preview, history, restore, play", as
 
   // A second edit switches the preview to the unsaved candidate.
   await titleInput.fill("The Quiet Bookshop, Draft Two");
+  if (!await page.getByRole("button", { name: "Preview", exact: true }).isVisible()) {
+    await page.locator("summary").filter({ hasText: "Work tools" }).click();
+  }
   await page.getByRole("button", { name: "Preview", exact: true }).click();
   await page.getByRole("button", { name: "Unsaved edits" }).click();
   await expect(page.getByText("unsaved manual candidate")).toBeVisible();
@@ -49,7 +55,7 @@ test("manual edit flow: create, edit, save, preview, history, restore, play", as
   // Save again, then restore the first revision as a new head.
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText(/Saved as revision rev_/)).toBeVisible();
-  await page.getByRole("button", { name: "History", exact: true }).click();
+  await page.getByRole("button", { name: "Versions", exact: true }).click();
   await page.getByRole("button", { name: "Inspect" }).first().click();
   await expect(
     page.getByRole("button", { name: "Restore as new head" }),

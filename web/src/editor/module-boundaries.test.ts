@@ -36,7 +36,7 @@ describe("editor dependency direction", () => {
 
   it("keeps presentation independent of Workbench and controller implementations", () => {
     const allowed = new Set([
-      "react", "../../api", "../../sessions/cleanup", "../domain/head-operation", "../domain/workbench-state",
+      "react", "lucide-react", "../../api", "../../sessions/cleanup", "../domain/head-operation", "../domain/workbench-state",
       "../domain/editor-contracts", "../PropertyForms", "../resource-selection", "../studio-copy",
       "../../application/chrome", "../../application/navigation", "../../application/locale",
     ]);

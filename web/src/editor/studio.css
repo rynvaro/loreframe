@@ -209,3 +209,92 @@
 .studio-active-choices .lf-catalog-preview { aspect-ratio: auto; height: 4rem; }
 .studio-active-choices .lf-catalog-preview img { width: 100%; height: 100%; object-fit: contain; }
 .studio-active-choices .lf-product-button { min-height: 2.75rem; white-space: normal; }
+
+/* Boards 05–07 share one workspace header, semantic surfaces and responsive rail. */
+.studio-work-header {
+  display: flex; align-items: center; gap: .875rem; flex-wrap: wrap;
+  width: min(100%, 110rem); margin-inline: auto; min-width: 0;
+}
+.studio-work-identity { display: flex; flex: 1; align-items: center; gap: .65rem; min-width: 10rem; flex-wrap: wrap; }
+.studio-work-identity h2 { margin: 0; font-size: clamp(1.08rem, 2vw, 1.35rem); overflow-wrap: anywhere; }
+.studio-work-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+.studio-work-header :is(button, summary), .studio-rail :is(button, summary),
+.studio-context :is(button, summary) { min-height: 2.75rem; }
+.studio-work-header button, .studio-workspace-toggle, .studio-ai-entry,
+.studio-canvas-toolbar button, .studio-element-list button, .studio-proposal-focus button {
+  display: inline-flex; align-items: center; justify-content: center; gap: .35rem;
+}
+.studio-work-tools { position: relative; }
+.studio-work-tools > summary, .studio-diagnostics > summary, .studio-proposal-diff > summary {
+  align-content: center; cursor: pointer; color: var(--lf-text-muted);
+}
+.studio-work-tools-body {
+  position: absolute; inset-inline-end: 0; z-index: 5; top: 100%; display: grid; gap: .35rem;
+  width: min(17rem, 76vw); padding: .6rem; background: var(--lf-surface);
+  border: 1px solid var(--lf-border); border-radius: var(--lf-radius);
+}
+.studio-work-tools-body select { max-width: 100%; }
+.studio-return { border-color: transparent; }
+.studio-revision-notices { min-width: 0; }
+.studio-diagnostics { font-size: .85rem; }
+.studio-diagnostics > summary { width: fit-content; }
+.studio-rail { padding: .5rem; background: var(--lf-surface); border: 1px solid var(--lf-border); border-radius: var(--studio-card-radius); }
+.studio-rail .ed-panel { border: 0; padding: .35rem .2rem; }
+.studio-rail h2 { font-size: .85rem; margin-top: .4rem; color: var(--lf-text-muted); }
+.studio-workspace-toggle { display: none; }
+.studio-advanced-entry { margin-top: .75rem; width: 100%; }
+.studio-advanced-fieldset { grid-column: 1; grid-row: 1; }
+.studio-context[data-view="advanced"] .studio-properties { grid-column: 2; grid-row: 1; }
+.studio-context[data-view="versions"] { grid-template-columns: minmax(0, 1fr); }
+.studio-context[data-view="versions"] .studio-history { grid-column: 1; }
+.studio-context[data-view="create"] > :is(.studio-review, .studio-preview) { grid-column: 2; grid-row: 1; }
+.studio-context[data-view="create"] .studio-conversation { grid-column: 1; grid-row: 1; }
+.studio-conversation { display: grid; gap: var(--lf-space-2); }
+.studio-conversation[hidden] { display: none; }
+.studio-workspace-empty {
+  min-height: 12rem; display: grid; align-content: center; justify-items: start; gap: .45rem;
+  background: var(--lf-surface-muted); color: var(--lf-text-muted);
+}
+.studio-workspace-empty :is(h2,h3,p) { margin: 0; }
+.studio-workspace-empty svg { color: var(--studio-accent); }
+.studio-proposal-focus {
+  padding: .7rem; border: 1px solid var(--lf-border); border-radius: var(--lf-radius);
+  background: var(--studio-tint); min-width: 0;
+}
+.studio-proposal-focus h2 { margin-block: .25rem; font-size: 1.05rem; }
+.studio-proposal-top, .studio-canvas-toolbar { display: flex; justify-content: space-between; gap: .65rem; align-items: center; flex-wrap: wrap; }
+.studio-proposal-top svg, .studio-version-list .studio-eyebrow svg { vertical-align: middle; }
+.studio-current-proposal { display: grid; gap: .35rem; padding-block: .4rem; }
+.studio-current-proposal > button { justify-self: start; }
+.studio-change-summary { margin: .4rem 0; padding-inline-start: 1.25rem; font-size: .9rem; }
+.studio-proposal-diff[open] .ed-diff { max-height: 17rem; overflow: auto; overscroll-behavior: contain; }
+.studio-compose-dock { position: sticky; bottom: 0; z-index: 2; background: var(--lf-surface); border-radius: var(--lf-radius); }
+.studio-copilot { display: flex; flex-direction: column; }
+.studio-copilot .studio-thread { min-height: 9rem; max-height: clamp(10rem, 35dvh, 29rem); }
+.studio-canvas-toolbar, .studio-element-list, .studio-action-feedback {
+  background: var(--lf-surface-muted); border: 1px solid var(--lf-border);
+  border-radius: var(--lf-radius); padding: .65rem; margin-bottom: .65rem;
+}
+.studio-canvas-toolbar h2, .studio-element-list h3 { font-size: 1.06rem; margin: .25rem 0; }
+.studio-element-list .ed-nav-item { justify-content: flex-start; }
+.studio-source-label {
+  display: inline-block; width: fit-content; font-size: .8rem; border-radius: var(--lf-radius);
+  padding: .25rem .5rem; background: var(--studio-tint); color: var(--studio-accent);
+}
+.studio-rendered-preview { margin-block-end: .65rem; }
+.studio-versions { display: grid; grid-template-columns: minmax(14rem, .72fr) minmax(0, 1fr); gap: .75rem; align-items: start; }
+.studio-versions > * { min-width: 0; }
+.studio-version-list li { border: 1px solid var(--lf-border); border-radius: var(--lf-radius); padding: .3rem .5rem; margin-block: .35rem; }
+.studio-version-list li[data-selected="true"] { background: var(--studio-tint); border-color: var(--studio-accent); }
+.studio-version-detail .studio-rendered-preview { margin-top: .65rem; }
+@media (max-width: 65rem) {
+  .studio-work-identity { min-width: 0; }
+  .studio-work-actions { width: 100%; }
+  .studio-workspace-toggle { display: inline-flex; }
+  .studio-rail[data-expanded="false"] .studio-rail-content { display: none; }
+  .studio-rail .ed-panel { max-height: min(31dvh, 16rem); }
+  .studio-context[data-view="create"] > :is(.studio-conversation, .studio-review, .studio-preview),
+  .studio-context[data-view="advanced"] .studio-properties, .studio-advanced-fieldset { grid-column: 1; grid-row: auto; }
+  .studio-versions { grid-template-columns: minmax(0, 1fr); }
+  .studio-workspace-empty { min-height: 0; }
+}
