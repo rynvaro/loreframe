@@ -13,7 +13,12 @@ type Draft = {
   };
 };
 type Operation = { id: string; request?: FrozenRequest };
-type View = "active" | "pending" | "inactive" | "unknown" | "missing" | "cancelled" | "invalid" | "unavailable" | "quota" | "conflict";
+type View = "active" | "pending" | "inactive" | "unknown" | "missing" | "cancelled" | "refused";
+type Refusal = "invalid" | "unavailable" | "quota" | "conflict" | "tooLong";
+const refusalCodes: Partial<Record<string, Refusal>> = {
+  generation_unavailable: "unavailable", capacity_exceeded: "quota", invalid_input: "invalid",
+  malformed_request: "invalid", asset_operation_conflict: "conflict", generation_input_too_large: "tooLong",
+};
 const safeId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const safeAnchor = /^[\p{L}\p{N}][\p{L}\p{N}\p{M}_-]{0,63}$/u;
 
@@ -26,11 +31,13 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
   const [review, setReview] = useState<Draft | null>(null);
   const [operation, setOperation] = useState<Operation | null>(null);
   const [view, setView] = useState<View | null>(null);
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [posting, setPosting] = useState(false);
   const [checking, setChecking] = useState(false);
   const [recoverId, setRecoverId] = useState("");
   const current = useRef<Operation | null>(null);
-  const latest = useRef(0);
+  const submissionEpoch = useRef(0);
+  const submitting = useRef(false);
   const blocked = useRef(false);
   const generations = `${assetLibraryBase(workId)}/generations`;
 
@@ -54,10 +61,11 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     const anchorNames = split("marks");
     if (!brief.trim() || !text("name") || anchorNames.length > 16 || new Set(anchorNames).size !== anchorNames.length ||
       anchorNames.some(x => !safeAnchor.test(x))) {
-      setView("invalid");
+      setRefusal("invalid");
       return;
     }
     setView(null);
+    setRefusal(null);
     setReview({ brief, constraints: { width: Number(raw("width")), height: Number(raw("height")),
       anchorNames, metadata: { name: text("name"), role: text("role"), category: text("category"),
         style: text("style"), description: text("description"), tags: split("tags"), aliases: split("aliases") } } });
@@ -74,6 +82,7 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
         break;
       case "cancelled":
         current.current = null;
+        setRefusal(null);
         setView("cancelled");
         lock(false);
         break;
@@ -83,29 +92,39 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     }
   }
 
-  async function start(op: Operation) {
-    if (!op.request || posting || current.current !== op) return;
-    const sequence = ++latest.current;
+  async function start(op: Operation, fresh = false) {
+    if (!op.request || submitting.current || current.current !== op) return;
+    const prior = view;
+    submissionEpoch.current++;
+    submitting.current = true;
     setView("active");
+    setRefusal(null);
     setPosting(true);
     lock(true);
     try {
       const status = await client.generateAsset(op.request, workId);
-      if (current.current === op && (sequence === latest.current || status.outcome.state !== "pending")) accept(op, status);
+      accept(op, status);
     } catch (error) {
-      if (sequence !== latest.current || current.current !== op) return;
-      const codes: Record<string, View> = {
-        generation_unavailable: "unavailable", capacity_exceeded: "quota",
-        invalid_input: "invalid", malformed_request: "invalid", asset_operation_conflict: "conflict",
-      };
-      const recognized = error instanceof ApiError ? codes[error.code] : undefined;
-      setView(recognized ?? "unknown");
-      if (recognized) {
-        // Keep the ID visible for recovery, but a typed refusal need
-        // not trap the user on the page.
-        lock(false);
+      if (current.current !== op) return;
+      const reason = error instanceof ApiError ? refusalCodes[error.code] : undefined;
+      if (reason) {
+        setRefusal(reason);
+        if (fresh) {
+          setView("refused");
+          lock(false);
+        } else {
+          // Refusing a retry does not terminate the durable operation.
+          // A prior absence is not evidence about this submission.
+          setView(state => (state === "pending" || state === "inactive") ? state
+            : prior === "inactive" ? "inactive" : "unknown");
+          lock(true);
+        }
+      } else {
+        setView("unknown");
+        lock(true);
       }
     } finally {
+      submitting.current = false;
       setPosting(false);
     }
   }
@@ -117,25 +136,33 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     current.current = op;
     setOperation(op);
     setReview(null);
-    void start(op);
+    void start(op, true);
   }
 
   async function recover(op: Operation, cancel: boolean) {
     if (checking || current.current !== op) return;
-    const sequence = ++latest.current;
+    const overlap = submitting.current;
+    const submission = submissionEpoch.current;
     setChecking(true);
     try {
       const status = cancel ? await client.generateAsset(freezeJson("POST",
         `${generations}/${encodeURIComponent(op.id)}/cancel`, op.id, {}), workId)
         : await client.generationStatus(op.id, workId);
-      if (sequence === latest.current) accept(op, status);
+      // Terminal receipts are authoritative even during submission.
+      // A nonterminal read during submission cannot replace the POST state.
+      if (status.outcome.state !== "pending" || (!overlap && submission === submissionEpoch.current)) {
+        accept(op, status);
+      }
     } catch (error) {
-      if (sequence !== latest.current || current.current !== op) return;
+      // A pre-admission 404 says nothing about the in-flight POST.
+      // This check uses the launch state, not completion order.
+      if (current.current !== op || overlap || submission !== submissionEpoch.current) return;
       if (error instanceof ApiError && error.code === "asset_operation_not_found") {
         setView("missing");
-        if (!posting) lock(false);
+        lock(false);
       } else {
         setView("unknown");
+        lock(true);
       }
     } finally {
       setChecking(false);
@@ -161,7 +188,7 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
       <label>{fields.description}<textarea name="description" maxLength={400} /></label>
       <label>{copy.marks}<input name="marks" placeholder={copy.labels} maxLength={1040} /></label>
       <label>{copy.brief}<textarea name="brief" maxLength={2000} required rows={4} /></label>
-      {view === "invalid" && <p role="alert">{copy.invalid}</p>}
+      {refusal && <p role="alert">{copy[refusal]}</p>}
       <button className="lf-product-button lf-product-primary" type="submit">{copy.review}</button>
     </form>}
     {review && <div>
@@ -178,7 +205,8 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     </div>}
     {operation && <div>
       <p>{copy.reference}: <code>{operation.id}</code></p>
-      {view && <p role={view === "unknown" ? "alert" : "status"}>{copy[view]}</p>}
+      {view && view !== "refused" && <p role={view === "unknown" ? "alert" : "status"}>{copy[view]}</p>}
+      {refusal && <p role="alert">{copy[refusal]}</p>}
       <div className="lf-library-actions">
         {current.current && <>
           <button type="button" className="lf-product-button" disabled={checking}
@@ -190,7 +218,7 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
               onClick={() => void start(operation)}>{copy.retry}</button>}
         </>}
         {canReset && <button type="button" className="lf-product-button" onClick={() => {
-          current.current = null; setOperation(null); setView(null); lock(false);
+          current.current = null; setOperation(null); setView(null); setRefusal(null); lock(false);
         }}>{copy.other}</button>}
       </div>
     </div>}
@@ -200,6 +228,7 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
       const op = { id: recoverId };
       current.current = op;
       setOperation(op);
+      setRefusal(null);
       void recover(op, false);
     }}>
       <label>{copy.reference}<input value={recoverId} onChange={event => setRecoverId(event.target.value.trim())} maxLength={64} /></label>

@@ -31,7 +31,7 @@ func (s *Server) assetError(w http.ResponseWriter, err error) {
 		status = http.StatusNotFound
 	case "asset_operation_conflict", "asset_scope_conflict":
 		status = http.StatusConflict
-	case "request_too_large":
+	case "request_too_large", "generation_input_too_large":
 		status = http.StatusRequestEntityTooLarge
 	case "unsupported_media_type":
 		status = http.StatusUnsupportedMediaType

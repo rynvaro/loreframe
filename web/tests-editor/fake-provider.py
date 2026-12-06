@@ -79,6 +79,9 @@ class Handler(BaseHTTPRequestHandler):
                 payload = text_answer("Drawing submitted.")
             else:
                 spec = json.loads(last_message["content"])
+                if spec["brief"] == "Fixture: do not draw.":
+                    self.wfile.write(text_answer("No drawing submitted.").encode("utf-8"))
+                    return
                 width, height = spec["width"], spec["height"]
                 anchors = spec.get("anchorNames", [])
                 background = next(name for name in ("background", "wall", "plaster") if name not in anchors)

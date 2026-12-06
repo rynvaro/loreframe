@@ -6,6 +6,10 @@ test("explicit generation keeps one SVG and recovers a lost response by operatio
   let posted = 0;
   let accepted = "";
   let generationId = "";
+  let forward!: () => void;
+  let admitted!: () => void;
+  const held = new Promise<void>(resolve => { forward = resolve; });
+  const intercepted = new Promise<void>(resolve => { admitted = resolve; });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/assets");
   await page.getByRole("button", { name: "Shared library", exact: true }).click();
@@ -19,6 +23,8 @@ test("explicit generation keeps one SVG and recovers a lost response by operatio
     const input = route.request().postDataJSON();
     generationId = input.generationOperationId;
     expect(input.brief).toBe("A simple warm room with a tall wooden door.");
+    admitted();
+    await held;
     const result = await route.fetch();
     expect(result.ok(), await result.text()).toBeTruthy();
     const receipt = await result.json();
@@ -31,7 +37,20 @@ test("explicit generation keeps one SVG and recovers a lost response by operatio
   expect(posted).toBe(0);
   await expect(panel.getByText("Shared library on this computer").filter({ visible: true })).toBeVisible();
   await panel.getByRole("button", { name: "Confirm and generate" }).click();
+  try {
+    await intercepted;
+    const absentStatus = page.waitForResponse(res => res.url().endsWith(`/generations/${generationId}`) && res.status() === 404);
+    await panel.getByRole("button", { name: "Check status" }).click();
+    await absentStatus;
+    const absentCancel = page.waitForResponse(res => res.url().endsWith(`/generations/${generationId}/cancel`) && res.status() === 404);
+    await panel.getByRole("button", { name: "Cancel generation" }).click();
+    await absentCancel;
+  } finally {
+    forward();
+  }
   await expect(panel.getByRole("alert")).toContainText("result is unknown");
+  await expect(panel.getByText(generationId, { exact: true })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Start another" })).toHaveCount(0);
   await page.getByRole("link", { name: "Studio", exact: true }).click();
   await expect(page).toHaveURL(/\/assets$/);
   await panel.getByRole("button", { name: "Check status" }).click();
@@ -50,4 +69,44 @@ test("explicit generation keeps one SVG and recovers a lost response by operatio
   expect(await image.text()).toContain("<rect");
   const index = await request.get("/api/asset-library/search", { params: { collection: "shared", q: name } });
   expect((await index.json()).items.map((item: { catalogId: string }) => item.catalogId)).toEqual([accepted]);
+});
+
+test("a typed refusal of an inactive retry keeps the original operation recoverable", async ({ page, request }) => {
+  let id = "";
+  const requests: string[] = [];
+  await page.route("**/api/asset-library/generations", async route => {
+    requests.push(route.request().postData()!);
+    id = route.request().postDataJSON().generationOperationId;
+    if (requests.length === 1) {
+      await route.continue();
+    } else {
+      await route.fulfill({ status: 429, json: { error: { code: "capacity_exceeded", message: "fixture" } } });
+    }
+  });
+  await page.goto("/assets");
+  await page.getByRole("button", { name: "Shared library", exact: true }).click();
+  await page.getByRole("button", { name: "Generate SVG", exact: true }).click();
+  const panel = page.getByRole("region", { name: "Generate SVG" });
+  await panel.getByLabel("Image name").fill(`Pending illustration ${randomUUID()}`);
+  await panel.getByLabel("Drawing brief").fill("Fixture: do not draw.");
+  await panel.getByRole("button", { name: "Review generation" }).click();
+  await panel.getByRole("button", { name: "Confirm and generate" }).click();
+  await expect(panel.getByRole("status")).toContainText("No image has been registered");
+  await panel.getByRole("button", { name: "Retry same generation" }).click();
+  await expect(panel.getByRole("alert")).toContainText("limit has been reached");
+  await expect(panel.getByRole("status")).toContainText("No image has been registered");
+  await expect(panel.getByText(id, { exact: true })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Start another" })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Retry same generation" })).toBeEnabled();
+  await page.getByRole("link", { name: "Studio", exact: true }).click();
+  await expect(page).toHaveURL(/\/assets$/);
+  const checked = page.waitForResponse(res => res.url().endsWith(`/generations/${id}`) && res.ok());
+  await panel.getByRole("button", { name: "Check status" }).click();
+  expect((await (await checked).json()).outcome).toEqual({ state: "pending", attempt: "inactive" });
+  await panel.getByRole("button", { name: "Cancel generation" }).click();
+  await expect(panel.getByRole("status")).toHaveText("Generation cancelled.");
+  await expect(panel.getByRole("button", { name: "Start another" })).toBeEnabled();
+  expect(requests).toEqual([requests[0], requests[0]]);
+  const status = await request.get(`/api/asset-library/generations/${id}`);
+  expect((await status.json()).outcome.state).toBe("cancelled");
 });

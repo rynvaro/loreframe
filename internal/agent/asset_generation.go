@@ -80,16 +80,7 @@ func (r *Runtime) GenerateVector(ctx context.Context, intent assets.GenerationIn
 		"Keep all geometry inside the user canvas, lines half a pixel from edges. Use absolute pixel coordinates. " +
 		"Draw complete recognizable objects with simple layered geometry; never provide XML, text nodes or external references. " +
 		"After a successful tool response stop. If rejected, correct once; don't invent an asset ID."
-	input, err := json.Marshal(struct {
-		Brief       string   `json:"brief"`
-		Name        string   `json:"name"`
-		Role        string   `json:"role"`
-		Style       string   `json:"style,omitempty"`
-		Width       int      `json:"width"`
-		Height      int      `json:"height"`
-		AnchorNames []string `json:"anchorNames,omitempty"`
-	}{intent.Brief, intent.Constraints.Metadata.Name, intent.Constraints.Metadata.Role, intent.Constraints.Metadata.Style,
-		intent.Constraints.Width, intent.Constraints.Height, intent.Constraints.AnchorNames})
+	input, err := intent.ModelInput()
 	if err != nil {
 		return err
 	}
@@ -98,10 +89,10 @@ func (r *Runtime) GenerateVector(ctx context.Context, intent assets.GenerationIn
 		AllowedTools: []string{ToolGenerateAsset}, FailureHistoryPolicy: domain.FailureHistoryIsolate,
 		DefaultLimits: domain.RunLimits{MaxSteps: 6, Timeout: 40 * time.Second, InvocationTimeout: 30 * time.Second},
 	}
-	if err := ValidateInput(string(input)); err != nil {
+	if err := ValidateInput(input); err != nil {
 		return err
 	}
-	handle, err := kernel.Start(ctx, domain.RunRequest{SessionID: "standalone-vector", Agent: agent, Input: string(input)})
+	handle, err := kernel.Start(ctx, domain.RunRequest{SessionID: "standalone-vector", Agent: agent, Input: input})
 	if err != nil {
 		return err
 	}

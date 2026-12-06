@@ -1,6 +1,7 @@
 package assets
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -32,6 +33,35 @@ type GenerationConstraints struct {
 type GenerationIntent struct {
 	Brief       string                `json:"brief"`
 	Constraints GenerationConstraints `json:"constraints"`
+}
+
+// MaxGenerationModelInputBytes is the encoded model input ceiling.
+const MaxGenerationModelInputBytes = 16 << 10
+
+// ModelInput is shared by pre-admission validation and the producer,
+// so the exact transmitted representation stays within the host limit.
+// This is JSON for a model message, not HTML.
+func (in GenerationIntent) ModelInput() (string, error) {
+	spec := in.Constraints
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	err := enc.Encode(struct {
+		Brief       string   `json:"brief"`
+		Name        string   `json:"name"`
+		Role        string   `json:"role"`
+		Style       string   `json:"style,omitempty"`
+		Width       int      `json:"width"`
+		Height      int      `json:"height"`
+		AnchorNames []string `json:"anchorNames,omitempty"`
+	}{in.Brief, spec.Metadata.Name, spec.Metadata.Role, spec.Metadata.Style, spec.Width, spec.Height, spec.AnchorNames})
+	if err != nil {
+		return "", libraryError("invalid_input")
+	}
+	if out.Len() > MaxGenerationModelInputBytes {
+		return "", libraryError("generation_input_too_large")
+	}
+	return out.String(), nil
 }
 
 type GenerationOutcome struct {
@@ -254,6 +284,9 @@ func (g *Generator) Generate(ctx context.Context, workID, sessionID, id string, 
 	if !work.ValidID(id) || (workID != "" && !work.ValidID(workID)) ||
 		(sessionID != "" && (workID == "" || !work.ValidID(sessionID))) || !validateGenerationIntent(&intent) {
 		return GenerationStatus{}, libraryError("invalid_input")
+	}
+	if _, err := intent.ModelInput(); err != nil {
+		return GenerationStatus{}, err
 	}
 	payload, err := json.Marshal(struct {
 		Kind   string
