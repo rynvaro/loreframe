@@ -48,7 +48,7 @@ import { CreateWork } from "./CreateWork";
 import { StudioAssets } from "./StudioAssets";
 import { upsertAssetOp } from "./operations";
 import { ResourceNav } from "./ResourceNav";
-import { selectionKey } from "./resource-selection";
+import { selectionKey, contextualSelectionLabel } from "./resource-selection";
 import { WorkbenchToolbar } from "./presentation/WorkbenchToolbar";
 import { WorkList, WorkOpening } from "./presentation/WorkList";
 import { ProposalList } from "./presentation/ProposalList";
@@ -133,10 +133,13 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
     onOperation, onRemoveElement, onSelectResource, onFormValidityChange, abandonRecovery,
   } = coordinator;
   const clearConfirm = useCallback(() => setConfirm(null), []);
-  const save = useCallback((after?: GuardProceed) => coordinator.save(after, undefined, clearConfirm), [coordinator, clearConfirm]);
+  const save = useCallback((after?: GuardProceed) => {
+    if (assetLockRef.current) return;
+    return coordinator.save(after, undefined, clearConfirm);
+  }, [coordinator, clearConfirm]);
   const retryRecovery = useCallback(() => coordinator.retryRecovery(clearConfirm), [coordinator, clearConfirm]);
   const discard = useCallback(() => {
-    if (!coordinator.discard()) return false;
+    if (assetLockRef.current || !coordinator.discard()) return false;
     clearConfirm();
     return true;
   }, [coordinator, clearConfirm]);
@@ -395,15 +398,15 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
     if (playRevisionId) jumpTo(playRegion.current);
   }, [playRevisionId]);
 
-  const saveBlocked = busy || formInvalid || staleDraft || recovery.kind !== "none";
+  const saveBlocked = assetLocked || busy || formInvalid || staleDraft || recovery.kind !== "none";
   const confirmSave = (dialog: ConfirmState) => {
-    if (dialog.beforeProceed && !dialog.beforeProceed()) return;
+    if (assetLockRef.current || (dialog.beforeProceed && !dialog.beforeProceed())) return;
     // Close the dialog first so its discard continuation cannot race the save.
     clearConfirm();
     void save(dialog.proceed);
   };
   const confirmDiscard = (dialog: ConfirmState, revisionId: string) => {
-    if (dialog.beforeProceed && !dialog.beforeProceed()) return;
+    if (assetLockRef.current || (dialog.beforeProceed && !dialog.beforeProceed())) return;
     // The coordinator can refuse discard while a head operation is unresolved.
     if (!discard()) return;
     dialog.proceed(revisionId);
@@ -423,6 +426,10 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
               generation={workGen}
               headRevisionId={head.revisionId}
               selection={selection}
+              contextLabel={selection && workingDefinition ? (selection.kind === "element"
+                ? contextualSelectionLabel(selection, workingDefinition, t) + " · " +
+                  contextualSelectionLabel({ kind: "page", id: selection.pageId }, workingDefinition, t)
+                : contextualSelectionLabel(selection, workingDefinition, t)) : undefined}
               dirty={dirty}
               headBlocked={editsBlocked}
               canDispatchNewMessage={(baseRevisionId, target) =>
@@ -639,19 +646,19 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
           <RevisionStatus
             head={head} operationCount={buffer.length} bufferBase={bufferBase}
             notice={notice} error={error} inspectedHead={inspectedHead}
-            recovery={recovery} busy={busy} formInvalid={formInvalid} staleHead={staleHead}
+            recovery={recovery} busy={busy || assetLocked} formInvalid={formInvalid} staleHead={staleHead}
             committedRevisionId={committedRevisionId} cleanupFailure={cleanupFailure}
             abandonArmed={abandonArmed} onSetAbandonArmed={setAbandonArmed}
-            onRetryRecovery={() => void retryRecovery()}
-            onAbandonRecovery={() => void abandonRecovery()}
+            onRetryRecovery={() => { if (!assetLockRef.current) void retryRecovery(); }}
+            onAbandonRecovery={() => { if (!assetLockRef.current) void abandonRecovery(); }}
             onRetryCleanup={() => void retryCleanupClose()}
-            onReload={() => void reloadHead()}
+            onReload={() => { if (!assetLockRef.current) void reloadHead(); }}
           >
             {confirm ? (
               <DraftConfirmation
                 message={t(confirm.message)}
                 saveBlocked={saveBlocked}
-                discardBlocked={busy || recovery.kind === "unknown"}
+                discardBlocked={assetLocked || busy || recovery.kind === "unknown"}
                 onSave={confirm.allowSave ? () => confirmSave(confirm) : undefined}
                 onDiscard={() => confirmDiscard(confirm, head.revisionId)}
                 onCancel={clearConfirm}
@@ -742,13 +749,13 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
           <div ref={propertiesRegion} tabIndex={-1} className="studio-section studio-properties" hidden={view !== "edit"}>
             <ResourceInspector
               selection={selection}
-              blocked={editsBlocked}
+              blocked={editsBlocked || assetLocked}
               formKey={selection ? `${selectionKey(selection)}:${buffer.length > 0 ? bufferBase ?? head.revisionId : head.revisionId}:${formEpoch}` : ""}
               definition={workingDefinition}
               assets={assets}
               capabilities={capabilities}
-              onOperation={onOperation}
-              onRemoveElement={onRemoveElement}
+              onOperation={op => { if (!assetLockRef.current) onOperation(op); }}
+              onRemoveElement={(pid, id) => { if (!assetLockRef.current) onRemoveElement(pid, id); }}
               onValidityChange={onFormValidityChange}
             />
             {selection?.kind === "asset" && <StudioAssets key={`${workGen}:${selection.id}`}

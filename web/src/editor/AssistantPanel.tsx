@@ -6,6 +6,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { createCreatorConversation, type CreatorConversationProps } from "./creator-conversation";
 
 export type AssistantPanelProps = CreatorConversationProps & {
+  contextLabel?: string;
   onSessionReader?: (read: (() => string | null) | null) => void;
 };
 
@@ -23,6 +24,9 @@ export function AssistantPanel(props: AssistantPanelProps) {
     return () => onSessionReader?.(null);
   }, [conversation, onSessionReader]);
   const composerDisabled = pending || lostFrozen !== null || creationLost;
+  const offer = messages.slice().reverse().find(message => message.role === "assistant")?.offer;
+  const activeOffer = offer && offer.baseRevisionId === props.headRevisionId &&
+    offer.answer.runRef.sessionId === sessionId && !sessionGone ? offer : undefined;
   const suggestions = ["Create a new character", "Add a reading nook page",
     ...(selection?.kind === "page" || selection?.kind === "element" ? ["Add an interaction to the selected page"] : [])];
   return (
@@ -57,18 +61,18 @@ export function AssistantPanel(props: AssistantPanelProps) {
             <strong>{t({ user: "You", assistant: "Copilot", system: "System" }[message.role])}:</strong>
             {message.role === "assistant" ? <AssistantMarkdown text={message.text} /> :
               <div className="studio-message-plain">{message.role === "system" ? studioStatus(t, message.text) : message.text}</div>}
-            {message.offer && sessionId && !sessionGone && <CreatorAssetChoiceCards
-              answer={message.offer.answer} workId={props.workId} sessionId={sessionId}
-              disabled={composerDisabled || headBlocked || props.headRevisionId !== message.offer.baseRevisionId}
-              onChoose={id => {
-                const offer = message.offer!;
-                const card = offer.answer.assetChoices?.find(item => item.catalogId === id);
-                if (card) chooseAsset(props, offer, id, t("Use image: {name}", { name: card.name }));
-              }}
-            />}
           </div>
         ))}
       </div>
+      {activeOffer && sessionId && <div className="studio-active-choices">
+        <CreatorAssetChoiceCards answer={activeOffer.answer} workId={props.workId} sessionId={sessionId}
+          disabled={composerDisabled || headBlocked}
+          onChoose={id => {
+            const card = activeOffer.answer.assetChoices?.find(item => item.catalogId === id);
+            if (card) chooseAsset(props, activeOffer, id, t("Use image: {name}", { name: card.name }));
+          }}
+        />
+      </div>}
       <div className="studio-composer">
         {!messages.length && !offline ? <div className="studio-prompts">
           <p>{t("Try asking:")}</p>
@@ -155,11 +159,9 @@ export function AssistantPanel(props: AssistantPanelProps) {
             </button>
           ) : null}
         </div>
-        {selection ? (
-          <p className="ed-status">
-            {t("Selection: {kind}{id} (sent with the next message).", { kind: t(selection.kind), id: "" })}
-          </p>
-        ) : null}
+        {props.contextLabel && <p className="ed-status">
+          {t("Editing context: {name}", { name: props.contextLabel })}
+        </p>}
       </div>
     </div>
   );

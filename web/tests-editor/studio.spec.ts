@@ -222,3 +222,26 @@ test("Studio translates a committed-but-unread save and keeps the revision throu
   await expect(page.getByText(`已重载当前版本 ${committed}。`, { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Committed by the server", exact: true })).toBeVisible();
 });
+
+test("AI Create identifies the current named resource and preserves draft text across views", async ({ page, request }) => {
+  const { workId, revisionId } = await seed(request, "Context fixture");
+  const saved = await request.post(`/api/works/${workId}/revisions`, { data: {
+    requestId: randomUUID(), baseRevisionId: revisionId,
+    operations: [
+      { op: "upsert_page", id: "internal_reading", page: { title: "Reading corner", layout: { kind: "chat", characterId: "character_1" } } },
+      { op: "upsert_page", id: "internal_kitchen", page: { title: "Kitchen", layout: { kind: "chat", characterId: "character_1" } } },
+    ],
+  } });
+  expect(saved.ok(), await saved.text()).toBeTruthy();
+  await page.goto(`/studio/works/${workId}`);
+  await page.getByRole("button", { name: "Reading corner", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Page title" })).toHaveValue("Reading corner");
+  await page.getByRole("textbox", { name: "Page title" }).fill("Reading corner draft");
+  await page.getByRole("button", { name: "AI Create", exact: true }).click();
+  await expect(page.getByText("Editing context: Reading corner draft", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Kitchen", exact: true }).click();
+  await page.getByRole("button", { name: "AI Create", exact: true }).click();
+  await expect(page.getByText("Editing context: Kitchen", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Reading corner draft", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Page title" })).toHaveValue("Reading corner draft");
+});

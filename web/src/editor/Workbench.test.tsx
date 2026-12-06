@@ -1150,7 +1150,7 @@ describe("workbench", () => {
       expect(screen.getByText(/Proposal applied as revision/)).toBeInTheDocument(),
     );
     // The applied proposal added a scene page "The Shop".
-    await user.click(screen.getByRole("button", { name: "The Shop (shop)" }));
+    await user.click(screen.getByRole("button", { name: "The Shop" }));
     // A valid edit first, so the buffer is dirty.
     const titleInput = screen.getByLabelText("Page title") as HTMLInputElement;
     await user.clear(titleInput);
@@ -1178,9 +1178,7 @@ describe("workbench", () => {
     // A scene page with a button element carrying a rectangle.
     await user.click(screen.getByRole("button", { name: "Add page" }));
     await user.selectOptions(screen.getByLabelText("Layout kind"), "scene");
-    const pageNav = screen.getByRole("button", { name: /\(page_/ });
-    const pageId = (pageNav.textContent ?? "").match(/\(page_[0-9a-f]+\)/)?.[0].slice(1, -1) ?? "";
-    await user.click(screen.getByRole("button", { name: `Add element to ${pageId}` }));
+    await user.click(screen.getByRole("button", { name: "Add element to New page" }));
     await user.selectOptions(screen.getByLabelText("Element kind"), "button");
     await user.click(screen.getByRole("button", { name: "Add rectangle" }));
     // An invalid rectangle coordinate blocks the save.
@@ -1219,7 +1217,7 @@ describe("workbench", () => {
     await waitFor(() =>
       expect(screen.getByText(/Proposal applied as revision/)).toBeInTheDocument(),
     );
-    await user.click(screen.getByRole("button", { name: "The Shop (shop)" }));
+    await user.click(screen.getByRole("button", { name: "The Shop" }));
     const ratioInput = screen.getByLabelText("Aspect ratio (width / height)") as HTMLInputElement;
     await user.clear(ratioInput);
     await user.type(ratioInput, "not-a-number");
@@ -1336,7 +1334,7 @@ describe("workbench", () => {
     // Preview of the rejected candidate still works.
     await user.click(screen.getByRole("button", { name: "Preview candidate" }));
     await waitFor(() =>
-      expect(screen.getByText("Messages")).toBeInTheDocument(),
+      expect(screen.getByRole("heading", { name: "Messages" })).toBeInTheDocument(),
     );
   });
 
@@ -1463,7 +1461,7 @@ describe("workbench", () => {
 
     // The character avatar select lists the declared key, not the
     // catalog ID, and shows the resolved catalog metadata.
-    await user.click(screen.getByRole("button", { name: "Mira (keeper)" }));
+    await user.click(screen.getByRole("button", { name: "Mira" }));
     const avatarSelect = screen.getByLabelText("Avatar asset (optional)") as HTMLSelectElement;
     const keyOption = [...avatarSelect.options].find((o) =>
       o.text.includes("→ bookshop_v1"),
@@ -1514,13 +1512,13 @@ describe("workbench", () => {
     await createWorkThroughUi(user);
 
     // The Add action auto-selects the new element form.
-    await user.click(screen.getByRole("button", { name: "Add element to chat" }));
+    await user.click(screen.getByRole("button", { name: "Add element to Messages" }));
     await user.click(screen.getByRole("button", { name: "Remove element" }));
     // The addition is cancelled outright: the buffer is clean again
     // and no remove_element op for a never-saved element exists.
     expect(screen.queryByText("● Unsaved edits")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
-    expect(screen.queryByRole("button", { name: /text: element_/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "text: New text" })).not.toBeInTheDocument();
   });
 
   it("converts a button to a hotspot keeping its action, and clears a rect without deleting the element", async () => {
@@ -1534,12 +1532,8 @@ describe("workbench", () => {
     await user.click(screen.getByRole("button", { name: "Add action" }));
     await user.click(screen.getByRole("button", { name: "Add page" }));
     await user.selectOptions(screen.getByLabelText("Layout kind"), "scene");
-    // The new page's id is random; read it from its nav item and
-    // add the element to that page (not the initial chat page).
-    const pageNav = screen.getByRole("button", { name: /\(page_/ });
-    const pageId = (pageNav.textContent ?? "").match(/\(page_[0-9a-f]+\)/)?.[0].slice(1, -1) ?? "";
-    expect(pageId).toMatch(/^page_/);
-    await user.click(screen.getByRole("button", { name: `Add element to ${pageId}` }));
+    // Add the element to the named new page (not the initial chat page).
+    await user.click(screen.getByRole("button", { name: "Add element to New page" }));
     await user.selectOptions(screen.getByLabelText("Element kind"), "button");
     // The action id is random; read it from the nav item.
     const actionNav = screen.getByRole("button", { name: /^action_/ });
@@ -2852,10 +2846,15 @@ describe("workbench", () => {
     const { backend, calls } = setupBackend();
     render(<Workbench />);
     await createWorkThroughUi(user);
-    await user.click(screen.getByRole("button", { name: "Add element to chat" }));
-    const local = screen.getByRole("heading", { name: /^Element element_/ });
-    const id = local.textContent?.match(/element_[a-z0-9]+/)?.[0];
-    if (!id) throw new Error("missing local element id");
+    await user.click(screen.getByRole("button", { name: "Add element to Messages" }));
+    const id = await waitFor(() => {
+      const preview = calls.find(call => call.url.endsWith("/preview") &&
+        JSON.parse(call.body ?? "{}").source?.kind === "manual");
+      const body = JSON.parse(preview?.body ?? "{}") as { source?: { operations?: Operation[] } };
+      const elementId = body.source?.operations?.find(op => op.op === "upsert_element")?.element?.id;
+      expect(elementId).toMatch(/^element_/);
+      return elementId!;
+    });
     const work = backend.works.get("work_1");
     const original = work?.revisions.find(r => r.id === work.headRevisionId);
     if (!work || !original) throw new Error("missing work");

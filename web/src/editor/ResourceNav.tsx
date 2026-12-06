@@ -1,3 +1,4 @@
+import { contextualSelectionLabel } from "./resource-selection";
 import { useStudioText } from "./studio-copy";
 // Resource explorer (D5 section 1): locate and modify existing
 // resources, not merely generate new works. Groups are the authored
@@ -74,6 +75,7 @@ export function ResourceNav({
   onAdd,
 }: ResourceNavProps) {
   const t = useStudioText();
+  const label = (item: ResourceSelection) => contextualSelectionLabel(item, definition, t);
   const sorted = (ids: string[]) => [...ids].sort();
   return (
     <div className="ed-panel">
@@ -102,7 +104,7 @@ export function ResourceNav({
         {sorted(Object.keys(definition.characters)).map((id) => (
           <Item
             key={id}
-            label={`${definition.characters[id].name} (${id})`}
+            label={label({ kind: "character", id })}
             selected={isSelected(selection, { kind: "character", id })}
             onSelect={() => onSelect({ kind: "character", id })}
           />
@@ -120,7 +122,7 @@ export function ResourceNav({
         {sorted(Object.keys(definition.pages)).map((id) => (
           <Item
             key={id}
-            label={`${definition.pages[id].title} (${id})`}
+            label={label({ kind: "page", id })}
             selected={isSelected(selection, { kind: "page", id })}
             onSelect={() => onSelect({ kind: "page", id })}
           />
@@ -135,13 +137,13 @@ export function ResourceNav({
       {sorted(Object.keys(definition.pages)).map((pageId) => (
         <div key={pageId}>
           <p className="ed-nav-kind">
-            {t("Elements —") + " "}{definition.pages[pageId].title}
+            {t("Elements —") + " "}{label({ kind: "page", id: pageId })}
           </p>
           <ul className="ed-nav-list">
             {definition.pages[pageId].elements.map((element) => (
               <Item
                 key={element.id}
-                label={`${t(element.kind)}: ${element.label ?? element.text ?? element.id}`}
+                label={label({ kind: "element", id: element.id, pageId })}
                 selected={isSelected(selection, {
                   kind: "element",
                   pageId,
@@ -158,7 +160,7 @@ export function ResourceNav({
             className="ed-button"
             onClick={() => onAdd("element", pageId)}
           >
-            {t("Add element to") + " "}{pageId}
+            {t("Add element to") + " "}{label({ kind: "page", id: pageId })}
           </button>
         </div>
       ))}
@@ -168,7 +170,7 @@ export function ResourceNav({
         {sorted(Object.keys(definition.worldbook)).map((id) => (
           <Item
             key={id}
-            label={id}
+            label={label({ kind: "worldbook", id })}
             selected={isSelected(selection, { kind: "worldbook", id })}
             onSelect={() => onSelect({ kind: "worldbook", id })}
           />

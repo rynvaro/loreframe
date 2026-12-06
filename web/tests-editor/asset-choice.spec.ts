@@ -72,10 +72,12 @@ test("Studio sends verified choices from the live conversation and keeps the wor
   const { workId, revisionId, blue } = await seedChoices(page, request);
   await page.goto(`/studio/works/${workId}`);
   await expect(page.getByRole("heading", { name: "AI Create" })).toBeVisible();
-  await page.getByLabel("Message to the creator").fill("fixture suggest coast");
+  await page.getByLabel("Message to the creator").fill("Create a seaside scene with a Go to beach button.");
   await page.getByRole("button", { name: "Send", exact: true }).click();
   const blueChoice = page.getByRole("button", { name: "Use this image: Blue coast", exact: true });
   await expect(blueChoice).toBeVisible();
+  // Choice controls do not depend on reaching the end of the scrolling thread.
+  await expect(page.getByRole("log").getByRole("button", { name: "Use this image: Blue coast" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Use this image: Amber coast", exact: true })).toBeVisible();
   expect((await (await request.get(`/api/works/${workId}`)).json()).headRevisionId).toBe(revisionId);
 
@@ -94,7 +96,7 @@ test("Studio sends verified choices from the live conversation and keeps the wor
   const sent = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/messages"));
   await blueChoice.click();
   const payload = (await sent).postDataJSON();
-  expect(payload).toMatchObject({ input: "fixture suggest coast", baseRevisionId: revisionId,
+  expect(payload).toMatchObject({ input: "Create a seaside scene with a Go to beach button.", baseRevisionId: revisionId,
     selection: { kind: "catalog_asset", id: blue.catalogId, answerRunId: expect.any(String) } });
   try {
     await page.getByRole("button", { name: "Title", exact: true }).click();

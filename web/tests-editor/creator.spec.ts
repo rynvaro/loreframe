@@ -74,7 +74,7 @@ test("creator proposes a new page; dirty guard discards before apply; preview sh
 
   // The applied page is now a real page of the work.
   await expect(
-    page.getByRole("button", { name: "The Shop (shop)" }),
+    page.getByRole("button", { name: "The Shop", exact: true }),
   ).toBeVisible();
 });
 

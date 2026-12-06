@@ -1,5 +1,12 @@
 // Studio chrome only; story text, model output, DTOs and IDs never pass here.
 export const zhStudio: Readonly<Record<string, string>> = {
+  "Editing context: {name}": "当前编辑对象：{name}",
+  "Unnamed character": "未命名角色",
+  "Untitled page": "未命名页面",
+  "Untitled worldbook entry": "未命名世界书条目",
+  "Unnamed element": "未命名元素",
+  "{name} ({number})": "{name}（{number}）",
+
   "Advanced": "高级",
   "Story assets": "故事素材",
   "Browse images": "浏览图片",

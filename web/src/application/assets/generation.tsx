@@ -38,6 +38,8 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
   const current = useRef<Operation | null>(null);
   const submissionEpoch = useRef(0);
   const submitting = useRef(false);
+  const readingStatus = useRef(false);
+  const operationLocked = useRef(false);
   const blocked = useRef(false);
   const generations = `${assetLibraryBase(workId)}/generations`;
 
@@ -46,9 +48,15 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     prepare: () => proceed => { if (!blocked.current) proceed(() => !blocked.current); },
   }), [navigation]);
 
+  function syncLock() {
+    const next = operationLocked.current || readingStatus.current;
+    blocked.current = next;
+    onLocked(next);
+  }
+
   function lock(value: boolean) {
-    blocked.current = value;
-    onLocked(value);
+    operationLocked.current = value;
+    syncLock();
   }
 
   function prepare(event: FormEvent<HTMLFormElement>) {
@@ -140,7 +148,10 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
   }
 
   async function recover(op: Operation, cancel: boolean) {
-    if (checking || current.current !== op) return;
+    if (readingStatus.current || current.current !== op) return;
+    // Retain the visible recovery owner from the first status read, not just after a pending receipt.
+    readingStatus.current = true;
+    syncLock();
     const overlap = submitting.current;
     const submission = submissionEpoch.current;
     setChecking(true);
@@ -165,6 +176,8 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
         lock(true);
       }
     } finally {
+      readingStatus.current = false;
+      syncLock();
       setChecking(false);
     }
   }

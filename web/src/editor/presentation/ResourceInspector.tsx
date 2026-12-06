@@ -1,6 +1,6 @@
 import { useStudioText } from "../studio-copy";
 import { PropertyForms, type PropertyFormsProps } from "../PropertyForms";
-import { selectionLabel } from "../resource-selection";
+import { contextualSelectionLabel } from "../resource-selection";
 
 type InspectorProps = Omit<PropertyFormsProps, "selection"> & {
   selection: PropertyFormsProps["selection"] | null;
@@ -18,7 +18,7 @@ export function ResourceInspector({ selection, blocked, formKey, ...form }: Insp
           disabled={blocked}
           className="ed-freeze"
         >
-           <h3>{selectionLabel(selection, t)}</h3>
+           <h3>{contextualSelectionLabel(selection, form.definition, t)}</h3>
           <PropertyForms
             key={formKey}
             selection={selection}
