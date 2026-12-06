@@ -7,6 +7,8 @@ import { studioStatus, useStudioText } from "./studio-copy";
 // retried with the same frozen body and requestId, never rebuilt.
 
 import { useEffect, useRef, useState } from "react";
+import type { Navigation } from "../application/navigation";
+import { useLocale } from "../application/locale";
 import {
   ApiError,
   describeApiError,
@@ -21,10 +23,12 @@ export interface CreateWorkProps {
   assets: AssetSummary[];
   onCreated: (workId: string, revisionId: string) => void;
   onCancel: () => void;
+  navigation?: Navigation;
 }
 
-export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkProps) {
+export function CreateWork({ client, assets, onCreated, onCancel, navigation }: CreateWorkProps) {
   const t = useStudioText();
+  const { copy } = useLocale();
   const [title, setTitle] = useState("");
   const [characterName, setCharacterName] = useState("");
   const [persona, setPersona] = useState("");
@@ -45,7 +49,35 @@ export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkPr
     };
   }, []);
 
+  // The canonical /studio/new route must not abandon a frozen
+  // creation during a link or history traversal. Check synchronously,
+  // including at the existing router's actual history commit boundary.
+  const form = useRef({ version: 0, touched: false, blocked: false, submitting: false });
+  const [departureBlocked, setDepartureBlocked] = useState(false);
+  useEffect(() => navigation?.register({
+    prepare() {
+      return (proceed, isCurrent) => {
+        const current = form.current;
+        if (!isCurrent()) return;
+        if (current.blocked) {
+          setDepartureBlocked(true);
+          return;
+        }
+        const version = current.version;
+        if (current.touched && !window.confirm(copy.leaveCreate)) return;
+        proceed(() => !current.blocked && current.version === version);
+      };
+    },
+    warnOnUnload: () => form.current.touched || form.current.blocked,
+  }), [navigation, copy.leaveCreate]);
+
   const submit = async (retryFrozen?: ReturnType<typeof freezeCreateWork>) => {
+    const current = form.current;
+    if (current.submitting || (current.blocked && !retryFrozen)) return;
+    current.version++;
+    current.blocked = true;
+    current.submitting = true;
+    setDepartureBlocked(false);
     setError(null);
     setLostFrozen(null);
     setPending(true);
@@ -60,10 +92,13 @@ export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkPr
       });
     try {
       const result = await client.createWork(frozen);
+      current.blocked = false;
+      current.touched = false;
       if (mountedRef.current) {
         onCreated(result.workId, result.revisionId);
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       if (err instanceof TransportError) {
         // The response was lost; the outcome is unknown. Keep the
         // frozen request and offer one explicit retry with the same
@@ -72,22 +107,28 @@ export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkPr
         setError(
           "The create response was lost. The work may already exist; retry with the same request to replay it.",
         );
-        setPending(false);
         return;
       }
+      current.blocked = false;
       if (err instanceof ApiError) {
         setError(describeApiError(err));
       } else {
         setError(String(err));
       }
     } finally {
-      setPending(false);
+      current.version++;
+      current.submitting = false;
+      if (mountedRef.current) setPending(false);
     }
   };
 
   return (
     <div className="ed-panel">
       <h2>{t("Create a work")}</h2>
+      <fieldset className="ed-freeze" disabled={pending || lostFrozen !== null} onChangeCapture={() => {
+        form.current.touched = true;
+        form.current.version++;
+      }}>
       <div className="ed-field">
         <label>
           {t("Title")}<input
@@ -139,6 +180,8 @@ export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkPr
           </select>
         </label>
       </div>
+      </fieldset>
+      {departureBlocked && (pending || lostFrozen) ? <p role="alert">{copy.waitCreate}</p> : null}
       {error ? (
         <p className="ed-status ed-status-error" role="alert">
           {studioStatus(t, error)}
@@ -167,11 +210,14 @@ export function CreateWork({ client, assets, onCreated, onCancel }: CreateWorkPr
               className="ed-button"
               disabled={pending}
               onClick={() => {
+                form.current.blocked = false;
+                form.current.version++;
+                setDepartureBlocked(false);
                 setLostFrozen(null);
                 setError(null);
               }}
             >
-              Discard lost request
+              {t("Discard lost request")}
             </button>
           </>
         ) : null}

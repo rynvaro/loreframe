@@ -1,3 +1,4 @@
+import { choosePreference, openStudioWork } from "./shell-helpers";
 import { randomUUID } from "node:crypto";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
@@ -22,7 +23,7 @@ function creations(page: Page) {
 
 test("serves canonical deep links with the built app and keeps direct entry, reload, and preferences read-only", async ({ page, request }) => {
   const { workId } = await seed(request, "Direct-entry book");
-  for (const path of ["/", "/studio", `/play/${workId}`]) {
+  for (const path of ["/", "/studio", "/studio/new", "/assets", `/studio/works/${workId}`, `/play/${workId}`]) {
     const get = await request.get(path);
     const head = await request.head(path);
     expect(get.status()).toBe(200);
@@ -31,7 +32,7 @@ test("serves canonical deep links with the built app and keeps direct entry, rel
     expect(head.headers()["content-type"]).toContain("text/html");
     expect(await head.text()).toBe("");
   }
-  for (const path of ["/api/unknown", "/assets/missing.js", "/studio/other", "/play/bad.id", "/play/a%2Fb", "/play//ab", "/not-a-route"]) {
+  for (const path of ["/api/unknown", "/assets/missing.js", "/studio/other", "/studio/works/a%2Fb", "/studio/drafts/draft_1", "/studio/works/a/extra", "/assets/", "/play/bad.id", "/play/a%2Fb", "/play//ab", "/not-a-route"]) {
     const error = await request.get(path, { maxRedirects: 0 });
     expect(error.status(), path).toBe(404);
     expect(error.headers()["content-type"]).toContain("application/json");
@@ -44,8 +45,8 @@ test("serves canonical deep links with the built app and keeps direct entry, rel
   await page.goto(`/play/${workId}`);
   await workRead;
   await expect(page.getByRole("button", { name: "Start", exact: true })).toBeEnabled();
-  await page.getByLabel("Language").selectOption("zh-CN");
-  await page.getByLabel("外观:").selectOption("dark");
+  await choosePreference(page, "Language", "zh-CN");
+  await choosePreference(page, "外观:", "dark");
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await page.reload();
@@ -83,8 +84,8 @@ test("creates only on explicit Start, retries the same creation, and preserves t
   expect(bodies[0]).toBe(bodies[1]);
   expect(JSON.parse(bodies[0])).toMatchObject({ workId, revisionId });
 
-  await page.getByLabel("Language").selectOption("zh-CN");
-  await page.getByLabel("外观:").selectOption("dark");
+  await choosePreference(page, "Language", "zh-CN");
+  await choosePreference(page, "外观:", "dark");
   await page.getByText("会话诊断详情", { exact: true }).click();
   await expect(page.getByText(new RegExp(`游玩会话 ${id}`))).toBeVisible();
   await page.getByText("会话诊断详情", { exact: true }).click();
@@ -115,12 +116,13 @@ test("creates only on explicit Start, retries the same creation, and preserves t
 
 test("cancels both back and forward with an invalid Studio draft without changing history", async ({ page, request }) => {
   const { workId } = await seed(request, "Navigation-draft book");
+  const workURL = new RegExp(`/studio/works/${workId}$`);
   await page.goto("/");
   await page.getByRole("link", { name: "Studio", exact: true }).click();
+  await openStudioWork(page, workId);
   await page.getByRole("link", { name: "Play gallery", exact: true }).click();
   await page.evaluate(() => history.back());
-  await expect(page).toHaveURL(/\/studio$/);
-  await page.getByLabel("Work:").selectOption(workId);
+  await expect(page).toHaveURL(workURL);
   await page.getByRole("button", { name: "Title", exact: true }).click();
   await page.getByLabel("Title").fill("Locally edited title");
   await page.getByRole("button", { name: /\(chat\)$/ }).click();
@@ -133,7 +135,7 @@ test("cancels both back and forward with an invalid Studio draft without changin
     await page.evaluate(d => history[d](), direction);
     const dialog = page.getByRole("alertdialog", { name: "Unsaved edits" });
     await expect(dialog).toContainText("before leaving Studio");
-    await expect(page).toHaveURL(/\/studio$/);
+    await expect(page).toHaveURL(new RegExp(`/studio/works/${workId}$`));
     await expect(dialog.getByRole("button", { name: "Save and continue" })).toBeDisabled();
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect(field).toHaveValue("-");
@@ -144,8 +146,7 @@ test("cancels both back and forward with an invalid Studio draft without changin
   await page.getByRole("button", { name: "Discard and continue" }).click();
   await expect(page).toHaveURL(/\/$/);
   await page.evaluate(() => history.back());
-  await expect(page).toHaveURL(/\/studio$/);
-  await page.getByLabel("Work:").selectOption(workId);
+  await expect(page).toHaveURL(workURL);
   await page.getByRole("button", { name: "Title", exact: true }).click();
   await expect(page.getByLabel("Title")).toHaveValue("Navigation-draft book");
 });
@@ -154,7 +155,7 @@ test("a pending then unknown save cannot abandon Studio through history or a rou
   const { workId } = await seed(request, "Uncertain-save book");
   await page.goto("/");
   await page.getByRole("link", { name: "Studio", exact: true }).click();
-  await page.getByLabel("Work:").selectOption(workId);
+  await openStudioWork(page, workId);
   await page.getByRole("button", { name: "Title", exact: true }).click();
   await page.getByLabel("Title").fill("Retained draft");
   let ready!: () => void;
@@ -176,12 +177,12 @@ test("a pending then unknown save cannot abandon Studio through history or a rou
   try {
     await page.evaluate(() => history.back());
     await expect(page.getByRole("alert").filter({ hasText: /in progress/i })).toBeVisible();
-    await expect(page).toHaveURL(/\/studio$/);
+    await expect(page).toHaveURL(new RegExp(`/studio/works/${workId}$`));
     await expect(page.getByLabel("Title")).toHaveValue("Retained draft");
   } finally { release(); }
   await expect(page.getByText(/Unresolved save for work/)).toBeVisible();
   await page.getByRole("link", { name: "Play gallery", exact: true }).click();
-  await expect(page).toHaveURL(/\/studio$/);
+  await expect(page).toHaveURL(new RegExp(`/studio/works/${workId}$`));
   expect(bodies).toHaveLength(1);
   await page.getByRole("button", { name: "Retry the same save" }).click();
   await expect(page.getByText(/Saved as revision/)).toBeVisible();
@@ -238,7 +239,7 @@ test("approved back navigation rechecks invalid edits made before the delayed ta
   expect(saved.ok(), await saved.text()).toBeTruthy();
   await page.goto("/");
   await page.getByRole("link", { name: "Studio", exact: true }).click();
-  await page.getByLabel("Work:").selectOption(workId);
+  await openStudioWork(page, workId);
   await page.getByRole("button", { name: /\(chat\)$/ }).click();
   const field = page.getByRole("textbox", { name: "Aspect ratio (width / height)" });
   await expect(field).toHaveValue("1.5");
@@ -252,7 +253,7 @@ test("approved back navigation rechecks invalid edits made before the delayed ta
 
   const dialog = page.getByRole("alertdialog", { name: "Unsaved edits" });
   await expect(dialog).toBeVisible();
-  await expect(page).toHaveURL(/\/studio$/);
+  await expect(page).toHaveURL(new RegExp(`/studio/works/${workId}$`));
   await expect(dialog.getByRole("button", { name: "Save and continue" })).toBeDisabled();
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(field).toHaveValue("-");
@@ -266,7 +267,7 @@ test("a save admitted after approval survives the delayed traversal and can repl
   page.on("request", request => { if (request.method() === "DELETE") deletes.push(request.url()); });
   await page.goto("/");
   await page.getByRole("link", { name: "Studio", exact: true }).click();
-  await page.getByLabel("Work:").selectOption(workId);
+  await openStudioWork(page, workId);
   await page.getByRole("button", { name: "Title", exact: true }).click();
   await expect(page.getByLabel("Title")).toHaveValue("Late save");
 
@@ -293,12 +294,12 @@ test("a save admitted after approval survives the delayed traversal and can repl
   try {
     await releaseTraversal(page);
     await expect(page.getByRole("alert").filter({ hasText: /in progress/ })).toBeVisible();
-    await expect(page).toHaveURL(/\/studio$/);
+    await expect(page).toHaveURL(new RegExp(`/studio/works/${workId}$`));
   } finally { release(); }
   await expect(page.getByText(/Unresolved save for work/)).toBeVisible();
   await page.evaluate(() => history.back());
   await expect(page.getByRole("alert").filter({ hasText: /before starting another action/ })).toBeVisible();
-  await expect(page).toHaveURL(/\/studio$/);
+  await expect(page).toHaveURL(new RegExp(`/studio/works/${workId}$`));
   await page.getByRole("button", { name: "Retry the same save" }).click();
   await expect(page.getByText(/Saved as revision/)).toBeVisible();
   expect(bodies).toEqual([bodies[0], bodies[0]]);
@@ -314,7 +315,7 @@ test("a superseded route confirmation cannot save or discard the current draft",
   });
   await page.goto("/");
   await page.getByRole("link", { name: "Studio", exact: true }).click();
-  await page.getByLabel("Work:").selectOption(workId);
+  await openStudioWork(page, workId);
   await page.getByRole("button", { name: "Title", exact: true }).click();
   await page.getByLabel("Title").fill("Keep this local draft");
   await page.getByRole("link", { name: "Play gallery", exact: true }).click();
@@ -331,7 +332,7 @@ test("a superseded route confirmation cannot save or discard the current draft",
   expect(saves).toHaveLength(0);
 
   await releaseTraversal(page);
-  await expect(page).toHaveURL(/\/studio$/);
+  await expect(page).toHaveURL(new RegExp(`/studio/works/${workId}$`));
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByLabel("Title")).toHaveValue("Keep this local draft");
 });

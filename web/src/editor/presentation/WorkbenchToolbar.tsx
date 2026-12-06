@@ -4,6 +4,7 @@ import type { WorkSummary } from "../../api";
 interface ToolbarProps {
   works: readonly WorkSummary[];
   openWorkId: string | null;
+  openTitle?: string;
   workSelectionBlocked: boolean;
   hasHead: boolean;
   dirty: boolean;
@@ -22,7 +23,7 @@ interface ToolbarProps {
 }
 
 export function WorkbenchToolbar({
-  works, openWorkId, workSelectionBlocked, hasHead, dirty, isSaved, saving, saveBlocked, discardBlocked,
+  works, openWorkId, openTitle, workSelectionBlocked, hasHead, dirty, isSaved, saving, saveBlocked, discardBlocked,
   onSwitchWork, onNewWork, onSave, onDiscard, onLibrary, onHistory, onPlay, playBlocked,
 }: ToolbarProps) {
   const t = useStudioText();
@@ -38,6 +39,8 @@ export function WorkbenchToolbar({
         }}
       >
         <option value="">{t("Select a work")}</option>
+        {openWorkId && openTitle && !works.some(work => work.workId === openWorkId)
+          ? <option value={openWorkId}>{openTitle}</option> : null}
         {works.map((work) => (
           <option key={work.workId} value={work.workId}>
             {work.title}

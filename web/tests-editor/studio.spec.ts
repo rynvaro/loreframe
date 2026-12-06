@@ -1,3 +1,4 @@
+import { choosePreference, openStudioWork } from "./shell-helpers";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -29,7 +30,7 @@ test("Studio opens a real story card by keyboard and starts only the saved head 
   const card = page.getByRole("listitem").filter({ has: page.getByRole("heading", { name: "The Quiet Bookshop", exact: true }) });
   await expect(card.getByRole("link", { name: "Play: The Quiet Bookshop" })).toHaveAttribute("href", `/play/${workId}`);
   await capture(page, "studio-library-desktop");
-  await card.getByRole("button", { name: "Continue editing" }).press("Enter");
+  await card.getByRole("link", { name: "Continue editing" }).press("Enter");
   await expect(page.getByRole("heading", { name: "AI Copilot" })).toBeVisible();
   await expect(page.getByText("The bookshop bell rings.", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Create a new character", exact: true }).press("Enter");
@@ -69,13 +70,13 @@ test.describe("Studio on a touch viewport", () => {
     const { workId } = await seed(request, "The Lantern Room");
     await page.goto("/studio");
     const card = page.getByRole("listitem").filter({ has: page.getByRole("heading", { name: "The Lantern Room" }) });
-    await card.getByRole("button", { name: "Continue editing" }).tap();
+    await card.getByRole("link", { name: "Continue editing" }).tap();
     await page.getByRole("button", { name: "Title", exact: true }).tap();
     await page.getByRole("button", { name: "Properties", exact: true }).tap();
     const draft = page.getByRole("textbox", { name: "Title", exact: true });
     await draft.fill("Keep the authored text");
-    await page.getByLabel("Language").selectOption("zh-CN");
-    await page.getByLabel("外观:").selectOption("dark");
+    await choosePreference(page, "Language", "zh-CN");
+    await choosePreference(page, "外观:", "dark");
     await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await expect(page.getByRole("textbox", { name: "标题", exact: true })).toHaveValue("Keep the authored text");
@@ -85,7 +86,7 @@ test.describe("Studio on a touch viewport", () => {
     await page.getByRole("button", { name: "属性", exact: true }).tap();
     await capture(page, "studio-editor-mobile-zh");
     await page.getByRole("button", { name: "我的故事", exact: true }).tap();
-    await expect(page.getByRole("alertdialog", { name: "未保存编辑" })).toContainText("返回故事库");
+    await expect(page.getByRole("alertdialog", { name: "未保存编辑" })).toContainText("离开创作者工作台前");
     await page.getByRole("button", { name: "取消", exact: true }).tap();
     await expect(page.getByRole("textbox", { name: "标题", exact: true })).toHaveValue("Keep the authored text");
     const before = await request.get(`/api/works/${workId}`).then(res => res.json());
@@ -99,7 +100,7 @@ test("returning to My stories refreshes saved titles but never shows an abandone
   await page.goto("/studio");
   const openCard = async (title: string) => page.getByRole("listitem")
     .filter({ has: page.getByRole("heading", { name: title, exact: true }) })
-    .getByRole("button", { name: "Continue editing" }).click();
+    .getByRole("link", { name: "Continue editing" }).click();
   const field = page.getByRole("textbox", { name: "Title", exact: true });
   const openTitle = async () => page.getByRole("button", { name: "Title", exact: true }).click();
   const library = page.getByRole("button", { name: "My stories", exact: true });
@@ -138,11 +139,11 @@ test("Studio localizes invalid numeric and JSON input without changing the draft
   } });
   expect(edited.ok(), await edited.text()).toBeTruthy();
   await page.goto("/studio");
-  await page.getByLabel("Work:").selectOption(workId);
+  await openStudioWork(page, workId);
   await page.getByRole("button", { name: "counter (integer)", exact: true }).click();
   await page.getByRole("textbox", { name: "Default (JSON literal)", exact: true }).fill("1.25");
   await expect(page.getByText("expected a safe integer, got 1.25", { exact: true })).toBeVisible();
-  await page.getByLabel("Language").selectOption("zh-CN");
+  await choosePreference(page, "Language", "zh-CN");
   const value = page.getByRole("textbox", { name: "默认值（JSON 字面量）", exact: true });
   await expect(value).toHaveValue("1.25");
   await expect(page.getByText("需要安全整数，当前输入为 1.25")).toBeVisible();
@@ -156,7 +157,7 @@ test("Studio localizes invalid numeric and JSON input without changing the draft
 test("Studio asks about leaving a pending play entry in the current locale", async ({ page, request }) => {
   const { workId } = await seed(request, "Pending play confirmation");
   await page.goto("/studio");
-  await page.getByLabel("Work:").selectOption(workId);
+  await openStudioWork(page, workId);
   let received!: () => void;
   let release!: () => void;
   const pending = new Promise<void>(resolve => { received = resolve; });
@@ -170,11 +171,12 @@ test("Studio asks about leaving a pending play entry in the current locale", asy
   await page.getByRole("button", { name: "Play story", exact: true }).click();
   await pending;
   try {
-    await page.getByLabel("Language").selectOption("zh-CN");
+    await choosePreference(page, "Language", "zh-CN");
     let warning = "";
     page.once("dialog", async dialog => { warning = dialog.message(); await dialog.dismiss(); });
     await page.getByRole("button", { name: "我的故事", exact: true }).click();
-    expect(warning).toContain("确定放弃创建并离开吗");
+    expect(warning).toContain("会话可能已经创建成功");
+    expect(warning).toContain("确定离开吗");
     await expect(page.getByText("正在创建游玩会话…", { exact: true })).toBeVisible();
   } finally { release(); }
   await expect(page.getByText(/游玩会话 .*对话会话/)).toBeVisible();
@@ -183,7 +185,7 @@ test("Studio asks about leaving a pending play entry in the current locale", asy
 test("Studio translates a committed-but-unread save and keeps the revision through locale change", async ({ page, request }) => {
   const { workId } = await seed(request, "Unread head fixture");
   await page.goto("/studio");
-  await page.getByLabel("Work:").selectOption(workId);
+  await openStudioWork(page, workId);
   await page.getByRole("button", { name: "Title", exact: true }).click();
   await page.getByRole("textbox", { name: "Title", exact: true }).fill("Committed by the server");
   let committed = "";
@@ -202,7 +204,7 @@ test("Studio translates a committed-but-unread save and keeps the revision throu
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText(/The save committed, but the current head could not be read/)).toBeVisible();
   expect(committed).toMatch(/^rev_/);
-  await page.getByLabel("Language").selectOption("zh-CN");
+  await choosePreference(page, "Language", "zh-CN");
   await expect(page.getByText(/保存已提交，但无法读取当前版本/)).toBeVisible();
   await expect(page.getByRole("alert").filter({ hasText: committed })).toContainText("fixture read failure");
   await page.getByRole("button", { name: "重载当前版本", exact: true }).click();

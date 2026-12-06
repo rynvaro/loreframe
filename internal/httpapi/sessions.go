@@ -1002,11 +1002,15 @@ func (s *Server) handlePlayTraces(w http.ResponseWriter, r *http.Request) {
 
 // applicationShellPath accepts only canonical literal application paths.
 func applicationShellPath(p string) bool {
-	if p == "/" || p == "/studio" {
+	if p == "/" || p == "/studio" || p == "/studio/new" || p == "/assets" {
 		return true
 	}
-	id, ok := strings.CutPrefix(p, "/play/")
-	return ok && work.ValidID(id)
+	for _, prefix := range []string{"/play/", "/studio/works/"} {
+		if id, ok := strings.CutPrefix(p, prefix); ok {
+			return work.ValidID(id)
+		}
+	}
+	return false
 }
 
 // malformedApplicationPath prevents ServeMux's canonical redirect from
@@ -1017,6 +1021,7 @@ func malformedApplicationPath(decoded, escaped string) bool {
 	}
 	relative := strings.TrimLeft(decoded, "/")
 	return relative == "studio" || strings.HasPrefix(relative, "studio/") ||
+		strings.TrimRight(relative, "/") == "assets" ||
 		strings.HasPrefix(relative, "play/") ||
 		(path.Clean(decoded) != "/" && applicationShellPath(path.Clean(decoded)))
 }

@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import { describeApiError, type FrozenRequest, type LoreFrameClient, type WorkSummary } from "../api";
 import { PlayEntry } from "../editor/PlayEntry";
 import type { CleanupFailure } from "../sessions/cleanup";
-import { RouteLink } from "./chrome";
 import { useLocale } from "./locale";
 import type { Navigation } from "./navigation";
 
@@ -78,9 +77,6 @@ export function SavedWorkEntry({ workId, client, navigation, onCleanupFailed }: 
   };
 
   return <div className="lf-public-play">
-    <p className="lf-entry-link"><RouteLink path="/" navigation={navigation}>
-      <span aria-hidden="true">‹ </span>{t("Back to stories")}
-    </RouteLink></p>
     {!launch ? <section className="ed-panel lf-play-intro" aria-label={copy.playEntry}>
       {work ? <>
         <p className="lf-player-kicker">{t("Interactive story")}</p>

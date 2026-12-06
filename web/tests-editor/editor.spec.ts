@@ -1,3 +1,4 @@
+import { choosePreference } from "./shell-helpers";
 // Browser-level workbench checks against the real Go service
 // serving the real built web app (offline mode: no model, so the
 // assistant is unavailable and manual editing is the exercised
@@ -8,7 +9,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 async function createWork(page: Page) {
-  await page.getByRole("button", { name: "New work" }).click();
+  await page.getByRole("link", { name: "Create a story" }).click();
   await page.getByLabel("Title").fill("The Quiet Bookshop");
   await page.getByLabel("Character name").fill("Mira");
   await page.getByLabel("Character persona").fill("A patient shopkeeper.");
@@ -70,12 +71,12 @@ test("theme switching keeps a dirty edit buffer", async ({ page }) => {
   const titleInput = page.getByLabel("Title");
   await titleInput.fill("Dirty Title");
 
-  await page.getByLabel("Appearance:").selectOption("dark");
+  await choosePreference(page, "Appearance:", "dark");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await expect(titleInput).toHaveValue("Dirty Title");
   await expect(page.getByText("● Unsaved edits")).toBeVisible();
 
-  await page.getByLabel("Appearance:").selectOption("light");
+  await choosePreference(page, "Appearance:", "light");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await expect(titleInput).toHaveValue("Dirty Title");
 });

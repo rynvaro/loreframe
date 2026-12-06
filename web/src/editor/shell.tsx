@@ -6,71 +6,9 @@
 // state lives only in the shared appearance controller; switching
 // never touches editor or player state.
 
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
+import { ThemeControl } from "../application/appearance";
 import { useApplicationToolbar } from "../application/chrome";
-import { useLocale } from "../application/locale";
-import {
-  APPEARANCE_PREFERENCES,
-  createAppearanceController,
-  type AppearanceController,
-  type AppearancePreference,
-} from "../renderer";
-
-function useAppearance() {
-  const [preference, setPreference] = useState<AppearancePreference>("system");
-  const [theme, setTheme] = useState("light");
-  const controllerRef = useRef<AppearanceController | null>(null);
-
-  useEffect(() => {
-    const controller = createAppearanceController();
-    controllerRef.current = controller;
-    setPreference(controller.preference);
-    setTheme(controller.theme);
-    const unsubscribe = controller.subscribe(() => {
-      setPreference(controller.preference);
-      setTheme(controller.theme);
-    });
-    return () => {
-      unsubscribe();
-      controller.dispose();
-      controllerRef.current = null;
-    };
-  }, []);
-
-  return { preference, theme, setPreference: (next: AppearancePreference) => controllerRef.current?.setPreference(next) };
-}
-
-const Appearance = createContext<ReturnType<typeof useAppearance> | null>(null);
-export function AppearanceProvider({ children }: { children: ReactNode }) {
-  const appearance = useAppearance();
-  return <Appearance.Provider value={appearance}>{children}</Appearance.Provider>;
-}
-
-function ThemeSelect({ preference, theme, setPreference }: ReturnType<typeof useAppearance>) {
-  const { copy } = useLocale();
-  return (
-    <span>
-      <label htmlFor="appearance">{copy.appearance}: </label>
-      <select id="appearance" value={preference}
-        onChange={(event) => setPreference(event.target.value as AppearancePreference)}>
-        {APPEARANCE_PREFERENCES.map((p) => (
-          <option key={p} value={p}>{copy[p]}</option>
-        ))}
-      </select>{" "}
-      <span>{copy.resolvedTheme}: <strong>{theme === "dark" ? copy.dark : copy.light}</strong></span>
-    </span>
-  );
-}
-
-function StandaloneThemeControl() {
-  return <ThemeSelect {...useAppearance()} />;
-}
-
-/** Accessible System/Light/Dark control for a toolbar or menu. */
-export function ThemeControl() {
-  const appearance = useContext(Appearance);
-  return appearance ? <ThemeSelect {...appearance} /> : <StandaloneThemeControl />;
-}
 
 export interface AppShellProps {
   /** Product title shown in the toolbar. */
@@ -94,13 +32,14 @@ export function AppShell({ title, toolbar, navigation, children, side, wide, stu
   const applicationToolbar = useApplicationToolbar();
   return (
     <div className={studio ? "ed-shell ed-studio" : "ed-shell"}>
-      <header className="ed-toolbar">
-        <h1>{title}</h1>
-        {applicationToolbar}
-        {toolbar}
-        <span className="ed-spacer" />
-        <ThemeControl />
-      </header>
+      {applicationToolbar
+        ? toolbar && <div className="ed-toolbar lf-work-toolbar">{toolbar}</div>
+        : <header className="ed-toolbar">
+          <h1>{title}</h1>
+          {toolbar}
+          <span className="ed-spacer" />
+          <ThemeControl />
+        </header>}
       <div className={wide ? "ed-body ed-body-single" : "ed-body"}>
         {navigation ? <nav aria-label={navigationLabel ?? "Resources"}>{navigation}</nav> : null}
         <main>{children}</main>

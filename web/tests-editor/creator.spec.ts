@@ -10,7 +10,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 async function createWork(page: Page) {
-  await page.getByRole("button", { name: "New work" }).click();
+  await page.getByRole("link", { name: "Create a story" }).click();
   await page.getByLabel("Title").fill("The Quiet Bookshop");
   await page.getByLabel("Character name").fill("Mira");
   await page.getByLabel("Character persona").fill("A patient shopkeeper.");
