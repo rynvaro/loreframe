@@ -8,7 +8,7 @@ Loreframe is an AI-first interactive-story creation studio and a separate immers
 
 [Historical #69 component specimen](../assets/studio-visual-system.svg) · [Current light-theme screen review set](product-map.md#2-screen-review-set)
 
-The SVG is an editable English design specimen; it uses schematic content and illustrative art, not actual provider output or a final screenshot. In production show real work data, controlled thumbnails and honest neutral placeholders, never invented artwork/metadata or fake AI progress.
+The nine consolidated boards in the product map are the single proposed visual reference after maintainer-led refinement. Earlier specimens record design history, not alternative implementation targets. The SVG is an editable English design specimen; it uses schematic content and illustrative art, not actual provider output or a final screenshot. In production show real work data, controlled thumbnails and honest neutral placeholders, never invented artwork/metadata or fake AI progress.
 
 ## 2. Technology decision
 
