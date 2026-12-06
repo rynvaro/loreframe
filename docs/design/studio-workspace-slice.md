@@ -1,0 +1,9 @@
+# Existing-work Studio workspace (#63)
+
+The existing work route opens AI Create without starting a Creator or play session. The conversation is the main surface and the proposal review is a separate contextual pane. Selecting a resource shows its working form immediately; selecting a page or element keeps the contextual canvas on that page. A compact layout separates Canvas and Properties without re-creating the form. History and explicit preview are openable views, and advanced assets, actions and variables are secondary controls.
+
+The workspace keeps one Workbench coordinator and the existing Creator, proposal, revision and play lifecycles. Switching views hides the conversation, inspector and revision controls without unmounting them. Candidate inspection and saved revision preview are read-only; the existing save, approval, navigation, revision and uncertain-outcome guards apply.
+
+A grounded image card carries the original brief and its answer's saved base. A click explicitly sends a follow-up in the same conversation using the host-offered catalog and answer IDs. Old-base or foreign-session offers cannot be submitted; pending/lost requests still use the same frozen request on explicit retry. The composer keeps separately typed text. Advanced asset references use the work-scoped picker; registration uses the common upload and generation forms. Registration by itself does not change the work; selecting an image edits the active draft reference. Story initialization (#75) and guided resource creation/rebinding (#64) are separate tasks.
+
+The configured-provider contract test passed on the merged #91 baseline (maintainer run, approximately 40 seconds). That evidence does not certify the new production UI. The deterministic browser checks run against the built app and real HTTP API with a scripted model; repeat the asset discovery-to-playing flow in the final workspace with a configured provider before acceptance.

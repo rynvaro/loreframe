@@ -160,3 +160,40 @@
 }
 .ed-studio .ed-list .ed-button { flex: none; white-space: nowrap; }
 .ed-studio .ed-status { overflow-wrap: anywhere; }
+
+/* The workspace has one composition; view switches only hide persistent owners. */
+.ed-studio .ed-body:not(.ed-body-single) {
+  grid-template-columns: minmax(10.5rem, 13rem) minmax(0, 1fr);
+}
+.studio-ai-entry { width: 100%; margin-block-end: .5rem; }
+.studio-ai-entry[aria-current="true"] { background: var(--studio-tint); border-color: var(--studio-accent); }
+.studio-context {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(16rem, .65fr);
+  gap: var(--lf-space-2);
+  align-items: start;
+}
+.studio-context > * { min-width: 0; }
+.studio-context > [hidden] { display: none; }
+.studio-context[data-view="create"] .studio-conversation { grid-row: span 2; }
+.studio-context[data-view="edit"][data-scene="true"] .studio-properties,
+.studio-context[data-view="versions"] .studio-history { grid-column: 2; grid-row: 1; }
+.studio-context[data-view="edit"][data-scene="false"] .studio-properties { grid-column: 1 / -1; }
+.studio-phone-switch { display: none; }
+.studio-conversation .studio-thread { max-height: clamp(11rem, 50dvh, 40rem); }
+.studio-properties :where(input, select, textarea) { min-width: 0; }
+@media (max-width: 65rem) {
+  .ed-studio .ed-body:not(.ed-body-single), .studio-context { grid-template-columns: minmax(0, 1fr); }
+  .studio-context[data-view="create"] .studio-conversation,
+  .studio-context[data-view="edit"][data-scene="true"] .studio-properties,
+  .studio-context[data-view="versions"] .studio-history { grid-column: auto; grid-row: auto; }
+  .studio-phone-switch { display: flex; }
+  .studio-context[data-view="edit"][data-scene="true"][data-phone-pane="inspector"] .studio-preview,
+  .studio-context[data-view="edit"][data-scene="true"][data-phone-pane="canvas"] .studio-properties {
+    display: none;
+  }
+}
+.studio-context[data-view="preview"] .studio-preview { grid-column: 1 / -1; }
+.studio-advanced { border-top: 1px solid var(--lf-border); margin-top: .75rem; padding-top: .5rem; }
+.studio-advanced > summary { cursor: pointer; min-height: 2.75rem; align-content: center; font-weight: 650; }

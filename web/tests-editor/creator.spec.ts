@@ -59,6 +59,7 @@ test("creator proposes a new page; dirty guard discards before apply; preview sh
   await page.getByRole("button", { name: "Title", exact: true }).click();
   await page.getByLabel("Title").fill("The Quiet Bookshop, Revised");
   await expect(page.getByText("● Unsaved edits")).toBeVisible();
+  await page.getByRole("button", { name: "AI Create", exact: true }).click();
   await page.getByRole("button", { name: "Apply proposal" }).click();
   await expect(
     page.getByRole("alertdialog", { name: "Unsaved edits" }),

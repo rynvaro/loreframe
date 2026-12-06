@@ -163,6 +163,26 @@ export function ResourceNav({
         </div>
       ))}
 
+      <p className="ed-nav-kind">{t("Worldbook")}</p>
+      <ul className="ed-nav-list">
+        {sorted(Object.keys(definition.worldbook)).map((id) => (
+          <Item
+            key={id}
+            label={id}
+            selected={isSelected(selection, { kind: "worldbook", id })}
+            onSelect={() => onSelect({ kind: "worldbook", id })}
+          />
+        ))}
+      </ul>
+      <button
+        type="button"
+        className="ed-button"
+        onClick={() => onAdd("worldbook")}
+      >
+        {t("Add worldbook entry")}</button>
+
+      <details className="studio-advanced">
+        <summary>{t("Advanced")}</summary>
       <p className="ed-nav-kind">{t("Interactions")}</p>
       <ul className="ed-nav-list">
         {sorted(Object.keys(definition.actions)).map((id) => (
@@ -199,24 +219,6 @@ export function ResourceNav({
       >
         {t("Add variable")}</button>
 
-      <p className="ed-nav-kind">{t("Worldbook")}</p>
-      <ul className="ed-nav-list">
-        {sorted(Object.keys(definition.worldbook)).map((id) => (
-          <Item
-            key={id}
-            label={id}
-            selected={isSelected(selection, { kind: "worldbook", id })}
-            onSelect={() => onSelect({ kind: "worldbook", id })}
-          />
-        ))}
-      </ul>
-      <button
-        type="button"
-        className="ed-button"
-        onClick={() => onAdd("worldbook")}
-      >
-        {t("Add worldbook entry")}</button>
-
       <p className="ed-nav-kind">{t("Assets")}</p>
       <ul className="ed-nav-list">
         {sorted(Object.keys(definition.assets)).map((id) => (
@@ -234,6 +236,7 @@ export function ResourceNav({
         onClick={() => onAdd("asset")}
       >
         {t("Add asset")}</button>
+      </details>
     </div>
   );
 }

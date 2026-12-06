@@ -99,12 +99,12 @@ class Handler(BaseHTTPRequestHandler):
                         ]}
                     ]})
                 payload = tool_call_answer("draw_fixture", "generate_asset", {"groups": groups})
-        elif user_text.startswith("fixture suggest coast"):
+        elif user_text.startswith("fixture suggest coast") and not re.search(r"^Selection: catalog_asset ", user_text, re.MULTILINE):
             if last_message.get("role") == "tool":
                 payload = text_answer("Choose the amber coast or the blue coast.")
             else:
                 payload = tool_call_answer("coast_search", "search_assets", {"category": "fixture coast", "role": "background"})
-        elif user_text.startswith("fixture use selected coast"):
+        elif user_text.startswith(("fixture suggest coast", "fixture use selected coast")):
             selected = re.search(r"^Selection: catalog_asset ([A-Za-z0-9_-]+)$", user_text, re.MULTILINE)
             id = selected.group(1) if selected else ""
             if not id:

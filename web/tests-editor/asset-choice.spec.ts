@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { expect, test } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { freezeCreatorAssetChoice, type CreatorMessageResponse, type LibraryAsset } from "../src/api";
 
-test("host-grounded choice uses the same image in a real candidate and saved beach play", async ({ page, request }) => {
+async function seedChoices(page: Page, request: APIRequestContext) {
   const created = await request.post("/api/works", { data: {
     requestId: randomUUID(), title: "Coast choice fixture", opening: "Welcome.",
     character: { name: "Mira", persona: "A guide." },
@@ -27,6 +27,11 @@ test("host-grounded choice uses the same image in a real candidate and saved bea
   }
   const amber = await upload("Amber coast", "Flat");
   const blue = await upload("Blue coast", "Pixel");
+  return { workId, revisionId, amber, blue };
+}
+
+test("host-grounded choice uses the same image in a real candidate and saved beach play", async ({ page, request }) => {
+  const { workId, revisionId, amber, blue } = await seedChoices(page, request);
   const session = await request.post(`/api/works/${workId}/creator-sessions`, { data: { requestId: randomUUID() } });
   expect(session.ok(), await session.text()).toBeTruthy();
   const { sessionId } = await session.json();
@@ -61,4 +66,72 @@ test("host-grounded choice uses the same image in a real candidate and saved bea
   const image = page.locator(`img[src="${blue.imageUrl}"]`);
   await expect.poll(() => image.evaluate(node => (node as HTMLImageElement).naturalWidth)).toBe(120);
   await expect(page.locator(`img[src="${amber.imageUrl}"]`)).toHaveCount(0);
+});
+
+test("Studio sends verified choices from the live conversation and keeps the work unchanged until approval", async ({ page, request }) => {
+  const { workId, revisionId, blue } = await seedChoices(page, request);
+  await page.goto(`/studio/works/${workId}`);
+  await expect(page.getByRole("heading", { name: "AI Create" })).toBeVisible();
+  await page.getByLabel("Message to the creator").fill("fixture suggest coast");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  const blueChoice = page.getByRole("button", { name: "Use this image: Blue coast", exact: true });
+  await expect(blueChoice).toBeVisible();
+  await expect(page.getByRole("button", { name: "Use this image: Amber coast", exact: true })).toBeVisible();
+  expect((await (await request.get(`/api/works/${workId}`)).json()).headRevisionId).toBe(revisionId);
+
+  await page.getByLabel("Message to the creator").fill("Keep this unsent text");
+  await page.getByRole("button", { name: "Title", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Work title" })).toBeVisible();
+  await expect(blueChoice).toBeHidden();
+  await page.getByRole("button", { name: "AI Create", exact: true }).click();
+  await expect(blueChoice).toBeVisible();
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/creator-sessions/*/messages", async route => {
+    await held;
+    await route.continue();
+  }, { times: 1 });
+  const sent = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/messages"));
+  await blueChoice.click();
+  const payload = (await sent).postDataJSON();
+  expect(payload).toMatchObject({ input: "fixture suggest coast", baseRevisionId: revisionId,
+    selection: { kind: "catalog_asset", id: blue.catalogId, answerRunId: expect.any(String) } });
+  try {
+    await page.getByRole("button", { name: "Title", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Work title" })).toBeVisible();
+  } finally {
+    release();
+  }
+  await page.getByRole("button", { name: "AI Create", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Preview candidate" })).toBeVisible();
+  await expect(page.getByLabel("Message to the creator")).toHaveValue("Keep this unsent text");
+  await page.getByRole("button", { name: "Preview candidate" }).click();
+  await page.getByRole("combobox", { name: "Page", exact: true }).selectOption("beach");
+  await expect(page.locator(`img[src="${blue.imageUrl}"]`).last()).toBeVisible();
+  expect((await (await request.get(`/api/works/${workId}`)).json()).headRevisionId).toBe(revisionId);
+  await page.getByRole("button", { name: "Apply proposal" }).click();
+  await expect.poll(async () => (await (await request.get(`/api/works/${workId}`)).json()).headRevisionId).not.toBe(revisionId);
+  await page.goto(`/play/${workId}`);
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await page.getByRole("button", { name: "Go to beach", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Beach", exact: true })).toBeVisible();
+  await expect(page.locator(`img[src="${blue.imageUrl}"]`)).toBeVisible();
+});
+
+test("Studio scopes the manual picker to its work and keeps selection in the draft", async ({ page, request }) => {
+  const { workId, revisionId, blue } = await seedChoices(page, request);
+  await page.goto(`/studio/works/${workId}`);
+  await page.locator("summary").filter({ hasText: "Advanced" }).click();
+  await page.getByRole("button", { name: "Add asset", exact: true }).click();
+  const assets = page.getByRole("region", { name: "Choose an image", exact: true });
+  await assets.getByRole("button", { name: "Story library", exact: true }).click();
+  await assets.getByRole("button", { name: "Blue coast", exact: true }).click();
+  await assets.getByRole("button", { name: "Use this image", exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "Catalog asset" })).toHaveValue(blue.catalogId);
+  expect((await (await request.get(`/api/works/${workId}`)).json()).headRevisionId).toBe(revisionId);
+  await page.getByRole("button", { name: "Upload image", exact: true }).click();
+  await expect(page.getByLabel("Image file")).toBeVisible();
+  await page.getByRole("button", { name: "Generate SVG", exact: true }).click();
+  await expect(page.getByLabel("Drawing brief")).toBeVisible();
+  await expect(page.getByText(/Private to this story/)).toBeVisible();
 });

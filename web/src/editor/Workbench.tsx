@@ -45,6 +45,8 @@ import { LIST_PAGE_SIZE, WorkbenchCoordinator } from "./domain/workbench-coordin
 import type { AddKind } from "./domain/editor-contracts";
 import { AppShell } from "./shell";
 import { CreateWork } from "./CreateWork";
+import { StudioAssets } from "./StudioAssets";
+import { upsertAssetOp } from "./operations";
 import { ResourceNav } from "./ResourceNav";
 import { selectionKey } from "./resource-selection";
 import { WorkbenchToolbar } from "./presentation/WorkbenchToolbar";
@@ -59,6 +61,8 @@ import { ProposalReview } from "./ProposalReview";
 import { HistoryPanel } from "./HistoryPanel";
 import { PlayEntry } from "./PlayEntry";
 import "./editor.css";
+
+type WorkspaceView = "create" | "edit" | "versions" | "preview";
 
 type GuardProceed = (baseRevisionId: string) => void;
 
@@ -103,6 +107,14 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
   const playEntryRef = useRef<object | null>(null);
   const creatorSessionRef = useRef<(() => string | null) | null>(null);
   const activePlayEntry = playEntryRef.current;
+  const assetLockRef = useRef(false);
+  const [assetLocked, setAssetLocked] = useState(false);
+  const onAssetLock = useCallback((locked: boolean) => {
+    assetLockRef.current = locked;
+    setAssetLocked(locked);
+  }, []);
+  const [view, setView] = useState<WorkspaceView>("create");
+  const [phonePane, setPhonePane] = useState<"canvas" | "inspector">("canvas");
   const historyRegion = useRef<HTMLDivElement>(null);
   const previewRegion = useRef<HTMLDivElement>(null);
   const propertiesRegion = useRef<HTMLDivElement>(null);
@@ -192,6 +204,8 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
 
   const resetEntryPresentation = useCallback(() => {
     setPlayRevisionId(null);
+    setView("create");
+    setPhonePane("canvas");
     playEntryRef.current = null;
     creatorSessionRef.current = null;
     creationRisksRef.current = { creator: null, play: null };
@@ -231,10 +245,11 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
         beforeDeparture?: () => boolean;
       },
     ) => {
+      if (assetLockRef.current) return;
       const plan = coordinator.guard(opts?.headWrite, opts?.allowSave);
       if (!plan) return;
       const consent = opts?.sessionDeparture ? sessionConsent(opts.sessionDeparture) : null;
-      const beforeProceed = () => (opts?.beforeDeparture?.() ?? true) && (consent?.confirm() ?? true);
+      const beforeProceed = () => !assetLockRef.current && (opts?.beforeDeparture?.() ?? true) && (consent?.confirm() ?? true);
       const guardedProceed: GuardProceed = (base) => {
         if (beforeProceed()) proceed(base);
       };
@@ -255,7 +270,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
   useEffect(() => navigation?.register({
     prepare() {
       const consent = sessionConsent("work", true);
-      const validate = () => coordinator.readyToLeave() && consent.coversCurrent();
+      const validate = () => !assetLockRef.current && coordinator.readyToLeave() && consent.coversCurrent();
       return (proceed, isCurrent) => {
         requireClean(() => proceed(validate), copy.leaveStudio, {
           // Check ownership before Save/Discard runs, not just afterward.
@@ -264,7 +279,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
       };
     },
     warnOnUnload() {
-      return !coordinator.readyToLeave() || Boolean(
+      return assetLockRef.current || !coordinator.readyToLeave() || Boolean(
         creationRisksRef.current.creator || creationRisksRef.current.play ||
         creatorSessionRef.current?.() || playEntryRef.current,
       );
@@ -400,50 +415,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
       ? { kind: "revision", revisionId: head.revisionId }
       : { kind: "manual" });
 
-  return (
-    <AppShell
-      title="LoreFrame"
-      studio
-      wide={!head || !workingDefinition}
-      navigationLabel={t("Story structure")}
-      sideLabel={t("Assistant and review")}
-      toolbar={
-        <WorkbenchToolbar
-          works={works} openWorkId={openWorkId} openTitle={head?.definition.title} hasHead={Boolean(head)}
-          workSelectionBlocked={busy || confirm !== null || recovery.kind === "unknown"}
-          dirty={dirty} isSaved={!busy && recovery.kind === "none"} saving={saving} saveBlocked={!dirty || saveBlocked}
-          discardBlocked={!dirty || busy || recovery.kind === "unknown"}
-          onSwitchWork={switchWork}
-          onNewWork={requestNewWork}
-          onSave={() => void save()}
-          onLibrary={requestLibrary}
-          onHistory={() => jumpTo(historyRegion.current)}
-          onPlay={() => startPlay()}
-          playBlocked={busy || confirm !== null || recovery.kind === "unknown" || recovery.kind === "sync-required"}
-          onDiscard={() => setConfirm({
-            message: "Discard all unsaved edits?",
-            proceed: () => discard(),
-            allowSave: false,
-          })}
-        />
-      }
-      navigation={
-        head && workingDefinition ? (
-          <fieldset
-            disabled={editsBlocked}
-            className="ed-freeze"
-          >  <ResourceNav
-              definition={workingDefinition}
-              selection={selection}
-              onSelect={onSelectResource}
-              onAdd={onAdd}
-            />
-          </fieldset>
-        ) : undefined
-      }
-      side={
-        head && openWorkId ? (
-          <>
+  const assistantPanel = head && openWorkId ? (
             <AssistantPanel
               key={workGen}
               client={client}
@@ -473,6 +445,10 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
               onProposalSaved={handleProposalSaved}
               onCleanupFailed={cleanup.report}
             />
+  ) : null;
+  const proposalPanel =
+        head && openWorkId ? (
+          <>
             {selectedProposal ? (
               <>
                 <button
@@ -550,8 +526,84 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
               onMore={() => void loadMoreProposals()}
             />
           </>
+        ) : undefined;
+  const pageId = selection?.kind === "page" ? selection.id : selection?.kind === "element" ? selection.pageId : undefined;
+  const affectedPages = selectedProposal?.diff.changes.flatMap(change => {
+    const id = change.kind === "page" ? change.id : change.pageId;
+    return id && selectedProposal.candidate.pages[id] ? [id] : [];
+  }) ?? [];
+  const affectedPage = pageId && affectedPages.includes(pageId) ? pageId : affectedPages[0];
+  const showCanvas = view === "preview" || view === "versions" || (view === "edit" && Boolean(pageId)) ||
+    (view === "create" && previewForPane.kind === "proposal");
+  const contextualPreview: PreviewChoice = view === "edit"
+    ? (dirty ? { kind: "manual" } : { kind: "revision", revisionId: head?.revisionId ?? "" })
+    : previewForPane;
+
+  return (
+    <AppShell
+      title="LoreFrame"
+      studio
+      wide={!head || !workingDefinition}
+      navigationLabel={t("Story structure")}
+      toolbar={
+        <>
+        <WorkbenchToolbar
+          works={works} openWorkId={openWorkId} openTitle={head?.definition.title} hasHead={Boolean(head)}
+          workSelectionBlocked={assetLocked || busy || confirm !== null || recovery.kind === "unknown"}
+          dirty={dirty} isSaved={!busy && recovery.kind === "none"} saving={saving} saveBlocked={!dirty || assetLocked || saveBlocked}
+          discardBlocked={!dirty || assetLocked || busy || recovery.kind === "unknown"}
+          onSwitchWork={switchWork}
+          onNewWork={requestNewWork}
+          onSave={() => void save()}
+          onLibrary={requestLibrary}
+          onHistory={() => { if (!assetLockRef.current) setView("versions"); }}
+          onPlay={() => startPlay()}
+          playBlocked={assetLocked || busy || confirm !== null || recovery.kind === "unknown" || recovery.kind === "sync-required"}
+          onDiscard={() => setConfirm({
+            message: "Discard all unsaved edits?",
+            proceed: () => discard(),
+            allowSave: false,
+          })}
+        />
+        {head && <button type="button" className="ed-button" onClick={() => {
+          if (!assetLockRef.current) setView("preview");
+        }}>{t("Preview")}</button>}
+        </>
+      }
+      navigation={
+        head && workingDefinition ? (
+          <>
+            <button type="button" className="ed-button studio-ai-entry" aria-current={view === "create"}
+              disabled={assetLocked} onClick={() => setView("create")}>{t("AI Create")}</button>
+            <fieldset disabled={editsBlocked || assetLocked} className="ed-freeze">
+            <ResourceNav
+              definition={workingDefinition}
+              selection={view === "edit" ? selection : null}
+              onSelect={next => {
+                if (assetLockRef.current) return;
+                const active = coordinator.getSnapshot().selection;
+                const alreadySelected = active && selectionKey(active) === selectionKey(next);
+                if (!alreadySelected) onSelectResource(next);
+                if (alreadySelected || coordinator.getSnapshot().selection === next) {
+                  setView("edit");
+                  setPhonePane("inspector");
+                }
+              }}
+              onAdd={(kind, pageId) => {
+                if (assetLockRef.current) return;
+                const old = coordinator.getSnapshot().selection;
+                onAdd(kind, pageId);
+                if (old !== coordinator.getSnapshot().selection) {
+                  setView("edit");
+                  setPhonePane("inspector");
+                }
+              }}
+            />
+            </fieldset>
+          </>
         ) : undefined
       }
+
     >
       {worksError ? (
         <p className="ed-status ed-status-error" role="alert">
@@ -607,10 +659,6 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
             ) : null}
           </RevisionStatus>
 
-          <div className="studio-section-tabs ed-actions" aria-label={t("Editor sections")}>
-            <button type="button" className="ed-button" onClick={() => jumpTo(previewRegion.current)}>{t("Preview")}</button>
-            <button type="button" className="ed-button" onClick={() => jumpTo(propertiesRegion.current)}>{t("Properties")}</button>
-          </div>
           {playRevisionId ? <div ref={playRegion} tabIndex={-1} className="studio-section">
             {/* PlayEntry remains mounted independently of preview and locale. */}
             <PlayEntry
@@ -634,21 +682,30 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
             />
           </div> : null}
 
-          <div ref={previewRegion} tabIndex={-1} className="studio-section">
-            <PreviewSource
-              choice={previewForPane}
+          {view === "edit" && pageId && <div className="studio-phone-switch ed-actions">
+            <button type="button" className="ed-button" aria-pressed={phonePane === "canvas"} onClick={() => setPhonePane("canvas")}>{t("Canvas")}</button>
+            <button type="button" className="ed-button" aria-pressed={phonePane === "inspector"} onClick={() => setPhonePane("inspector")}>{t("Properties")}</button>
+          </div>}
+          <div className="studio-context" data-view={view} data-phone-pane={phonePane} data-scene={Boolean(pageId)}>
+          <div className="studio-conversation" hidden={view !== "create"}>{assistantPanel}</div>
+          <aside className="studio-review" aria-label={t("Assistant and review")} hidden={view !== "create"}>{proposalPanel}</aside>
+          <div ref={previewRegion} tabIndex={-1} className="studio-section studio-preview" hidden={!showCanvas}>
+            {view === "preview" && <PreviewSource
+              choice={contextualPreview}
               revisionId={head.revisionId}
               proposalId={selectedProposal?.proposalId ?? null}
               manualBlocked={formInvalid}
               onChoice={setPreviewChoice}
-            />
+            />}
 
-            <PreviewPane
-              key={`${openWorkId}:${head.revisionId}`}
+            {showCanvas && <PreviewPane
+              key={`${openWorkId}:${head.revisionId}:${contextualPreview.kind === "proposal" ? contextualPreview.proposalId : ""}`}
               client={client}
               workId={openWorkId}
               definition={workingDefinition}
-              choice={previewForPane}
+              choice={contextualPreview}
+              selectedPageId={view === "edit" ? pageId : undefined}
+              initialPageId={view === "create" ? affectedPage : undefined}
               // The manual preview is authored against the buffer's
               // base, not the current head: sending the head as the
               // base would preview old-base operations over a new
@@ -656,9 +713,9 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
               baseRevisionId={bufferBase ?? head.revisionId}
               operationsText={operationsText}
               allowSelect={
-                previewForPane.kind === "manual" ||
-                (previewForPane.kind === "revision" &&
-                  previewForPane.revisionId === head.revisionId)
+                (view === "edit" || view === "preview") && (contextualPreview.kind === "manual" ||
+                (contextualPreview.kind === "revision" &&
+                  contextualPreview.revisionId === head.revisionId))
               }
               selectedElementId={
                 selection?.kind === "element" ? selection.id : null
@@ -667,18 +724,22 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
               // as navigation: an invalid form must be fixed or
               // discarded first, or the click would unmount the form
               // and silently lose the invalid text.
-              onSelectElement={(pageId, elementId) =>
-                onSelectResource({ kind: "element", pageId, id: elementId })
-              }
+              onSelectElement={(pageId, elementId) => {
+                const next = { kind: "element" as const, pageId, id: elementId };
+                onSelectResource(next);
+                if (coordinator.getSnapshot().selection === next) {
+                  setView("edit");
+                  setPhonePane("inspector");
+                }
+              }}
               // A manual preview omits invalid draft text from its
               // operations, so it is blocked while a field is
               // invalid instead of showing a candidate that
               // disagrees with what the author sees.
               manualBlocked={formInvalid}
-            />
-
+            />}
           </div>
-          <div ref={propertiesRegion} tabIndex={-1} className="studio-section">
+          <div ref={propertiesRegion} tabIndex={-1} className="studio-section studio-properties" hidden={view !== "edit"}>
             <ResourceInspector
               selection={selection}
               blocked={editsBlocked}
@@ -690,9 +751,19 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
               onRemoveElement={onRemoveElement}
               onValidityChange={onFormValidityChange}
             />
+            {selection?.kind === "asset" && <StudioAssets key={`${workGen}:${selection.id}`}
+              client={client} navigation={navigation} workId={openWorkId} storyTitle={head.definition.title}
+              disabled={editsBlocked || formInvalid} onLocked={onAssetLock}
+              onSelect={asset => {
+                if (assetLockRef.current || !isCurrent(workGen, openWorkId)) return;
+                const current = coordinator.getSnapshot();
+                if (current.editsBlocked || current.formInvalid || current.selection !== selection) return;
+                onOperation(upsertAssetOp(selection.id, { kind: "image", catalogId: asset.catalogId }));
+              }}
+            />}
           </div>
 
-          <div ref={historyRegion} tabIndex={-1} className="studio-section">
+          <div ref={historyRegion} tabIndex={-1} className="studio-section studio-history" hidden={view !== "versions"}>
             <HistoryPanel
               key={workGen}
               client={client}
@@ -727,6 +798,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
               onReleaseMutation={releaseMutation}
             />
 
+          </div>
           </div>
         </>
       )}

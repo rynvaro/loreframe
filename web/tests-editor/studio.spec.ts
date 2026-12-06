@@ -33,12 +33,11 @@ test("Studio opens a real story card by keyboard and starts only the saved head 
   await expect(card.getByRole("link", { name: "Play: The Quiet Bookshop" })).toHaveAttribute("href", `/play/${workId}`);
   await capture(page, "studio-library-desktop");
   await card.getByRole("link", { name: "Continue editing" }).press("Enter");
-  await expect(page.getByRole("heading", { name: "AI Copilot" })).toBeVisible();
-  await expect(page.getByText("The bookshop bell rings.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "AI Create" })).toBeVisible();
+  await expect(page.getByRole("log")).toBeVisible();
   await page.getByRole("button", { name: "Create a new character", exact: true }).press("Enter");
   await expect(page.getByLabel("Message to the creator")).toHaveValue("Create a new character");
   await page.getByRole("button", { name: "Title", exact: true }).click();
-  await page.getByRole("button", { name: "Properties", exact: true }).press("Enter");
   await expect(page.getByRole("heading", { name: "Work title" })).toBeVisible();
   await page.evaluate(() => window.scrollTo(0, 0));
   await capture(page, "studio-editor-desktop");
@@ -75,7 +74,6 @@ test.describe("Studio on a touch viewport", () => {
     await expect(link).toHaveAccessibleName("Continue editing");
     await link.tap();
     await page.getByRole("button", { name: "Title", exact: true }).tap();
-    await page.getByRole("button", { name: "Properties", exact: true }).tap();
     const draft = page.getByRole("textbox", { name: "Title", exact: true });
     await draft.fill("Keep the authored text");
     await choosePreference(page, "Language", "zh-CN");
@@ -83,10 +81,12 @@ test.describe("Studio on a touch viewport", () => {
     await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await expect(page.getByRole("textbox", { name: "标题", exact: true })).toHaveValue("Keep the authored text");
-    await expect(page.getByRole("heading", { name: "AI 创作助手" })).toBeVisible();
+    await page.getByRole("button", { name: "AI 创作", exact: true }).tap();
+    await expect(page.getByRole("heading", { name: "AI 创作" })).toBeVisible();
+    await page.getByRole("button", { name: "标题", exact: true }).tap();
+    await expect(page.getByRole("textbox", { name: "标题", exact: true })).toHaveValue("Keep the authored text");
     await expect(page.getByText("● 有未保存编辑")).toBeVisible();
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
-    await page.getByRole("button", { name: "属性", exact: true }).tap();
     await capture(page, "studio-editor-mobile-zh");
     await page.getByRole("button", { name: "我的故事", exact: true }).tap();
     await expect(page.getByRole("alertdialog", { name: "未保存编辑" })).toContainText("离开创作者工作台前");

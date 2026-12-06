@@ -1,3 +1,4 @@
+import { CreatorAssetChoiceCards } from "../application/assets";
 import { AssistantMarkdown } from "./AssistantMarkdown";
 import { studioStatus, useStudioText } from "./studio-copy";
 import { useSessionAttachment } from "../sessions/use-session-attachment";
@@ -15,7 +16,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
   useSessionAttachment(conversation.attach);
   const { sessionId, messages, input, pending, error, lostFrozen, creationLost, sessionGone, offline } =
     useSyncExternalStore(conversation.subscribe, conversation.getSnapshot);
-  const { setInput, submit, discardLost, closeSession, startNewConversation } = conversation;
+  const { setInput, submit, chooseAsset, discardLost, closeSession, startNewConversation } = conversation;
   const { onSessionReader } = props;
   useEffect(() => {
     onSessionReader?.(() => conversation.getSnapshot().sessionId);
@@ -26,10 +27,12 @@ export function AssistantPanel(props: AssistantPanelProps) {
     ...(selection?.kind === "page" || selection?.kind === "element" ? ["Add an interaction to the selected page"] : [])];
   return (
     <div className="ed-panel studio-copilot">
-      <h2>{t("AI Copilot")}</h2>
+      <h2>{t("AI Create")}</h2>
       <p className="ed-status">{t("Describe changes in natural language. Review proposals before applying them.")}</p>
       {sessionId ? (
-        <p className="ed-status">{t("Creator session {id}", { id: sessionId })}</p>
+        <details className="ed-status"><summary>{t("Conversation details")}</summary>
+          {t("Creator session {id}", { id: sessionId })}
+        </details>
       ) : (
         <p className="ed-status">
           {t("No creator session yet. The first message opens one for this work.")}
@@ -54,6 +57,15 @@ export function AssistantPanel(props: AssistantPanelProps) {
             <strong>{t({ user: "You", assistant: "Copilot", system: "System" }[message.role])}:</strong>
             {message.role === "assistant" ? <AssistantMarkdown text={message.text} /> :
               <div className="studio-message-plain">{message.role === "system" ? studioStatus(t, message.text) : message.text}</div>}
+            {message.offer && sessionId && !sessionGone && <CreatorAssetChoiceCards
+              answer={message.offer.answer} workId={props.workId} sessionId={sessionId}
+              disabled={composerDisabled || headBlocked || props.headRevisionId !== message.offer.baseRevisionId}
+              onChoose={id => {
+                const offer = message.offer!;
+                const card = offer.answer.assetChoices?.find(item => item.catalogId === id);
+                if (card) chooseAsset(props, offer, id, t("Use image: {name}", { name: card.name }));
+              }}
+            />}
           </div>
         ))}
       </div>
@@ -145,7 +157,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
         </div>
         {selection ? (
           <p className="ed-status">
-            {t("Selection: {kind}{id} (sent with the next message).", { kind: t(selection.kind), id: "id" in selection ? ` ${selection.id}` : "" })}
+            {t("Selection: {kind}{id} (sent with the next message).", { kind: t(selection.kind), id: "" })}
           </p>
         ) : null}
       </div>
