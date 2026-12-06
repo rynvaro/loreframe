@@ -160,11 +160,11 @@ func (s *Store) executeDraft(ctx context.Context, cmd draftCommand) (storydraft.
 // reservation to a receipt in the same transaction.
 func (s *Store) admitDraftReceipt(ctx context.Context, tx *sql.Tx, kind string) error {
 	var receipts int
-	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM story_draft_operations").Scan(&receipts); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM story_draft_operations)+(SELECT count(*) FROM story_draft_generations)").Scan(&receipts); err != nil {
 		return s.mapError(err)
 	}
 	required := receipts + 1
-	if kind == "create" || kind == "save" {
+	if kind == "create" || kind == "save" || kind == "generate" {
 		var active int
 		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM story_drafts WHERE lifecycle='active'").Scan(&active); err != nil {
 			return s.mapError(err)
@@ -176,7 +176,7 @@ func (s *Store) admitDraftReceipt(ctx context.Context, tx *sql.Tx, kind string) 
 	}
 	if required > storydraft.MaxOperations {
 		message := "story draft operation capacity is exhausted"
-		if kind == "create" || kind == "save" {
+		if kind == "create" || kind == "save" || kind == "generate" {
 			message += "; existing saved drafts can still be confirmed or discarded"
 		}
 		return &storydraft.Error{Code: storydraft.CodeCapacity, Message: message}
@@ -271,6 +271,11 @@ func (s *Store) mutateStoryDraft(ctx context.Context, tx *sql.Tx, cmd draftComma
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return d, storageFailed("update story draft")
+	}
+	if d.State != storydraft.Active {
+		if err := s.cancelPendingDraftGeneration(ctx, tx, d.ID); err != nil {
+			return d, err
+		}
 	}
 	return d, nil
 }

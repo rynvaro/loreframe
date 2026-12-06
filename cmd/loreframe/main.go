@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/rynvaro/loreframe/internal/httpapi"
 	"github.com/rynvaro/loreframe/internal/player"
 	"github.com/rynvaro/loreframe/internal/storage"
+	"github.com/rynvaro/loreframe/internal/storydraft"
 	"github.com/rynvaro/loreframe/internal/work"
 )
 
@@ -173,6 +175,7 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 	var gated *agent.GatedDialogue
 	var produce assets.VectorProducer
 	var authorize assets.AuthorizeGenerationSession
+	var draftPrepare storydraft.Prepare
 	if cfg.LLMModel != "" {
 		rt, err := agent.NewRuntime(agent.ProviderConfig{
 			BaseURL:    cfg.LLMBaseURL,
@@ -205,6 +208,18 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		if err != nil {
 			return fmt.Errorf("create gated dialogue: %w", err)
 		}
+		contextTokens := agent.DefaultInitializerContextTokens
+		if raw := os.Getenv("LOREFRAME_STORY_INIT_CONTEXT_TOKENS"); raw != "" {
+			contextTokens, err = strconv.Atoi(raw)
+			if err != nil {
+				return fmt.Errorf("invalid story initializer context token budget")
+			}
+		}
+		initializer, err := agent.NewStoryInitializer(rt.Config(), library, contextTokens)
+		if err != nil {
+			return fmt.Errorf("create story initializer: %w", err)
+		}
+		draftPrepare = initializer.Prepare
 		traces = rt.Traces()
 		produce = rt.GenerateVector
 		authorize = creators.WithGenerationSession
@@ -242,14 +257,15 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		return err
 	}
 	apiServer := httpapi.NewServerWithOptions(svc, catalog, store.DB(), hosts, httpapi.ServerOptions{
-		Player:     playerSvc,
-		Creators:   creators,
-		Traces:     traces,
-		DebugTrace: cfg.DebugTrace,
-		Library:    library,
-		Generator:  assets.NewGenerator(library, produce, authorize, gate.TryAcquireRun),
-		WebDir:     cfg.WebDir,
-		Drafts:     store,
+		Player:          playerSvc,
+		Creators:        creators,
+		Traces:          traces,
+		DebugTrace:      cfg.DebugTrace,
+		Library:         library,
+		Generator:       assets.NewGenerator(library, produce, authorize, gate.TryAcquireRun),
+		WebDir:          cfg.WebDir,
+		Drafts:          store,
+		DraftGeneration: storydraft.NewGenerationService(store, draftPrepare, gate.TryAcquireRun),
 	})
 	// The idle sweeper reclaims idle sessions from both services
 	// once a minute. It runs on its own child context and is

@@ -189,8 +189,8 @@ func TestMigrateFreshAndIdempotent(t *testing.T) {
 	if err := s.DB().QueryRow("SELECT value FROM schema_meta WHERE key = 'version'").Scan(&version); err != nil {
 		t.Fatalf("schema version: %v", err)
 	}
-	if version != "5" {
-		t.Fatalf("schema version = %q, want 5", version)
+	if version != "6" {
+		t.Fatalf("schema version = %q, want 6", version)
 	}
 	for _, table := range []string{"works", "work_revisions", "change_proposals"} {
 		if countRows(t, s.DB(), "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", table) != 1 {

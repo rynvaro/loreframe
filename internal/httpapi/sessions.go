@@ -82,14 +82,15 @@ var staticContentTypes = map[string]string{
 // Runtime's DebugTrace flag: it reports whether provider request
 // bodies were captured for the traces route.
 type ServerOptions struct {
-	Player     *player.Service
-	Creators   *agent.CreatorSessions
-	Traces     *agent.TraceStore
-	DebugTrace bool
-	WebDir     string
-	Library    *assets.Library
-	Generator  *assets.Generator
-	Drafts     storydraft.Repository
+	Player          *player.Service
+	Creators        *agent.CreatorSessions
+	Traces          *agent.TraceStore
+	DebugTrace      bool
+	WebDir          string
+	Library         *assets.Library
+	Generator       *assets.Generator
+	Drafts          storydraft.Repository
+	DraftGeneration *storydraft.GenerationService
 }
 
 // NewServerWithOptions builds a Server with the session services
@@ -109,6 +110,7 @@ func NewServerWithOptions(svc *work.WorkService, catalog *assets.Catalog, db *sq
 	s := &Server{
 		svc:              svc,
 		drafts:           opts.Drafts,
+		draftGen:         opts.DraftGeneration,
 		catalog:          catalog,
 		library:          opts.Library,
 		generator:        opts.Generator,
