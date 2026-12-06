@@ -27,14 +27,16 @@ func (s *Server) assetError(w http.ResponseWriter, err error) {
 	switch code {
 	case work.CodeInvalidInput, "malformed_request", "asset_cursor_invalid":
 		status = http.StatusBadRequest
-	case "asset_not_found":
+	case "asset_not_found", "asset_operation_not_found":
 		status = http.StatusNotFound
 	case "asset_operation_conflict", "asset_scope_conflict":
 		status = http.StatusConflict
-	case "request_too_large":
+	case "request_too_large", "generation_input_too_large":
 		status = http.StatusRequestEntityTooLarge
 	case "unsupported_media_type":
 		status = http.StatusUnsupportedMediaType
+	case "generation_unavailable":
+		status = http.StatusServiceUnavailable
 	case "capacity_exceeded":
 		status = http.StatusTooManyRequests
 	}

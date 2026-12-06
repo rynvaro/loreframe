@@ -87,6 +87,7 @@ type ServerOptions struct {
 	DebugTrace bool
 	WebDir     string
 	Library    *assets.Library
+	Generator  *assets.Generator
 }
 
 // NewServerWithOptions builds a Server with the session services
@@ -107,6 +108,7 @@ func NewServerWithOptions(svc *work.WorkService, catalog *assets.Catalog, db *sq
 		svc:              svc,
 		catalog:          catalog,
 		library:          opts.Library,
+		generator:        opts.Generator,
 		assetUpload:      make(chan struct{}, 2),
 		db:               db,
 		allowedHosts:     hosts,

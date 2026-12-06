@@ -73,7 +73,30 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
             return
-        if "candidateId" in body:
+        tools = [item.get("function", {}).get("name") for item in request.get("tools", [])]
+        if tools == ["generate_asset"]:
+            if last_message.get("role") == "tool":
+                payload = text_answer("Drawing submitted.")
+            else:
+                spec = json.loads(last_message["content"])
+                if spec["brief"] == "Fixture: do not draw.":
+                    self.wfile.write(text_answer("No drawing submitted.").encode("utf-8"))
+                    return
+                width, height = spec["width"], spec["height"]
+                anchors = spec.get("anchorNames", [])
+                background = next(name for name in ("background", "wall", "plaster") if name not in anchors)
+                groups = [{"name": background, "shapes": [
+                    {"kind": "rect", "color": "#f9dfba", "values": [0, 0, width, height]},
+                    {"kind": "rect", "color": "#a9674c", "values": [0, height * 0.75, width, height * 0.25]},
+                ]}]
+                for i, name in enumerate(anchors):
+                    groups.append({"name": name, "shapes": [
+                        {"kind": "rect", "color": "#625448", "values": [
+                            width * (i + 1) / 20, height * 0.25, width * 0.07, height * 0.5
+                        ]}
+                    ]})
+                payload = tool_call_answer("draw_fixture", "generate_asset", {"groups": groups})
+        elif "candidateId" in body:
             payload = text_answer("Proposed.")
         elif "creator propose page" in body:
             payload = tool_call_answer(

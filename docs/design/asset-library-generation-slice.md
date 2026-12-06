@@ -1,0 +1,20 @@
+# Explicit SVG generation slice of #68
+
+Generate SVG is available in the global Shared and selected Story collections in Assets. Review shows the brief, canvas and destination before a separate confirmation. A Story request may optionally correlate with a live owning Creator session, checked again at publication; manual generation and global Shared generation need none. This slice does not mount generation or picker controls in the old Studio. Existing ordinary Creator turns cannot call the drawing tool.
+
+## Drawing grammar and limits
+
+The configured text model makes an isolated, record-free Axiom attempt with at most six steps and only the `generate_asset` tool. Success is an actual library registration, not a model claiming to have drawn something. The vector input is JSON, maximum 24 KiB: 1–20 unique named ordered groups and at most 80 shapes total, with a literal RGB hex color per shape. All geometry is finite, inside the canvas; sides are 1–1600 px.
+
+- Rectangle: `[x, y, width, height]`.
+- Ellipse: `[centerX, centerY, radiusX, radiusY]`.
+- Line: `[x1, y1, x2, y2]`, fixed one-pixel stroke contained inside the canvas.
+- Polygon: 3–16 pixel-coordinate pairs with nonzero area.
+
+A requested object mark must identify a uniquely named group. Its normalized rectangle is the union of validated geometry in the group. Names and arbitrary model strings are not interpolated into the SVG. The host emits only fixed SVG syntax; no SVG/XML input, text, code, custom attributes or external resources. Generated SVG is immutable and served through the same sandboxed image URLs as catalog images. The drawing is independent of hotspots or actions.
+
+## Recovery
+
+Migration 004 extends the single upload/share operation namespace. Maximum two live generation attempts inside the shared model admission gate, three explicit attempts per operation, 1024 retained generation identities. Durable records never contain the brief, generated prompt or provider response. The brief/constraints fingerprint can detect a different retry. The exact encoded model request also has a 16 KiB limit; over-limit input is rejected before any attempt is recorded, with no truncation. SQLite commits publication, the immutable ID and quota accounting together. The server reconciles the durable state even after provider failure. Cancellation races publication: if cancellation wins a late tool call cannot publish; if publication wins the asset remains. No automatic model retries, background worker or deletion.
+
+A status check that overlaps submission cannot declare it absent, and a retry refusal does not resolve a pending operation. The form keeps its exact request in the page across an uncertain response, shows its operation ID, and offers status, explicit retry or cancellation as appropriate. A reload does not launch a model call; an existing operation can be looked up or cancelled using its operation ID in the original collection. Exact retry requires retaining the original form/request. No paid-provider or art-quality claims are based on the deterministic fixture.

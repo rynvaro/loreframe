@@ -439,7 +439,7 @@ export type LibraryCard = {
   catalogId: string; kind: "image"; name?: string; role?: AssetRole;
   category?: string; style?: string; description?: string; tags: string[];
   mediaType: string; width: number; height: number; aspectRatio: number;
-  source: "bundled" | "uploaded"; scope: AssetScope;
+  source: "bundled" | "uploaded" | "generated"; scope: AssetScope;
   hasAnchors: boolean; imageUrl: string;
 };
 export type LibraryAsset = LibraryCard & { digest: string; anchors: Record<string, AssetRegion> };
@@ -450,3 +450,12 @@ export type LibraryPage = {
   nextCursor?: string;
 };
 export type FrozenAssetUpload = Readonly<{ requestId: string; metadata: string; file: File; workId?: string }>;
+
+export type GenerationStatus = {
+  generationOperationId: string;
+  destination: { kind: "shared" } | { kind: "story"; workId: string };
+  outcome:
+    | { state: "pending"; attempt: "active" | "inactive" }
+    | { state: "committed"; asset: LibraryAsset }
+    | { state: "cancelled" };
+};

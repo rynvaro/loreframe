@@ -258,10 +258,21 @@ func (l *Library) Read(ctx context.Context, workID, id string) (Detail, []byte, 
 	}
 	rec, err := decodeRecord(meta, id, owner.String)
 	if err != nil || len(data) > MaxStoredBytes || digest(data) != rec.Digest ||
-		(rec.MediaType != "image/png" && rec.MediaType != "image/jpeg") {
+		!validStoredMedia(rec) {
 		return Detail{}, nil, libraryError("storage_failed")
 	}
 	return rec.Detail, data, nil
+}
+
+func validStoredMedia(rec libraryRecord) bool {
+	switch rec.Source {
+	case "uploaded":
+		return rec.MediaType == "image/png" || rec.MediaType == "image/jpeg"
+	case "generated":
+		return rec.MediaType == "image/svg+xml"
+	default:
+		return false
+	}
 }
 
 func allowedRole(s string) bool { return s == "background" || s == "object" || s == "avatar" }
@@ -386,10 +397,8 @@ func (l *Library) RegisterUpload(ctx context.Context, workID, requestID string, 
 	}
 	sum := digest(data)
 	scopeKey := "shared"
-	var owner sql.NullString
 	if workID != "" {
 		scopeKey = "story:" + workID
-		owner = sql.NullString{String: workID, Valid: true}
 	}
 	intent, err := json.Marshal(struct {
 		Scope    string
@@ -407,7 +416,7 @@ func (l *Library) RegisterUpload(ctx context.Context, workID, requestID string, 
 	}
 	defer tx.Rollback()
 	var existing, oldHash, kind string
-	err = tx.QueryRowContext(ctx, `SELECT kind, fingerprint, catalog_id FROM library_operations WHERE request_id=?`, requestID).Scan(&kind, &oldHash, &existing)
+	err = tx.QueryRowContext(ctx, `SELECT kind, fingerprint, coalesce(catalog_id,'') FROM library_operations WHERE request_id=?`, requestID).Scan(&kind, &oldHash, &existing)
 	if err == nil {
 		if kind != "upload" || oldHash != fingerprint {
 			return Detail{}, libraryError("asset_operation_conflict")
@@ -418,6 +427,23 @@ func (l *Library) RegisterUpload(ctx context.Context, workID, requestID string, 
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Detail{}, libraryError("storage_failed")
 	}
+	item, err := l.insertDynamicAsset(ctx, tx, workID, m, w, h, media, "uploaded", data)
+	if err != nil {
+		return Detail{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO library_operations(request_id,kind,fingerprint,catalog_id) VALUES(?,'upload',?,?)`, requestID, fingerprint, item.CatalogID); err != nil {
+		return Detail{}, libraryError("storage_failed")
+	}
+	if err := tx.Commit(); err != nil {
+		return Detail{}, libraryError("storage_failed")
+	}
+	return item, nil
+}
+
+// insertDynamicAsset is the common primitive for upload and generation.
+// The caller owns the transaction and promotes the operation result in
+// that same transaction before committing.
+func (l *Library) insertDynamicAsset(ctx context.Context, tx *sql.Tx, workID string, m Metadata, w, h int, media, source string, data []byte) (Detail, error) {
 	var count, size int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*), coalesce(sum(length(image)),0) FROM library_assets`).Scan(&count, &size); err != nil {
 		return Detail{}, libraryError("storage_failed")
@@ -432,23 +458,19 @@ func (l *Library) RegisterUpload(ctx context.Context, workID, requestID string, 
 	rec := libraryRecord{Detail: Detail{Summary: Summary{
 		CatalogID: id, Kind: "image", Name: m.Name, Role: m.Role, Category: m.Category, Style: m.Style,
 		Description: m.Description, Tags: m.Tags, MediaType: media, Width: w, Height: h, AspectRatio: float64(w) / float64(h),
-		Source: "uploaded", Scope: Scope{Kind: "shared"}, HasAnchors: len(m.Anchors) > 0, ImageURL: "/api/assets/" + id,
-	}, Digest: sum, Anchors: m.Anchors}, Aliases: m.Aliases}
+		Source: source, Scope: Scope{Kind: "shared"}, HasAnchors: len(m.Anchors) > 0, ImageURL: "/api/assets/" + id,
+	}, Digest: digest(data), Anchors: m.Anchors}, Aliases: m.Aliases}
 	meta, err := json.Marshal(rec)
 	if err != nil {
 		return Detail{}, libraryError("storage_failed")
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO library_assets(catalog_id,metadata_json,image,owner_work_id,origin_work_id) VALUES(?,?,?,?,?)`, id, string(meta), data, owner, owner); err != nil {
+	owner := sql.NullString{String: workID, Valid: workID != ""}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO library_assets(catalog_id,metadata_json,image,owner_work_id,origin_work_id) VALUES(?,?,?,?,?)`,
+		id, string(meta), data, owner, owner); err != nil {
 		return Detail{}, libraryError("storage_failed")
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO library_operations(request_id,kind,fingerprint,catalog_id) VALUES(?,'upload',?,?)`, requestID, fingerprint, id); err != nil {
-		return Detail{}, libraryError("storage_failed")
-	}
-	if err := tx.Commit(); err != nil {
-		return Detail{}, libraryError("storage_failed")
-	}
-	detail, err := decodeRecord(meta, id, workID)
-	return detail.Detail, err
+	item, err := decodeRecord(meta, id, workID)
+	return item.Detail, err
 }
 
 func newCatalogID(c *Catalog) (string, error) {

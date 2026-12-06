@@ -171,6 +171,8 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 	var creators *agent.CreatorSessions
 	var traces *agent.TraceStore
 	var gated *agent.GatedDialogue
+	var produce assets.VectorProducer
+	var authorize assets.AuthorizeGenerationSession
 	if cfg.LLMModel != "" {
 		rt, err := agent.NewRuntime(agent.ProviderConfig{
 			BaseURL:    cfg.LLMBaseURL,
@@ -204,6 +206,8 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 			return fmt.Errorf("create gated dialogue: %w", err)
 		}
 		traces = rt.Traces()
+		produce = rt.GenerateVector
+		authorize = creators.WithGenerationSession
 	} else {
 		// Offline mode: no live model is configured. Play sessions
 		// still work (actions and reads); dialogue and creator
@@ -243,6 +247,7 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		Traces:     traces,
 		DebugTrace: cfg.DebugTrace,
 		Library:    library,
+		Generator:  assets.NewGenerator(library, produce, authorize, gate.TryAcquireRun),
 		WebDir:     cfg.WebDir,
 	})
 	// The idle sweeper reclaims idle sessions from both services
