@@ -43,3 +43,12 @@ This is the #75 new/resume presentation over the existing
    the existing matcher behavior without exposing the worldbook as opening
    text. Local scripted evidence is not a substitute for the configured
    provider run.
+
+Generation recovery distinguishes two operations. After an admission refusal,
+discover the currently pending generation by reading the draft and its
+recovery reference. After an uncertain POST, reconcile only the exact frozen
+request ID; another client's result cannot resolve it. The pending panel
+shows the original brief and whether the original request would replace
+starter worldbook entries. Cancelling generation does not resolve a lost
+manual save, confirmation or discard. If cancellation finds a committed
+result, the current draft must be read successfully before another write.

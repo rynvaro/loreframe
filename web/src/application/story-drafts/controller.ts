@@ -35,6 +35,10 @@ export function createStoryDraftController(client: LoreFrameClient, draftId: str
   let lifetime = 0;
   let generationFence = 0;
   const listeners = new Set<() => void>();
+  const matchesUnknownGeneration = (id: string) => state.unknown?.kind === "generate" && state.unknown.frozen.requestId === id;
+  const mayCancelGeneration = () => !!state.generationId && !state.cancelling &&
+    (!state.busy || state.busy === "generate") &&
+    (!state.unknown || matchesUnknownGeneration(state.generationId));
   const patch = (next: Partial<Snapshot>) => {
     state = { ...state, ...next };
     listeners.forEach(listener => listener());
@@ -62,19 +66,25 @@ export function createStoryDraftController(client: LoreFrameClient, draftId: str
         }
       }
       if (mark !== lifetime || fence !== generationFence) return;
-      const authoritative = generation?.status === "succeeded" && (generation.publishedVersion ?? 0) > saved.version
-        ? await client.readStoryDraft(draftId) : saved;
+      const requiresHead = generation?.status === "stale" ||
+        (generation?.status === "succeeded" && (generation.publishedVersion ?? 0) > saved.version);
+      if (requiresHead) patch({ needsRead: true });
+      const authoritative = requiresHead ? await client.readStoryDraft(draftId) : saved;
+      if (generation?.status === "succeeded" && (generation.publishedVersion ?? 0) > authoritative.version) {
+        throw new Error("saved draft predates committed generation");
+      }
       if (mark !== lifetime || fence !== generationFence) return;
       const pendingWrite = state.unknown;
       const movedSinceSave = !!afterSave && (authoritative.version !== afterSave.version || authoritative.state !== afterSave.state);
       const unsafeRefresh = movedSinceSave || dirty() || !!state.conflict || (pendingWrite && pendingWrite.kind !== "generate");
       if (!unsafeRefresh) patch({ saved: authoritative, content: authoritative.content, needsRead: false });
-      else if (authoritative.version !== state.saved?.version || authoritative.state !== state.saved?.state) {
-        patch({ conflict: authoritative, needsRead: false });
+      else {
+        patch({ needsRead: false, ...(authoritative.version !== state.saved?.version ||
+          authoritative.state !== state.saved?.state ? { conflict: authoritative } : {}) });
       }
       patch({
         generation, generationId: nextId, ...(state.busy === "load" ? { busy: null } : {}),
-        ...(generation && state.unknown?.kind === "generate" ? { unknown: null } : {}),
+        ...(generation && matchesUnknownGeneration(generation.requestId) ? { unknown: null } : {}),
       });
     } catch (error) {
       if (mark !== lifetime || fence !== generationFence) return;
@@ -124,6 +134,12 @@ export function createStoryDraftController(client: LoreFrameClient, draftId: str
       if (mark !== lifetime || (op.kind === "generate" && currentGenerationFence !== generationFence)) return false;
       setError(error);
       if (!(error instanceof ApiError) || (error.status >= 500 && !["capacity_exceeded", "draft_model_unavailable"].includes(error.code))) patch({ unknown: op });
+      if (op.kind === "generate" && error instanceof ApiError && ["draft_generation_busy", "capacity_exceeded"].includes(error.code)) {
+        // This operation was refused. The last local ID is not the owner;
+        // discover the actual pending operation without another POST.
+        patch({ generationId: undefined, needsRead: true });
+        await recover();
+      }
       if (error instanceof ApiError && ["draft_version_conflict", "draft_not_active"].includes(error.code)) {
         await checkConflict(mark);
       }
@@ -179,18 +195,19 @@ export function createStoryDraftController(client: LoreFrameClient, draftId: str
     },
     refresh() {
       if (!state.cancelling && !state.busy)
-        void recover(state.generationId, true);
+        void recover(state.unknown?.kind === "generate" ? state.unknown.frozen.requestId : undefined, true);
     },
+    mayCancelGeneration,
     async cancelGeneration() {
       const id = state.generationId;
-      if (!id || state.cancelling || (state.busy && state.busy !== "generate")) return;
+      if (!id || !mayCancelGeneration()) return;
       const mark = lifetime;
-      patch({ cancelling: true, error: null });
+      patch({ cancelling: true, needsRead: true, error: null });
       try {
         const outcome = await client.writeStoryDraftGeneration(draftId, cancelStoryDraftGenerationRequest(draftId, id));
         if (mark !== lifetime) return;
         ++generationFence;
-        patch({ generation: outcome, unknown: null });
+        patch({ generation: outcome, ...(matchesUnknownGeneration(id) ? { unknown: null } : {}) });
         await recover(id);
       } catch (error) {
         if (mark === lifetime) {

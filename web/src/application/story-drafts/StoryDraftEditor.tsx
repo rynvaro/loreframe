@@ -55,6 +55,7 @@ function errorMessage(t: DraftCopy, code: string, field?: string) {
   if (field?.includes("initialWorldbook") && code === "invalid_input") return t.incomplete;
   switch (code) {
     case "draft_model_unavailable": return t.offline;
+    case "draft_generation_busy": return t.generationBusy;
     case "context_too_large": return t.tooLarge;
     case "capacity_exceeded": return t.capacity;
     case "draft_version_conflict": case "draft_not_active": return t.conflict;
@@ -104,6 +105,10 @@ export function StoryDraftEditor({ client, navigation, draftId }: Props & { draf
     if (result?.state === "converted" && result.workId) navigation.navigate(studioWorkPath(result.workId));
     if (result?.state === "discarded") navigation.navigate("/studio");
   }
+  function resumeGeneration() {
+    if (g?.resumeIntent?.includeInitialWorldbook && rows.length && !window.confirm(t.replaceWorlds)) return;
+    void draft.resume();
+  }
   function generate() {
     if (!mayGenerate) return;
     if ((content.title.trim() || content.characterName.trim() || content.characterPersona.trim() || content.opening.trim() || content.avatarCatalogId)
@@ -152,7 +157,7 @@ export function StoryDraftEditor({ client, navigation, draftId }: Props & { draf
           <label>{t.idea}<textarea rows={5} placeholder={t.ideaHint} disabled={disabled}
             value={content.brief} onChange={e => edit({ brief: e.target.value })} aria-invalid={fieldIs("brief") || undefined} /></label>
           {mode === "ai" && <>
-            <label className="lf-draft-check"><input type="checkbox" checked={include} disabled={disabled}
+            <label className="lf-draft-check"><input type="checkbox" checked={include} disabled={disabled || g?.status === "pending"}
               onChange={e => setInclude(e.target.checked)} />{t.include}</label>
             <button type="button" className="lf-product-button lf-product-primary" disabled={!mayGenerate} onClick={generate}>
               {state.busy === "generate" ? t.working : t.generate}
@@ -160,7 +165,13 @@ export function StoryDraftEditor({ client, navigation, draftId }: Props & { draf
           </>}
           {(state.busy === "generate" || g) && <div className="lf-draft-outcome" aria-live="polite">
             {state.busy === "generate" && !g && <p>{t.working}</p>}
-            {g?.status === "pending" && <p>{g.interrupted ? t.interrupted : t.pending}</p>}
+            {g?.status === "pending" && <>
+              <p>{g.interrupted ? t.interrupted : t.pending}</p>
+              {g.resumeIntent && <dl className="lf-draft-summary"><div>
+                <dt>{t.originalIdea}</dt><dd>{g.resumeIntent.brief}</dd>
+              </div></dl>}
+              <p>{g.includeInitialWorldbook ? t.originalWorldbookOn : t.originalWorldbookOff}</p>
+            </>}
             {g?.status === "succeeded" && <p>{t.succeeded}</p>}
             {g?.status === "cancelled" && <p>{t.cancelled}</p>}
             {g?.status === "failed" && <p>{g.errorCode === "context_too_large" ? t.tooLarge : t.failedGeneration}</p>}
@@ -172,11 +183,11 @@ export function StoryDraftEditor({ client, navigation, draftId }: Props & { draf
             {g?.status === "pending" && g.interrupted && g.resumeIntent && g.resumeIntent.expectedVersion !== base.version && <p>{t.cannotResume}</p>}
             {g?.status === "pending" && g.interrupted && <button type="button" className="lf-product-button"
               disabled={!mayWrite || draft.dirty() || g.resumeIntent?.expectedVersion !== base.version}
-              onClick={() => void draft.resume()}>{t.resumeGenerate}</button>}
+              onClick={resumeGeneration}>{t.resumeGenerate}</button>}
             {(state.busy === "generate" || g?.status === "pending") && <>
-              <button type="button" className="lf-product-button" disabled={state.cancelling}
+              <button type="button" className="lf-product-button" disabled={!draft.mayCancelGeneration()}
                 onClick={() => void draft.cancelGeneration()}>{t.cancelGeneration}</button>
-              {state.busy !== "generate" && <button type="button" className="lf-product-button" disabled={state.cancelling} onClick={draft.refresh}>{t.refresh}</button>}
+              {state.busy !== "generate" && !state.unknown && !state.needsRead && <button type="button" className="lf-product-button" disabled={state.cancelling} onClick={draft.refresh}>{t.refresh}</button>}
             </>}
           </div>}
         </section>
