@@ -4,6 +4,8 @@ Status: revised design merged in #74, superseding transient drafts. #75 owns bac
 
 [Current new/resume wireframe](../assets/diagrams/t158-initialization.svg) · [Historical #74 schematic](../assets/studio-story-initialization.svg)
 
+For the proposed optional starter entries, see [Initial worldbook for story drafts](initial-worldbook.md).
+
 The SVG is an English schematic, not a screenshot or actual model response.
 
 ## 1. Product journey
