@@ -1,4 +1,4 @@
-import { choosePreference, openStudioWork } from "./shell-helpers";
+import { choosePreference, openStudioWork, revealWorkLink } from "./shell-helpers";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -27,7 +27,9 @@ test("Studio opens a real story card by keyboard and starts only the saved head 
   });
   await page.setViewportSize({ width: 1440, height: 950 });
   await page.goto("/studio");
-  const card = page.getByRole("listitem").filter({ has: page.getByRole("heading", { name: "The Quiet Bookshop", exact: true }) });
+  const editingLink = await revealWorkLink(page, `/studio/works/${workId}`);
+  const card = page.getByRole("listitem").filter({ has: editingLink });
+  await expect(card.getByRole("heading", { name: "The Quiet Bookshop", exact: true })).toBeVisible();
   await expect(card.getByRole("link", { name: "Play: The Quiet Bookshop" })).toHaveAttribute("href", `/play/${workId}`);
   await capture(page, "studio-library-desktop");
   await card.getByRole("link", { name: "Continue editing" }).press("Enter");
@@ -69,8 +71,9 @@ test.describe("Studio on a touch viewport", () => {
   test("touch editing preserves the draft across Chinese and theme changes", async ({ page, request }) => {
     const { workId } = await seed(request, "The Lantern Room");
     await page.goto("/studio");
-    const card = page.getByRole("listitem").filter({ has: page.getByRole("heading", { name: "The Lantern Room" }) });
-    await card.getByRole("link", { name: "Continue editing" }).tap();
+    const link = await revealWorkLink(page, `/studio/works/${workId}`);
+    await expect(link).toHaveAccessibleName("Continue editing");
+    await link.tap();
     await page.getByRole("button", { name: "Title", exact: true }).tap();
     await page.getByRole("button", { name: "Properties", exact: true }).tap();
     const draft = page.getByRole("textbox", { name: "Title", exact: true });
@@ -96,11 +99,18 @@ test.describe("Studio on a touch viewport", () => {
 
 test("returning to My stories refreshes saved titles but never shows an abandoned draft", async ({ page, request }) => {
   const oldTitle = "Library metadata fixture";
-  await seed(request, oldTitle);
+  const { workId } = await seed(request, oldTitle);
   await page.goto("/studio");
-  const openCard = async (title: string) => page.getByRole("listitem")
-    .filter({ has: page.getByRole("heading", { name: title, exact: true }) })
-    .getByRole("link", { name: "Continue editing" }).click();
+  const ownCard = async () => page.getByRole("listitem").filter({
+    has: await revealWorkLink(page, `/studio/works/${workId}`),
+  });
+  const expectTitle = async (title: string) => {
+    await expect((await ownCard()).getByRole("heading", { name: title, exact: true })).toBeVisible();
+  };
+  const openCard = async (title: string) => {
+    await expectTitle(title);
+    await (await ownCard()).getByRole("link", { name: "Continue editing" }).click();
+  };
   const field = page.getByRole("textbox", { name: "Title", exact: true });
   const openTitle = async () => page.getByRole("button", { name: "Title", exact: true }).click();
   const library = page.getByRole("button", { name: "My stories", exact: true });
@@ -111,15 +121,15 @@ test("returning to My stories refreshes saved titles but never shows an abandone
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText(/Saved as revision/)).toBeVisible();
   await library.click();
-  await expect(page.getByRole("heading", { name: savedTitle, exact: true })).toBeVisible();
-  await expect(page.getByRole("heading", { name: oldTitle, exact: true })).toHaveCount(0);
+  await expectTitle(savedTitle);
+  await expect((await ownCard()).getByRole("heading", { name: oldTitle, exact: true })).toHaveCount(0);
 
   await openCard(savedTitle);
   await openTitle();
   await field.fill("Discarded card draft");
   await library.click();
   await page.getByRole("button", { name: "Discard and continue" }).click();
-  await expect(page.getByRole("heading", { name: savedTitle, exact: true })).toBeVisible();
+  await expectTitle(savedTitle);
   await expect(page.getByRole("heading", { name: "Discarded card draft", exact: true })).toHaveCount(0);
 
   await openCard(savedTitle);
@@ -127,8 +137,8 @@ test("returning to My stories refreshes saved titles but never shows an abandone
   await field.fill("Saved on departure");
   await library.click();
   await page.getByRole("button", { name: "Save and continue" }).click();
-  await expect(page.getByRole("heading", { name: "Saved on departure", exact: true })).toBeVisible();
-  await expect(page.getByRole("heading", { name: savedTitle, exact: true })).toHaveCount(0);
+  await expectTitle("Saved on departure");
+  await expect((await ownCard()).getByRole("heading", { name: savedTitle, exact: true })).toHaveCount(0);
 });
 
 test("Studio localizes invalid numeric and JSON input without changing the draft", async ({ page, request }) => {

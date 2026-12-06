@@ -553,3 +553,34 @@ describe("frozen requests and uncertain retries", () => {
     expect(text).toContain("dangling asset reference");
   });
 });
+
+describe("Shared asset upload receipts", () => {
+  const requestId = "upload_1";
+  const upload = {
+    requestId,
+    metadata: '{"name":"Scene","role":"background"}',
+    file: new File(["fixture"], "scene.png", { type: "image/png" }),
+  };
+  const shared = { kind: "shared" };
+
+  it.each([
+    [204, null],
+    [200, { requestId, asset: { catalogId: "", scope: shared } }],
+    [200, { requestId, asset: { catalogId: "folder/asset", scope: shared } }],
+    [200, { requestId, asset: { catalogId: "asset_1\n", scope: shared } }],
+    [200, { requestId, asset: { catalogId: "asset_1", scope: { kind: "system" } } }],
+    [200, { requestId, asset: { catalogId: "asset_1" } }],
+    [200, { requestId: "other", asset: { catalogId: "asset_1", scope: shared } }],
+  ])("rejects malformed upload receipt %s %j", async (status, payload) => {
+    const response = status === 204 ? new Response(null, { status }) : jsonResponse(status, payload);
+    const { fetchFn } = recordingFetch(() => response);
+    await expect(new LoreFrameClient(fetchFn as unknown as typeof fetch).uploadAsset(upload))
+      .rejects.toBeInstanceOf(TransportError);
+  });
+
+  it("accepts the matching Shared result identity", async () => {
+    const receipt = { requestId, asset: { catalogId: "asset_1", scope: shared } };
+    const { fetchFn } = recordingFetch(() => jsonResponse(200, receipt));
+    await expect(new LoreFrameClient(fetchFn as unknown as typeof fetch).uploadAsset(upload)).resolves.toEqual(receipt);
+  });
+});

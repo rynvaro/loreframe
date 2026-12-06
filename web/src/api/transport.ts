@@ -28,7 +28,7 @@ export class ApiTransport {
     frozen: FrozenRequest | null,
     method: string,
     url: string,
-    body?: string,
+    body?: string | FormData,
     opts?: { validate?: (value: unknown) => boolean },
   ): Promise<T> {
     // A frozen request is the exact scope: a retry resends its
@@ -39,11 +39,12 @@ export class ApiTransport {
       url = frozen.url;
       body = frozen.body;
     }
+    const multipart = body instanceof FormData;
     let response: Response;
     try {
       response = await this.fetchFn(url, {
         method,
-        headers: { "Content-Type": "application/json" },
+        headers: multipart ? undefined : { "Content-Type": "application/json" },
         body,
       });
     } catch (error) {
@@ -64,7 +65,7 @@ export class ApiTransport {
       if (envelope) {
         throw new ApiError(response.status, envelope);
       }
-      if (frozen) {
+      if (frozen || multipart) {
         throw new TransportError(
           `request to ${url} returned ${response.status} with an untyped error body; the outcome is unknown`,
           frozen,
@@ -76,10 +77,10 @@ export class ApiTransport {
       });
     }
     if (response.status === 204) {
-      // A mutation requires a result body: a 204 means the outcome
-      // is unknown. A close returns no body by contract, so 204
-      // is its expected success.
-      if (frozen) {
+      // A close expects no body. A caller requiring a receipt
+      // cannot treat 204 as success, even if it owns its multipart
+      // retry identity outside this transport.
+      if (frozen || opts?.validate) {
         throw new TransportError(
           `request to ${url} returned 204 with no result body; the outcome is unknown`,
           frozen,
@@ -105,7 +106,7 @@ export class ApiTransport {
       // success contract is malformed the same way a truncated
       // body is: for a mutation the outcome is unknown and the
       // frozen request is kept; for a read it is a diagnostic.
-      if (frozen) {
+      if (frozen || multipart) {
         throw new TransportError(
           `request to ${url} returned ${response.status} with a body missing its required result; the outcome is unknown`,
           frozen,

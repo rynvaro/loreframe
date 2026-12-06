@@ -75,13 +75,13 @@ test("opening and reloading a workspace or unknown work does not create a sessio
   expect(writes).toHaveLength(0);
 });
 
-test("bundled Assets retries read-only and cannot create works or sessions", async ({ page }) => {
+test("System Assets retries read-only and cannot create works or sessions", async ({ page }) => {
   const writes: string[] = [];
   page.on("request", request => { if (request.method() === "POST") writes.push(request.url()); });
-  await page.route("**/api/assets", route =>
+  await page.route("**/api/asset-library/search?collection=system", route =>
     route.fulfill({ status: 503, json: { error: { code: "unavailable", message: "offline" } } }), { times: 1 });
   await page.goto("/assets");
-  await expect(page.getByRole("alert")).toContainText("Could not load the system library");
+  await expect(page.getByRole("alert")).toContainText("Could not load the asset library");
   await page.getByRole("button", { name: "Retry" }).click();
   await expect(page.getByRole("heading", { name: "System library" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "bookshop_v1" })).toBeVisible();

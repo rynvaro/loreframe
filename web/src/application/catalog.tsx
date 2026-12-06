@@ -29,27 +29,3 @@ export function CatalogStatus({ state, retry }: { state: CatalogState; retry: ()
   </div>;
   return null;
 }
-
-export function AssetLibrary({ client }: { client: LoreFrameClient }) {
-  const { copy } = useLocale();
-  const { state, retry } = useBundledCatalog(client);
-  return <section className="lf-shelf">
-    <h1>{copy.assets}</h1>
-    <h2>{copy.systemCatalog}</h2>
-    <p>{copy.readOnlyCatalog}</p>
-    <CatalogStatus state={state} retry={retry} />
-    {state.kind === "ready" && !state.items.length ? <p>{copy.emptyAssets}</p> : null}
-    {state.kind === "ready" && state.items.length ? <ul className="lf-story-grid">
-      {state.items.map(asset => <li className="lf-shelf-card" key={asset.catalogId}>
-        <div className="lf-catalog-preview">
-          <img src={`/api/assets/${encodeURIComponent(asset.catalogId)}`}
-            alt={asset.description || asset.catalogId} loading="lazy" />
-        </div>
-        <div className="lf-shelf-card-body">
-          <h3>{asset.catalogId}</h3>
-          <p>{asset.width} × {asset.height}</p>
-        </div>
-      </li>)}
-    </ul> : null}
-  </section>;
-}

@@ -6,11 +6,13 @@
 // by catalog ID, never by filesystem path. The catalog implements the
 // work.Catalog port; the work package never imports this package.
 // SVG assets are trusted bundled content rendered as images; there is
-// no arbitrary user or model upload and no general-purpose sanitizer.
+// no arbitrary SVG upload and no general-purpose sanitizer. Uploaded raster
+// images enter through the bounded Shared library in library.go.
 package assets
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -51,6 +53,8 @@ type Entry struct {
 	Height      int                  `json:"height"`
 	AspectRatio float64              `json:"aspectRatio"`
 	Description string               `json:"description,omitempty"`
+	Role        string               `json:"role,omitempty"`
+	Category    string               `json:"category,omitempty"`
 	Anchors     map[string]work.Rect `json:"anchors,omitempty"`
 }
 
@@ -70,6 +74,7 @@ type manifest struct {
 type Catalog struct {
 	root    string
 	entries map[string]Entry
+	library *Library
 }
 
 // Load reads and verifies the catalog manifest at path. The catalog
@@ -135,6 +140,9 @@ func (c *Catalog) verifyEntry(id string, e Entry) error {
 	}
 	if e.Kind != "image" {
 		return fmt.Errorf("catalog asset %q: unsupported kind %q; only image is supported", id, e.Kind)
+	}
+	if (e.Role != "" && !allowedRole(e.Role)) || !validFacetText(e.Category) {
+		return fmt.Errorf("catalog asset %q: invalid library metadata", id)
 	}
 	if e.Path == "" {
 		return fmt.Errorf("catalog asset %q: path is required", id)
@@ -386,6 +394,13 @@ func (c *Catalog) resolvePath(rel string) (string, error) {
 // Lookup returns the work-facing asset metadata for a catalog ID.
 // It implements the work.Catalog port.
 func (c *Catalog) Lookup(catalogID string) (work.AssetInfo, bool) {
+	if c.library != nil {
+		return c.library.lookup(context.Background(), c.library.db, catalogID)
+	}
+	return c.lookupBundled(catalogID)
+}
+
+func (c *Catalog) lookupBundled(catalogID string) (work.AssetInfo, bool) {
 	e, ok := c.entries[catalogID]
 	if !ok {
 		return work.AssetInfo{}, false

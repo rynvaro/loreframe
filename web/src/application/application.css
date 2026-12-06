@@ -225,3 +225,59 @@
   .lf-app-links { gap: .125rem; }
   .lf-app-links a { padding-inline: .2rem; }
 }
+
+/* The overlay uses the image's actual box, never the thumbnail's letterbox. */
+.lf-library-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.lf-library-actions code { overflow-wrap: anywhere; }
+.lf-library-actions [aria-pressed="true"] { border-color: var(--lf-accent); font-weight: 750; }
+.lf-library-fields, .lf-coordinate-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: .65rem;
+  margin-block: .65rem;
+}
+.lf-asset-form fieldset { min-inline-size: 0; border: 0; margin: 0; padding: 0; }
+.lf-asset-form label, .lf-library-fields label { display: grid; min-width: 0; gap: .25rem; }
+.lf-dynamic-library :is(input, select, textarea) {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: .4rem;
+  border: 1px solid var(--lf-border);
+  border-radius: var(--lf-radius-small);
+  background: var(--lf-surface);
+  color: var(--lf-text);
+  font: inherit;
+}
+.lf-marked-image {
+  position: relative;
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin-block: .5rem;
+  overflow: hidden;
+}
+.lf-marked-image img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 28rem;
+  image-orientation: none;
+  user-select: none;
+}
+.lf-marked-image-draw { touch-action: none; cursor: crosshair; }
+.lf-object-layer { position: absolute; inset: 0 auto auto 0; pointer-events: none; }
+.lf-object-box {
+  position: absolute;
+  pointer-events: none;
+  box-sizing: border-box;
+  outline: 2px solid #f5b640;
+  outline-offset: -2px;
+  background: #f5b64033;
+}
+.lf-object-box small { background: #232327; color: #fff; padding-inline: .2rem; }
+.lf-asset-form .lf-mark-fields { padding: .5rem; border: 1px solid var(--lf-border); margin: .6rem 0; }
+.lf-asset-form > fieldset > .lf-product-button { margin-top: .6rem; }
+.lf-dynamic-library .lf-shelf-card h3 button { max-width: 100%; text-align: start; overflow-wrap: anywhere; }
