@@ -90,6 +90,13 @@ function isPlayStartResult(value: unknown): boolean {
   return isRecord(value) && hasString(value, "sessionId");
 }
 
+function isSharedUploadReceipt(value: unknown, requestId: string): boolean {
+  if (!isRecord(value) || value.requestId !== requestId || !isRecord(value.asset)) return false;
+  const { catalogId, scope } = value.asset;
+  return typeof catalogId === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(catalogId) &&
+    isRecord(scope) && scope.kind === "shared";
+}
+
 export class LoreFrameClient {
   private readonly transport: ApiTransport;
 
@@ -376,8 +383,7 @@ export class LoreFrameClient {
     data.set("metadata", upload.metadata);
     data.set("image", upload.file);
     return this.transport.send(null, "POST", "/api/asset-library/uploads", data, {
-      validate: value => isRecord(value) && value.requestId === upload.requestId &&
-        isRecord(value.asset) && hasString(value.asset, "catalogId"),
+      validate: value => isSharedUploadReceipt(value, upload.requestId),
     });
   }
 

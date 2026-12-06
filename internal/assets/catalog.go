@@ -141,7 +141,7 @@ func (c *Catalog) verifyEntry(id string, e Entry) error {
 	if e.Kind != "image" {
 		return fmt.Errorf("catalog asset %q: unsupported kind %q; only image is supported", id, e.Kind)
 	}
-	if (e.Role != "" && !allowedRole(e.Role)) || !validText(e.Category, 64) {
+	if (e.Role != "" && !allowedRole(e.Role)) || !validFacetText(e.Category) {
 		return fmt.Errorf("catalog asset %q: invalid library metadata", id)
 	}
 	if e.Path == "" {

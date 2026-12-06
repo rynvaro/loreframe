@@ -40,11 +40,11 @@ export function AssetUpload({ client, navigation, onUploaded, onLocked }: {
     setState("pending");
     setIssue(null);
     try {
-      const result = await client.uploadAsset(upload);
+      const { asset } = await client.uploadAsset(upload);
       frozen.current = null;
       setState("idle");
       onLocked(false);
-      onUploaded(result.asset);
+      onUploaded(asset);
     } catch (error) {
       const typed: Partial<Record<string, Failure>> = {
         invalid_input: "rejected", malformed_request: "rejected", request_too_large: "size",

@@ -221,7 +221,7 @@ func (m *Metadata) clean() bool {
 		*field = strings.TrimSpace(*field)
 	}
 	if m.Name == "" || !allowedRole(m.Role) || !validText(m.Name, 80) ||
-		!validText(m.Category, 64) || !validText(m.Style, 64) || !validText(m.Description, 400) ||
+		!validFacetText(m.Category) || !validFacetText(m.Style) || !validText(m.Description, 400) ||
 		len(m.Tags) > 12 || len(m.Aliases) > 12 || len(m.Anchors) > 16 {
 		return false
 	}

@@ -261,3 +261,58 @@ func TestAssetCursorAcceptsSystemPagination(t *testing.T) {
 		t.Fatal(second.Body.String())
 	}
 }
+
+func TestLibraryUnicodeFacetRoundTrip(t *testing.T) {
+	_, h := configuredAssetServer(t, filepath.Join(t.TempDir(), "library.db"))
+	// Each ligature expands to three ASCII letters. The last letter
+	// brings the accepted facet exactly to the 64-scalar wire limit.
+	expanded := strings.Repeat("ffi", 21) + "x"
+	valid := strings.Repeat("ﬃ", 21) + "Ｘ"
+	over := strings.Repeat("ﬃ", 64)
+	post := func(id, category, style string) *httptest.ResponseRecorder {
+		t.Helper()
+		meta, err := json.Marshal(assets.Metadata{Name: id, Role: "background", Category: category, Style: style})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ct, body := makeUpload(t, id, string(meta), fixtureRaster(t, false))
+		return assetCall(h, "POST", "/api/asset-library/uploads", ct, "", body)
+	}
+	expectAssetCode(t, post("oversized_style", "Room", over), 400, "invalid_input")
+	expectAssetCode(t, post("oversized_category", over, "Warm"), 400, "invalid_input")
+	first := post("fitting_ligatures", valid, valid)
+	expectAssetCode(t, first, 200, "")
+	var saved uploadResult
+	decodeJSON(t, first.Body.Bytes(), &saved)
+	expectAssetCode(t, post("other", "Kitchen", "Ink"), 200, "")
+	const route = "/api/asset-library/search?collection=shared"
+	expectAssetCode(t, assetCall(h, "GET", route+"&style="+url.QueryEscape(over), "", "", nil), 400, "invalid_input")
+	expectAssetCode(t, assetCall(h, "GET", route+"&category="+url.QueryEscape(over), "", "", nil), 400, "invalid_input")
+	list := assetCall(h, "GET", route, "", "", nil)
+	expectAssetCode(t, list, 200, "")
+	var page assets.SearchPage
+	decodeJSON(t, list.Body.Bytes(), &page)
+	for key, facets := range map[string][]assets.Facet{"style": page.Facets.Styles, "category": page.Facets.Categories} {
+		var selected string
+		for _, facet := range facets {
+			if facet.Value == expanded {
+				selected = facet.Value
+				if facet.Count != 1 {
+					t.Fatalf("%s count = %d, want 1", key, facet.Count)
+				}
+			}
+		}
+		if selected == "" {
+			t.Fatalf("%s missing normalized facet: %+v", key, facets)
+		}
+		for _, value := range []string{valid, selected} {
+			res := assetCall(h, "GET", route+"&"+key+"="+url.QueryEscape(value), "", "", nil)
+			expectAssetCode(t, res, 200, "")
+			var filtered assets.SearchPage
+			decodeJSON(t, res.Body.Bytes(), &filtered)
+			if len(filtered.Items) != 1 || filtered.Items[0].CatalogID != saved.Asset.CatalogID {
+				t.Fatalf("%s filter returned %+v", key, filtered)
+			}
+		}
+	}
+}

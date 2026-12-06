@@ -49,7 +49,13 @@ type cursorKey struct {
 }
 
 func normalized(value string) string {
-	return cases.Fold().String(norm.NFKC.String(strings.TrimSpace(value)))
+	return strings.TrimSpace(norm.NFKC.String(cases.Fold().String(norm.NFKC.String(value))))
+}
+
+// The normalized form is sent back to Search when a user selects a
+// facet, so it must fit the same bound as the original value.
+func validFacetText(value string) bool {
+	return validText(value, 64) && validText(normalized(value), 64)
 }
 
 func (l *Library) Search(ctx context.Context, in Search) (SearchPage, error) {
@@ -58,7 +64,7 @@ func (l *Library) Search(ctx context.Context, in Search) (SearchPage, error) {
 	}
 	if (in.Collection != "shared" && in.Collection != "system") ||
 		(in.Role != "" && !allowedRole(in.Role)) || !validText(in.Query, 160) ||
-		!validText(in.Category, 64) || !validText(in.Style, 64) || in.Limit < 1 || in.Limit > 24 || len(in.Cursor) > 512 {
+		!validFacetText(in.Category) || !validFacetText(in.Style) || in.Limit < 1 || in.Limit > 24 || len(in.Cursor) > 512 {
 		return SearchPage{}, libraryError("invalid_input")
 	}
 	in.Query, in.Category, in.Style = normalized(in.Query), normalized(in.Category), normalized(in.Style)

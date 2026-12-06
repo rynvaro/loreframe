@@ -11,7 +11,7 @@ An upload can omit marks and still be used as a background, prop or avatar. In t
 - Accept static PNG/JPEG up to 8 MiB, at most 4,000,000 pixels and 4096 per side. Preflight the intrinsic dimensions, fully decode and re-encode; the stored JPEG is quality 90. EXIF and original file names are not retained. The upload preview uses encoded image orientation, consistent with the stored pixels. Upload payloads are bounded, with at most two simultaneous decodes.
 - Stored image cap: 16 MiB per entry, 128 MiB total image bytes and 512 dynamic entries. No eviction, image overwrite or deletion. Back up the SQLite database using a consistent SQLite backup (or shut down before copying the database) and retain the bundled manifest/files.
 - The exact byte route serves the decoded media type, digest ETag, immutable caching and sandbox/nosniff headers. Detail/search use private no-store responses. The manifest compatibility list does not acquire dynamic rows.
-- Search scans bounded authorized SQLite metadata (never image data), normalizes names, aliases and filters with Unicode folding, and binds authenticated keyset cursors to the collection snapshot. A changed collection invalidates its outstanding cursors; the UI reloads the first page.
+- Search scans bounded authorized SQLite metadata (never image data), normalizes names, aliases and filters with Unicode folding (category/style must fit 64 Unicode scalars both before and after normalization), and binds authenticated keyset cursors to the collection snapshot. A changed collection invalidates its outstanding cursors; the UI reloads the first page.
 
 ## Retry
 

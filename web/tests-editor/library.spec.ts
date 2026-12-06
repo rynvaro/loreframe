@@ -195,3 +195,60 @@ test("keyboard annotation and preview coordinates use the stored pixel orientati
   const saved = await (await request.get(`/api/asset-library/items/${id}`)).json();
   expect(saved.anchors.window).toEqual({ x: .1, y: .25, width: .4, height: .5 });
 });
+
+test("committed upload survives empty and malformed receipts with the same frozen request", async ({ page, request }) => {
+  const name = `Receipt recovery ${randomUUID()}`;
+  await page.goto("/assets");
+  await page.getByRole("button", { name: "Shared library" }).click();
+  await page.getByRole("button", { name: "Upload image" }).click();
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 20;
+    canvas.height = 10;
+    return canvas.toDataURL().split(",")[1];
+  });
+  const input = Buffer.from(png, "base64");
+  const uploads: { id: string; metadata: string; filename: string; image: string }[] = [];
+  const published: string[] = [];
+  await page.route("**/api/asset-library/uploads", async route => {
+    const req = route.request();
+    const form = await new Response(new Uint8Array(req.postDataBuffer()!), {
+      headers: { "Content-Type": req.headers()["content-type"] },
+    }).formData();
+    const file = form.get("image") as File;
+    uploads.push({
+      id: String(form.get("requestId")), metadata: String(form.get("metadata")),
+      filename: file.name, image: Buffer.from(await file.arrayBuffer()).toString("base64"),
+    });
+    const response = await route.fetch();
+    expect(response.ok(), await response.text()).toBeTruthy();
+    const receipt = await response.json();
+    published.push(receipt.asset.catalogId);
+    if (published.length === 1) {
+      await route.fulfill({ status: 204 });
+    } else if (published.length === 2) {
+      await route.fulfill({ status: 200, json: { ...receipt, asset: { ...receipt.asset, catalogId: "" } } });
+    } else {
+      await route.fulfill({ response });
+    }
+  });
+  const form = page.locator("form");
+  await form.getByLabel("Image file").setInputFiles({ name: "room.png", mimeType: "image/png", buffer: input });
+  await form.getByLabel("Image name").fill(name);
+  await form.getByRole("button", { name: "Upload image", exact: true }).click();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await expect(page.getByRole("alert")).toContainText("upload result is unknown");
+    await expect(form.getByLabel("Image name")).toBeDisabled();
+    await page.getByRole("link", { name: "Studio", exact: true }).click();
+    await expect(page).toHaveURL(/\/assets$/);
+    await page.getByRole("button", { name: "Retry same upload" }).click();
+  }
+  await expect(page.getByRole("status").filter({ hasText: "Image added to Shared library" })).toBeVisible();
+  expect(uploads).toEqual([uploads[0], uploads[0], uploads[0]]);
+  expect(uploads[0].id).not.toBe("");
+  expect(uploads[0].image).toBe(png);
+  expect(published).toEqual([published[0], published[0], published[0]]);
+  const list = await request.get("/api/asset-library/search", { params: { collection: "shared", q: name } });
+  expect(list.ok(), await list.text()).toBeTruthy();
+  expect((await list.json()).items.map((item: { catalogId: string }) => item.catalogId)).toEqual([published[0]]);
+});
