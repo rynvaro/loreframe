@@ -23,23 +23,25 @@ import { useRendererText } from "../copy";
 // activate a changed scene, and a stale failure can never pin an
 // error the new source could recover from. Loaded and failed are
 // mutually exclusive by construction, so a late error can never
-// leave an actionable fallback over the error screen. When a
-// visible positioned target becomes too small at the measured
-// container width, it keeps a non-interactive visual marker in the
-// scene and is presented as an accessible flow-area button with the
-// same elementId, label and enabled state. When the container width
-// cannot be measured at all the renderer fails safe the same way
-// instead of assuming targets are usable.
+// leave an actionable fallback over the error screen. Small targets
+// expand transparently where safe; otherwise use a non-interactive
+// marker plus one flow button with the same elementId and state.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { SyntheticEvent } from "react";
+import type { CSSProperties, SyntheticEvent } from "react";
 import type { AssetResolver, ResolvedAsset } from "../assets";
 import { ElementRenderer } from "../ElementRenderer";
 import {
   ButtonElement,
   type RenderMode,
 } from "../components/ElementComponents";
-import { aspectRatioStyle, isSmallTarget, rectToStyle } from "../geometry";
+import { aspectRatioStyle, rectToStyle } from "../geometry";
+import {
+  expandedHitInset,
+  planSceneHitTargets,
+  type SceneSize,
+  type SceneTarget,
+} from "../sceneHitTargets";
 import type { PageView, ViewElement } from "../types";
 import type { LayoutProps } from "./LayoutProps";
 
@@ -56,7 +58,7 @@ interface FlowAreaProps {
   onActivate?: (elementId: string) => void;
   onSelect?: (elementId: string) => void;
   selectedId?: string;
-  smallTargets: ViewElement[];
+  fallbackTargets: ViewElement[];
 }
 
 /** The flow action area: always-rendered flow elements plus the
@@ -70,7 +72,7 @@ function FlowArea({
   onActivate,
   onSelect,
   selectedId,
-  smallTargets,
+  fallbackTargets,
 }: FlowAreaProps) {
   const flow = view.page.elements.filter(
     (element) => element.visible && element.rect === undefined,
@@ -89,7 +91,7 @@ function FlowArea({
           selected={selectedId === element.id}
         />
       ))}
-      {smallTargets.map((element) => (
+      {fallbackTargets.map((element) => (
         <ButtonElement
           key={`fallback-${element.id}`}
           element={element}
@@ -141,37 +143,23 @@ function SceneCanvas({
   // matching the approved metadata, and becomes failed on a load
   // error or geometry disagreement.
   const [status, setStatus] = useState<BackgroundLoadStatus>("loading");
-  const [containerWidth, setContainerWidth] = useState<number | undefined>(
-    undefined,
-  );
-
+  const [sceneSize, setSceneSize] = useState<SceneSize>();
   const observerRef = useRef<ResizeObserver | null>(null);
 
-  // The canvas mounts only once a background resolves, and may
-  // appear later when assets become available; a callback ref
-  // (re)attaches the observer whenever the canvas appears instead
-  // of a mount-only effect. An immediate clientWidth read covers
-  // environments without ResizeObserver. The measurement belongs
-  // to the mounted canvas: it resets when the canvas disappears
-  // or becomes zero-width, so a later canvas never inherits a
-  // width it did not measure.
   const setContainerRef = useCallback((element: HTMLDivElement | null) => {
     observerRef.current?.disconnect();
     observerRef.current = null;
     if (!element) {
-      setContainerWidth(undefined);
+      setSceneSize(undefined);
       return;
     }
-    const initialWidth = element.clientWidth;
-    setContainerWidth(initialWidth > 0 ? initialWidth : undefined);
-    if (typeof ResizeObserver === "undefined") {
-      return;
-    }
-    const observer = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect.width;
-      setContainerWidth(
-        width !== undefined && width > 0 ? width : undefined,
-      );
+    const measure = (width: number, height: number) => {
+      setSceneSize(width > 0 && height > 0 ? { width, height } : undefined);
+    };
+    measure(element.clientWidth, element.clientHeight);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) measure(entry.contentRect.width, entry.contentRect.height);
     });
     observer.observe(element);
     observerRef.current = observer;
@@ -204,24 +192,18 @@ function SceneCanvas({
   const loaded = status === "loaded";
   const loadFailed = status === "failed";
 
-  const visible = view.page.elements.filter((element) => element.visible);
-  const positioned = visible.filter((element) => element.rect !== undefined);
-  const positionedInteractive = positioned.filter(
+  const positioned = view.page.elements.filter(
+    (element): element is ViewElement & SceneTarget =>
+      element.visible && element.rect !== undefined,
+  );
+  const controls = positioned.filter(
     (element) => element.kind === "button" || element.kind === "hotspot",
   );
-  // Until the correct image loads there is no fallback either: the
-  // fallback is an activation path over the scene. When the width
-  // cannot be measured the renderer fails safe and treats every
-  // positioned interactive target as too small.
-  const smallTargets = loaded
-    ? positionedInteractive.filter(
-        (element) =>
-          element.rect !== undefined &&
-          (containerWidth === undefined ||
-            isSmallTarget(element.rect, containerWidth, aspectRatio)),
-      )
-    : [];
-  const smallIds = new Set(smallTargets.map((element) => element.id));
+  // Do not expose any positioned action or fallback before the art loads.
+  const plan = loaded ? planSceneHitTargets(controls, sceneSize) : undefined;
+  const fallbackTargets = controls.filter(
+    (element) => plan?.get(element.id)?.kind === "fallback",
+  );
 
   if (loadFailed) {
     return (
@@ -236,7 +218,7 @@ function SceneCanvas({
           onActivate={onActivate}
           onSelect={onSelect}
           selectedId={selectedId}
-          smallTargets={[]}
+          fallbackTargets={[]}
         />
       </>
     );
@@ -263,24 +245,33 @@ function SceneCanvas({
             {t("Loading scene background…")}
           </div>
         ) : (
-          positioned.map((element) => (
-            <div
-              key={element.id}
-              className="lf-element"
-              style={element.rect ? rectToStyle(element.rect) : undefined}
-            >
-              <ElementRenderer
-                element={element}
-                mode={mode}
-                assetResolver={assetResolver}
-                presentation="canvas"
-                markerOnly={smallIds.has(element.id)}
-                onActivate={onActivate}
-                onSelect={onSelect}
-                selected={selectedId === element.id}
-              />
-            </div>
-          ))
+          positioned.map((element) => {
+            const target = plan?.get(element.id);
+            const style: CSSProperties & { "--lf-hit-inset"?: string } =
+              rectToStyle(element.rect);
+            const expanded = target?.kind === "expanded";
+            if (expanded) {
+              style["--lf-hit-inset"] = expandedHitInset(element.rect, target.rect);
+            }
+            return (
+              <div
+                key={element.id}
+                className={expanded ? "lf-element lf-expanded-target" : "lf-element"}
+                style={style}
+              >
+                <ElementRenderer
+                  element={element}
+                  mode={mode}
+                  assetResolver={assetResolver}
+                  presentation="canvas"
+                  markerOnly={target?.kind === "fallback"}
+                  onActivate={onActivate}
+                  onSelect={onSelect}
+                  selected={selectedId === element.id}
+                />
+              </div>
+            );
+          })
         )}
       </div>
       <FlowArea
@@ -290,7 +281,7 @@ function SceneCanvas({
         onActivate={onActivate}
         onSelect={onSelect}
         selectedId={selectedId}
-        smallTargets={smallTargets}
+        fallbackTargets={fallbackTargets}
       />
     </>
   );
@@ -340,7 +331,7 @@ export function SceneLayout({
             onActivate={onActivate}
             onSelect={onSelect}
             selectedId={selectedId}
-            smallTargets={[]}
+            fallbackTargets={[]}
           />
         </>
       ) : expectedWidth === undefined ||
@@ -358,7 +349,7 @@ export function SceneLayout({
             onActivate={onActivate}
             onSelect={onSelect}
             selectedId={selectedId}
-            smallTargets={[]}
+            fallbackTargets={[]}
           />
         </>
       ) : (

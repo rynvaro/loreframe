@@ -122,6 +122,18 @@
   box-sizing: border-box;
 }
 
+/* The authored wrapper remains the visual box. Its native button
+   owns the transparent overflow area and retains one focus/click path. */
+.lf-expanded-target > :is(.lf-button, .lf-hotspot) {
+  overflow: visible;
+}
+
+.lf-expanded-target > :is(.lf-button, .lf-hotspot)::after {
+  content: "";
+  inset: var(--lf-hit-inset);
+  position: absolute;
+}
+
 .lf-flow .lf-button, .lf-flow .lf-hotspot {
   min-width: 44px;
   min-height: 44px;
@@ -190,6 +202,12 @@
   display: inline-block;
   font-size: 0.875rem;
   padding: var(--lf-space-1) var(--lf-space-2);
+}
+
+/* A label may wrap outside its box; the text itself never extends
+   the pointer target beyond the authored or planned hit rectangle. */
+.lf-scene .lf-hotspot-label {
+  pointer-events: none;
 }
 
 .lf-hotspot:disabled .lf-hotspot-label {

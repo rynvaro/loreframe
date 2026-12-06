@@ -66,8 +66,8 @@ describe("appearance tokens", () => {
       /\.lf-element\s+\.lf-button,\s*\.lf-element\s+\.lf-hotspot\s*\{[^}]*pointer-events:\s*auto/s,
     );
     // Canvas buttons and hotspots fill the wrapper exactly (box
-    // sizing), so the browser hit area is the authored rectangle,
-    // not the intrinsic button text/padding.
+    // sizing). An optional pseudo-element supplies the transparent
+    // expansion, never intrinsic text or padding.
     expect(styles).toMatch(
       /\.lf-scene\s+\.lf-button,\s*\.lf-scene\s+\.lf-hotspot\s*\{[^}]*width:\s*100%[^}]*height:\s*100%/s,
     );

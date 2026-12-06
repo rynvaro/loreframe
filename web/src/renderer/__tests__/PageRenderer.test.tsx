@@ -29,7 +29,7 @@ class MockResizeObserver {
 
   observe(): void {
     this.callback(
-      [{ contentRect: { width: mockWidth } } as ResizeObserverEntry],
+      [{ contentRect: { width: mockWidth, height: mockWidth / 1.5 } } as ResizeObserverEntry],
       this as unknown as ResizeObserver,
     );
   }
@@ -247,7 +247,7 @@ describe("PageRenderer", () => {
     expect(screen.queryByLabelText("Message")).toBeNull();
   });
 
-  it("renders a flow-area fallback for a too-small target at phone width", async () => {
+  it("expands a phone hotspot without another actionable control", async () => {
     mockWidth = 360;
     const user = userEvent.setup();
     const onActivate = vi.fn();
@@ -296,16 +296,34 @@ describe("PageRenderer", () => {
       />,
     );
     fireBackgroundLoad();
-    // The tiny target keeps a non-interactive marker in the scene and
-    // gains an accessible flow button with the same identity.
-    expect(document.querySelector(".lf-hotspot-marker")).not.toBeNull();
-    const fallback = screen.getByRole("button", { name: "Tiny spot" });
-    expect(fallback.closest(".lf-flow")).not.toBeNull();
-    await user.click(fallback);
+    expect(document.querySelector(".lf-hotspot-marker")).toBeNull();
+    const tiny = screen.getByRole("button", { name: "Tiny spot" });
+    expect(tiny.closest(".lf-expanded-target")).not.toBeNull();
+    expect(tiny.closest(".lf-flow")).toBeNull();
+    await user.click(tiny);
     expect(onActivate).toHaveBeenCalledWith("tiny");
     // The usable hotspot stays positioned and interactive.
     await user.click(screen.getByRole("button", { name: "Leave parcel" }));
     expect(onActivate).toHaveBeenCalledWith("counter");
+  });
+
+  it("expands a disabled target without activating it or considering hidden neighbors", async () => {
+    mockWidth = 300;
+    const view = structuredClone(shopFixture);
+    view.page.elements.push({
+      id: "hidden-neighbor", kind: "hotspot", label: "Hidden neighbor",
+      rect: { x: 0.40, y: 0.535, width: 0.10, height: 0.01 },
+      visible: false, enabled: true,
+    });
+    const onActivate = vi.fn();
+    render(<PageRenderer view={view} assetResolver={demoResolver} onActivate={onActivate} />);
+    fireBackgroundLoad();
+    const disabled = screen.getByRole("button", { name: "Leave parcel" });
+    expect(disabled.closest(".lf-expanded-target")).not.toBeNull();
+    expect(disabled).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Hidden neighbor" })).toBeNull();
+    await userEvent.click(disabled);
+    expect(onActivate).not.toHaveBeenCalled();
   });
 
   it("keeps small targets positioned at desktop width", () => {
@@ -462,7 +480,7 @@ describe("PageRenderer", () => {
     expect(document.querySelector(".lf-image-element")).toBeNull();
   });
 
-  it("renders a small positioned button as a marker plus one flow button", async () => {
+  it("expands a small positioned button through the same native control", async () => {
     mockWidth = 360;
     const user = userEvent.setup();
     const onActivate = vi.fn();
@@ -503,14 +521,11 @@ describe("PageRenderer", () => {
       />,
     );
     fireBackgroundLoad();
-    // Both kinds use a non-interactive marker in the scene; the
-    // button must not stay actionable in the canvas and must not
-    // appear twice.
-    expect(document.querySelector(".lf-button-marker")).not.toBeNull();
-    expect(screen.getAllByRole("button", { name: "Tiny button" })).toHaveLength(1);
-    const fallback = screen.getByRole("button", { name: "Tiny button" });
-    expect(fallback.closest(".lf-flow")).not.toBeNull();
-    await user.click(fallback);
+    expect(document.querySelector(".lf-button-marker")).toBeNull();
+    const button = screen.getByRole("button", { name: "Tiny button" });
+    expect(button.closest(".lf-expanded-target")).not.toBeNull();
+    expect(button.closest(".lf-flow")).toBeNull();
+    await user.click(button);
     expect(onActivate).toHaveBeenCalledWith("tiny-btn");
   });
 
@@ -627,7 +642,7 @@ describe("PageRenderer", () => {
   });
 
   it("hides the small-target fallback when a loaded background later errors", () => {
-    mockWidth = 360;
+    mockWidth = 40;
     const tinyView = {
       schemaVersion: 1,
       revisionId: "rev_9",
@@ -762,10 +777,9 @@ describe("PageRenderer", () => {
   });
 
   it("hides positioned targets and their fallback when resolver dimensions change", () => {
-    // Phone width: the hotspot is small, so it also has a flow
-    // fallback button while loaded. Both must disappear when the
-    // resolver dimensions stop matching the approved metadata.
-    mockWidth = 360;
+    // A scene smaller than the minimum uses a flow fallback.
+    // Both the fallback and marker disappear on a geometry mismatch.
+    mockWidth = 40;
     const tinyView = {
       schemaVersion: 1,
       revisionId: "rev_9",

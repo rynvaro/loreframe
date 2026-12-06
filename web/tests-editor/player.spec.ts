@@ -188,6 +188,88 @@ async function capturePlayer(page: Page, name: string) {
 test.describe("public player experience", () => {
   test.use({ viewport: { width: 1440, height: 960 }, hasTouch: true });
 
+  test("uses the same saved tabletop action on desktop and at phone width", async ({ page, request }) => {
+    const made = await request.post("/api/works", { data: {
+      requestId: randomUUID(), title: "Sophie’s tabletop test", opening: "Dinner is almost ready.",
+      character: { name: "Sophie", persona: "The host." },
+    } });
+    expect(made.ok(), await made.text()).toBeTruthy();
+    const { workId, revisionId } = await made.json();
+    const revisionURL = `/api/works/${workId}/revisions`;
+    const edited = await request.post(revisionURL, { data: {
+      requestId: randomUUID(), baseRevisionId: revisionId, operations: [
+        { op: "upsert_asset", id: "art", asset: { kind: "image", catalogId: "living_room_v1" } },
+        { op: "upsert_page", id: "room", page: { title: "Living room", layout: { kind: "scene", backgroundAssetId: "art", aspectRatio: 1.5 } } },
+        { op: "upsert_variable", id: "dinner_served", variable: { type: "boolean", default: false } },
+        { op: "upsert_action", id: "enter", action: { effects: [{ kind: "navigate", pageId: "room" }] } },
+        { op: "upsert_action", id: "serve", action: { effects: [
+          { kind: "set", variable: "dinner_served", value: true },
+          { kind: "notify", text: "Dinner is on the table." },
+        ] } },
+        { op: "upsert_action", id: "return", action: { effects: [{ kind: "navigate", pageId: "chat" }] } },
+        { op: "upsert_element", pageId: "chat", element: { id: "enter", kind: "button", actionId: "enter", label: "Enter the living room" } },
+        { op: "upsert_element", pageId: "room", element: { id: "table", kind: "button", actionId: "serve", label: "Serve dinner" } },
+        { op: "upsert_element", pageId: "room", element: { id: "return", kind: "button", actionId: "return", label: "Return to Sophie" } },
+      ],
+    } });
+    expect(edited.ok(), await edited.text()).toBeTruthy();
+    const before = await edited.json();
+    const rect = { x: 0.39, y: 0.66, width: 0.22, height: 0.10 };
+    const changed = await request.post(revisionURL, { data: {
+      requestId: randomUUID(), baseRevisionId: before.revisionId, operations: [
+        { op: "upsert_element", pageId: "room", element: { id: "table", kind: "hotspot", actionId: "serve", label: "Serve dinner", rect } },
+      ],
+    } });
+    expect(changed.ok(), await changed.text()).toBeTruthy();
+    const after = await changed.json();
+    const oldDefinition = (await (await request.get(`${revisionURL}/${before.revisionId}`)).json()).definition;
+    const definition = (await (await request.get(`${revisionURL}/${after.revisionId}`)).json()).definition;
+    expect(definition.actions.serve).toEqual(oldDefinition.actions.serve);
+    expect(definition.pages.room.elements.filter((element: { actionId: string }) => element.actionId === "serve"))
+      .toEqual([{ id: "table", kind: "hotspot", actionId: "serve", label: "Serve dinner", rect }]);
+
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`/play/${workId}`);
+      const start = page.waitForResponse(response =>
+        new URL(response.url()).pathname === "/api/play-sessions" && response.request().method() === "POST" && response.ok());
+      await page.getByRole("button", { name: "Start", exact: true }).click();
+      expect((await start).request().postDataJSON()).toMatchObject({ revisionId: after.revisionId });
+      await page.getByRole("button", { name: "Enter the living room", exact: true }).click();
+
+      const table = page.getByRole("button", { name: "Serve dinner", exact: true });
+      await expect(table).toHaveCount(1);
+      await expect(page.locator(".lf-flow").getByRole("button", { name: "Serve dinner" })).toHaveCount(0);
+      const visual = table.locator("..");
+      if (width === 390) {
+        await expect(visual).toHaveClass(/lf-expanded-target/);
+      } else {
+        await expect(visual).toHaveClass("lf-element");
+      }
+      await visual.scrollIntoViewIfNeeded();
+      const box = await visual.boundingBox();
+      if (!box) throw new Error("Missing tabletop rect");
+      const activate = page.waitForResponse(response =>
+        new URL(response.url()).pathname.endsWith("/actions") && response.request().postDataJSON()?.elementId === "table");
+      if (width === 390) {
+        // Tap outside the unchanged authored visual rect, but inside the
+        // transparent extension of the same semantic button.
+        expect(box.height).toBeLessThan(44);
+        await page.touchscreen.tap(box.x + box.width / 2, box.y - 4);
+      } else {
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      }
+      const activated = await activate;
+      expect(activated.ok(), await activated.text()).toBeTruthy();
+      expect(activated.request().postDataJSON()).toMatchObject({ pageId: "room", elementId: "table" });
+      await expect(page.getByRole("status").filter({ hasText: "Dinner is on the table." })).toBeVisible();
+      await page.getByText("Game state", { exact: true }).click();
+      await expect(page.getByText("dinner_served", { exact: true }).locator("..").locator("dd")).toHaveText("true");
+      await page.getByRole("button", { name: "Return to Sophie", exact: true }).click();
+      await expect(page.getByText("Dinner is almost ready.", { exact: false })).toBeVisible();
+    }
+  });
+
   test("plays directly from the gallery, preserves a held action across preferences, and restarts explicitly", async ({ page, request }) => {
     const made = await request.post("/api/works", { data: {
       requestId: randomUUID(), title: "The Bookshop Letter", opening: "Mira welcomes you to the bookshop.",
