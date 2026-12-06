@@ -14,6 +14,8 @@ function AssetDetails({ client, navigation, catalogId, workId, locked, onLocked,
   const copy = useAssetCopy();
   const [detail, setDetail] = useState<LibraryAsset | null>(null);
   const [failed, setFailed] = useState(false);
+  const [imageFailed, setImageFailed] = useState(false);
+  const [imageAttempt, setImageAttempt] = useState(0);
   const [copied, setCopied] = useState<null | boolean>(null);
   const [retry, setRetry] = useState(0);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -33,11 +35,16 @@ function AssetDetails({ client, navigation, catalogId, workId, locked, onLocked,
     </div>
     {failed ? <div role="alert">
       <p>{copy.failed}</p>
-      <button className="lf-product-button" onClick={() => { setFailed(false); setDetail(null); setRetry(x => x + 1); }}>{copy.retry}</button>
+      <button className="lf-product-button" disabled={locked} onClick={() => { setFailed(false); setRetry(x => x + 1); }}>{copy.retry}</button>
     </div> : !detail ? <p role="status">{copy.loadingImage}</p> : <>
-      <MarkedImage src={detail.imageUrl} alt={detail.description || detail.name || catalogId}
+      {imageFailed ? <div role="alert">
+        <p>{copy.imageFailed}</p>
+        <button className="lf-product-button" onClick={() => {
+          setImageFailed(false); setImageAttempt(n => n + 1);
+        }}>{copy.retry}</button>
+      </div> : <MarkedImage key={imageAttempt} src={detail.imageUrl} alt={detail.description || detail.name || catalogId}
         marks={Object.entries(detail.anchors).map(([name, rect]) => ({ name, rect }))}
-        onError={() => setFailed(true)} />
+        onError={() => setImageFailed(true)} />}
       {detail.description && <p>{detail.description}</p>}
       <p>{detail.width} × {detail.height}</p>
       {detail.tags.length > 0 && <p>{detail.tags.join(" · ")}</p>}
@@ -51,10 +58,10 @@ function AssetDetails({ client, navigation, catalogId, workId, locked, onLocked,
         }}>{copy.copyId}</button>
       </div>
       {copied !== null && <p role="status">{copied ? copy.copied : copy.copyFailed}</p>}
-      {workId && detail.scope.kind === "story" && detail.scope.workId === workId &&
-        <ShareStoryAsset client={client} navigation={navigation} workId={workId} asset={detail}
-          onLocked={onLocked} onShared={onShared} />}
     </>}
+    {workId && detail?.scope.kind === "story" && detail.scope.workId === workId &&
+      <ShareStoryAsset client={client} navigation={navigation} workId={workId} asset={detail}
+        onLocked={onLocked} onShared={onShared} />}
   </section>;
 }
 

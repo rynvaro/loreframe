@@ -84,6 +84,16 @@ test("privately uploads to one Story, renders owned images, and explicitly share
   await expect.poll(() => page.locator(`img[src="${privateImage}"]`).evaluateAll(images =>
     images.filter(img => (img as HTMLImageElement).naturalWidth === 200).length)).toBe(2);
 
+  // Keep the owned image unresolved while the share runs. The preview
+  // failing after commit and loss of the reply must not unmount recovery.
+  let releaseImages!: () => void;
+  const imagesReleased = new Promise<void>(resolve => { releaseImages = resolve; });
+  let heldImages = 0;
+  await page.route(`**${privateImage}`, async route => {
+    heldImages++;
+    await imagesReleased;
+    await route.abort();
+  });
   await page.goto("/assets");
   await page.getByRole("button", { name: "Story library", exact: true }).click();
   await selectStory(a.workId);
@@ -97,8 +107,15 @@ test("privately uploads to one Story, renders owned images, and explicitly share
     else await route.fulfill({ response: res });
   });
   await detail.getByRole("button", { name: "Share to library" }).click();
-  await detail.getByRole("button", { name: "Confirm sharing" }).click();
-  await expect(page.getByRole("alert")).toContainText("sharing result is unknown");
+  try {
+    await expect.poll(() => heldImages).toBeGreaterThan(0);
+    await detail.getByRole("button", { name: "Confirm sharing" }).click();
+    await expect(detail.getByRole("alert").filter({ hasText: "sharing result is unknown" })).toBeVisible();
+  } finally {
+    releaseImages();
+  }
+  await expect(detail.getByRole("alert").filter({ hasText: "Could not preview this image" })).toBeVisible();
+  await expect(detail.getByRole("button", { name: "Close details" })).toBeDisabled();
   await page.getByRole("link", { name: "Studio", exact: true }).click();
   await expect(page).toHaveURL(/\/assets$/);
   await detail.getByRole("button", { name: "Retry same share" }).click();
