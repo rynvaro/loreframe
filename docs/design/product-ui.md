@@ -86,7 +86,7 @@ The primary product is an AI-assisted editor, not a general game-engine inspecto
 
 ### Workspace and modes
 
-Before entering the workspace, offer AI-assisted or manual initialization with editable review and explicit creation. See [story initialization](story-initialization.md) and its separate English SVG. The following two workspace concepts remain unchanged.
+Before entering the workspace, offer AI-assisted or manual initialization with durable editable drafts, resume from the library, and explicit conversion into a playable story. See [story initialization](story-initialization.md) and its separate English SVG. #75 implements the backend before #63; the following two workspace concepts remain unchanged.
 
 ![AI-first authoring concept](../assets/studio-ai-first.svg)
 
@@ -152,6 +152,7 @@ See [T17 design scope](session-continuity.md) and #66. The accepted D7 process-l
 
 - [T15.4 / #62](https://github.com/rynvaro/loreframe/issues/62): real-provider creator diagnosis, retrieval grounding and early rendered scene proof.
 - [T15.4a / #68](https://github.com/rynvaro/loreframe/issues/68): extensible asset knowledge library, upload, generation and grounded selection.
+- [T15.4b / #75](https://github.com/rynvaro/loreframe/issues/75): durable story drafts and isolated AI initialization backend.
 - [T15.5 / #63](https://github.com/rynvaro/loreframe/issues/63): AI-first/contextual workspace, lifecycle-preserving composition.
 - [T15.6 / #64](https://github.com/rynvaro/loreframe/issues/64): guided operations, selection/draft preview and actionable validation.
 - [T15.7 / #65](https://github.com/rynvaro/loreframe/issues/65): hands-on task rehearsal, integrated regression and maintainer usability acceptance.
