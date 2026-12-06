@@ -113,3 +113,52 @@ test("a late version read cannot replace the most recently inspected version", a
   await readFinished;
   await expect(page.getByRole("region", { name: "Selected version" }).getByRole("heading")).toHaveText("Second version");
 });
+
+test("two navigation-only actions have distinct labels and preserve the exact chosen action", async ({ page, request }) => {
+  const created = await request.post("/api/works", { data: {
+    requestId: randomUUID(), title: "Linked actions", opening: "Welcome.",
+    character: { name: "Mira", persona: "Host." },
+  } });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const { workId, revisionId } = await created.json();
+  const actions = {
+    action_to_chat: { effects: [{ kind: "navigate", pageId: "chat" }] },
+    action_to_kitchen: { effects: [{ kind: "navigate", pageId: "kitchen" }] },
+  };
+  const init = await request.post(`/api/works/${workId}/revisions`, { data: {
+    requestId: randomUUID(), baseRevisionId: revisionId, operations: [
+      { op: "upsert_asset", id: "room_art", asset: { kind: "image", catalogId: "bookshop_v1" } },
+      { op: "upsert_page", id: "room", page: { title: "Living room", layout: { kind: "scene", backgroundAssetId: "room_art", aspectRatio: 1.5 } } },
+      { op: "upsert_page", id: "kitchen", page: { title: "Kitchen", layout: { kind: "chat", characterId: "character_1" } } },
+      ...Object.entries(actions).map(([id, action]) => ({ op: "upsert_action", id, action })),
+      { op: "upsert_element", pageId: "room", element: { id: "door", kind: "button", label: "Door", actionId: "action_to_chat",
+        rect: { x: 0.2, y: 0.2, width: 0.3, height: 0.2 } } },
+    ],
+  } });
+  expect(init.ok(), await init.text()).toBeTruthy();
+  await page.goto(`/studio/works/${workId}`);
+  const advanced = page.getByRole("button", { name: "Advanced", exact: true });
+  await advanced.click();
+  const actionsPanel = page.getByRole("region", { name: "Advanced resources" });
+  await expect(actionsPanel.getByRole("button", { name: "Navigate to Messages [action_to_chat]", exact: true })).toBeVisible();
+  await expect(actionsPanel.getByRole("button", { name: "Navigate to Kitchen [action_to_kitchen]", exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Living room", exact: true }).click();
+  await page.getByRole("region", { name: "Page elements" }).getByRole("button", { name: /Door/ }).click();
+  const select = page.getByRole("combobox", { name: "Action", exact: true });
+  await expect(select.getByRole("option", { name: "Navigate to Messages", exact: true })).toHaveAttribute("value", "action_to_chat");
+  await select.selectOption({ label: "Navigate to Kitchen" });
+  await page.getByRole("combobox", { name: "Element kind", exact: true }).selectOption("hotspot");
+  await expect(select).toHaveValue("action_to_kitchen");
+  await expect(page.locator(".studio-preview .lf-hotspot[aria-label='Door']")).toBeVisible();
+
+  const saved = page.waitForResponse(res => res.request().method() === "POST" &&
+    new URL(res.url()).pathname === `/api/works/${workId}/revisions` && res.ok());
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const id = (await (await saved).json()).revisionId;
+  const revision = await request.get(`/api/works/${workId}/revisions/${id}`);
+  expect(revision.ok(), await revision.text()).toBeTruthy();
+  const { definition } = await revision.json();
+  expect(definition.actions).toEqual(actions);
+  expect(definition.pages.room.elements).toMatchObject([{ id: "door", kind: "hotspot", actionId: "action_to_kitchen" }]);
+});

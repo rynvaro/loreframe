@@ -1,5 +1,5 @@
 import { ChevronDown, Image, Sparkles } from "lucide-react";
-import { studioStatus, useStudioText } from "./studio-copy";
+import { proposalLifecycleLabel, studioStatus, useStudioText } from "./studio-copy";
 import "./studio.css";
 import { createDepartureConsent } from "../application/departure-consent";
 import { studioWorkPath, type Navigation } from "../application/navigation";
@@ -587,6 +587,8 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
               choice={choice}
               selectedPageId={editing ? pageId : undefined}
               initialPageId={choice.kind === "proposal" ? affectedPage : undefined}
+              candidateStatus={choice.kind === "proposal" && selectedProposal?.proposalId === choice.proposalId
+                ? selectedProposal.status : undefined}
               mode={view === "create" ? "candidate" : view === "versions" ? "historical" : editing ? "canvas" : "standard"}
               // The manual preview is authored against the buffer's
               // base, not the current head: sending the head as the
@@ -755,6 +757,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
             aria-label={t("Candidate preview")} ref={previewRegion} tabIndex={-1}>
             <Image size={26} aria-hidden />
             <h2>{t("Candidate preview")}</h2>
+            {candidateShown && selectedProposal && <p className="studio-source-label">{proposalLifecycleLabel(selectedProposal.status, t)}</p>}
             <p>{t(candidateShown ? "This proposal does not change a page. Open View changes to inspect its fields."
               : "Preview a proposal here before approving it. Your saved story stays unchanged.")}</p>
           </aside>}
@@ -764,7 +767,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
             {selection && !advancedSelection && <button type="button" className="ed-button"
               onClick={() => setView("edit")}>{t("Back to editor")}</button>}
           </fieldset>}
-          <div ref={previewRegion} tabIndex={-1} className="studio-section studio-preview" hidden={!showCanvas}>
+          <div ref={view === "create" && showCanvas ? previewRegion : undefined} tabIndex={-1} className="studio-section studio-preview" hidden={!showCanvas}>
             {view === "preview" && <PreviewSource
               choice={contextualPreview}
               revisionId={head.revisionId}

@@ -1,4 +1,4 @@
-import { contextualSelectionLabel } from "./resource-selection";
+import { actionChoiceLabels, contextualSelectionLabel } from "./resource-selection";
 import { useStudioText } from "./studio-copy";
 // Resource explorer (D5 section 1): locate and modify existing
 // resources, not merely generate new works. Groups are the authored
@@ -161,6 +161,7 @@ export function ResourceNav({
 
 export function AdvancedResources({ definition, selection, onSelect, onAdd }: ResourceNavProps) {
   const t = useStudioText();
+  const actions = actionChoiceLabels(definition.actions, definition.pages, t, true);
   const sorted = (ids: string[]) => [...ids].sort();
   return (
     <section className="ed-panel studio-advanced-resources" aria-label={t("Advanced resources")}>
@@ -171,7 +172,7 @@ export function AdvancedResources({ definition, selection, onSelect, onAdd }: Re
         {sorted(Object.keys(definition.actions)).map((id) => (
           <Item
             key={id}
-            label={id}
+            label={actions[id]}
             selected={isSelected(selection, { kind: "action", id })}
             onSelect={() => onSelect({ kind: "action", id })}
           />

@@ -1,6 +1,6 @@
 import { Eye, FileCheck2 } from "lucide-react";
 import type { ResourceChange } from "../api";
-import { studioStatus, useStudioText } from "./studio-copy";
+import { proposalLifecycleLabel, studioStatus, useStudioText } from "./studio-copy";
 import { useProposalActions, type ProposalReviewProps } from "./use-proposal-actions";
 
 export type { ProposalReviewProps } from "./use-proposal-actions";
@@ -28,7 +28,7 @@ export function ProposalReview(props: ProposalReviewProps) {
   return (
     <section className="studio-proposal-focus" aria-label={t("Proposal review")}>
       <div className="studio-proposal-top">
-        <div><span className="studio-eyebrow"><FileCheck2 size={15} aria-hidden /> {t(isPending ? "Proposal ready" : "Saved proposal")}</span>
+        <div><span className="studio-eyebrow"><FileCheck2 size={15} aria-hidden /> {proposalLifecycleLabel(proposal.status, t)}</span>
           <h2>{t("Proposal review")}</h2></div>
         <span className="studio-source-label">{t(proposal.validation.valid ? "Validated" : "Validation failed")}</span>
       </div>

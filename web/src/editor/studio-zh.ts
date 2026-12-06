@@ -1,5 +1,18 @@
 // Studio chrome only; story text, model output, DTOs and IDs never pass here.
 export const zhStudio: Readonly<Record<string, string>> = {
+  "Status unavailable": "状态不可用",
+  "{name} [{id}]": "{name} [{id}]",
+  "{name} +{number} more": "{name} · 另有 {number} 项",
+  "Notify": "提示",
+  "Notify: {text}": "提示：{text}",
+  "Set variable": "设置变量",
+  "Set {name}": "设置变量「{name}」",
+  "Navigate (no page)": "跳转（未选页面）",
+  "Navigate to {name}": "跳转到「{name}」",
+  "Conflicted": "有冲突",
+  "Rejected": "已拒绝",
+  "Applied": "已应用",
+  "Pending approval": "待审阅",
   "Unnamed action": "未命名动作",
   "The saved version response did not match the selected version.": "返回的保存版本与所选版本不一致。",
   "Version {number}": "版本 {number}",

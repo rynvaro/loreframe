@@ -155,6 +155,7 @@ export function PropertyForms({
           element={element}
           pageLayout={page.layout.kind}
           actions={definition.actions}
+          pages={definition.pages}
           assetRefs={definition.assets}
           assets={assets}
           variables={definition.variables}
