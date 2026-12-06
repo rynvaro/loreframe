@@ -161,6 +161,29 @@
 }
 .lf-create-story { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: var(--lf-space-4); }
 .lf-create-story > section { padding: clamp(.75rem, 3vw, 1.75rem); background: var(--lf-shelf-tint); border-radius: var(--lf-radius); }
+/* The direct-create form keeps its existing fields and request owner,
+   with a dedicated, labeled single-column layout in the new entry. */
+.lf-create-story .ed-field label {
+  display: grid;
+  gap: .3rem;
+  width: 100%;
+  color: var(--lf-text);
+  font-size: .875rem;
+  font-weight: 600;
+}
+.lf-create-story .ed-field :is(input, textarea, select) {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 2.75rem;
+  font-weight: 400;
+}
+.lf-create-story .ed-field textarea { resize: vertical; }
+.lf-create-story .ed-actions { margin-block-start: 1rem; }
+.lf-create-story .ed-actions .ed-button { min-height: 2.75rem; }
+.lf-create-story .ed-actions .ed-button:disabled {
+  background: var(--lf-surface-muted);
+  color: var(--lf-text-muted);
+}
 .lf-play-intro { max-width: 48rem; margin: 1rem auto; }
 .lf-player-entry-heading {
   display: flex;
