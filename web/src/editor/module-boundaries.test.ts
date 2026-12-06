@@ -26,7 +26,7 @@ describe("editor dependency direction", () => {
   });
 
   it("keeps resource forms as leaves with shared controls, not cross-resource imports", () => {
-    const base = ["react", "../../api", "../operations", "../studio-copy"];
+    const base = ["react", "../../api", "../operations", "../studio-copy", "../resource-selection"];
     expectAllowed("forms", "fields.tsx", new Set(base));
     expectAllowed("forms", "conditions.tsx", new Set([...base, "./fields"]));
     for (const file of productionSources("forms").filter(name => name !== "fields.tsx" && name !== "conditions.tsx")) {

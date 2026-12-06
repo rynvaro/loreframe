@@ -1392,7 +1392,7 @@ describe("workbench", () => {
     await user.click(screen.getByRole("button", { name: "Preview candidate" }));
     await waitFor(() =>
       expect(
-        screen.getByRole("option", { name: "The Shop (shop)" }),
+        screen.getByRole("option", { name: "The Shop" }),
       ).toBeInTheDocument(),
     );
 
@@ -1420,7 +1420,7 @@ describe("workbench", () => {
       expect(screen.getByText("An old welcome.")).toBeInTheDocument(),
     );
     expect(
-      screen.getByRole("option", { name: "The Attic (attic)" }),
+      screen.getByRole("option", { name: "The Attic" }),
     ).toBeInTheDocument();
     // The current-only text is not shown in the historical preview.
     expect(screen.queryByText("Welcome.")).not.toBeInTheDocument();

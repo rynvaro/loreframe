@@ -44,7 +44,7 @@ test("creator proposes a new page; dirty guard discards before apply; preview sh
   // Options inside a closed <select> are never "visible" to
   // Playwright; attachment is the right assertion here.
   await expect(
-    page.getByRole("option", { name: "The Shop (shop)" }),
+    page.getByRole("option", { name: "The Shop" }),
   ).toBeAttached();
   // The new page renders its scene background from the declared
   // asset key.
@@ -105,6 +105,6 @@ test("creator proposal can be rejected and stays listed as rejected", async ({
   // Options inside a closed <select> are never "visible" to
   // Playwright; attachment is the right assertion here.
   await expect(
-    page.getByRole("option", { name: "The Shop (shop)" }),
+    page.getByRole("option", { name: "The Shop" }),
   ).toBeAttached();
 });

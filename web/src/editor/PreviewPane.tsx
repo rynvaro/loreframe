@@ -1,3 +1,4 @@
+import { contextualSelectionLabel } from "./resource-selection";
 import { usePlayText } from "../application/play-copy";
 import { englishStudioText, studioStatus, useStudioText, type StudioText } from "./studio-copy";
 // Shared preview controller (D5 section 8, D7 section 7). Preview
@@ -358,7 +359,7 @@ export function PreviewPane({
           >
             {pageIds.map((id) => (
               <option key={id} value={id}>
-                {pages.pages[id].title} ({id})
+                {contextualSelectionLabel({ kind: "page", id }, pages, t)}
               </option>
             ))}
           </select>

@@ -1,3 +1,4 @@
+import { namedResource } from "../resource-selection";
 import { useStudioText } from "../studio-copy";
 import type { Action, AssetRef, AssetSummary, Character, ElementKind, Layout, Variable, WorkDefinition, WorkElement } from "../../api";
 import { isRawNumber, type RawNumber } from "../operations";
@@ -74,7 +75,7 @@ export function PageForm({
               .sort()
               .map((id) => (
                 <option key={id} value={id}>
-                  {characters[id].name} ({id})
+                  {namedResource(characters, id, character => character.name, t("Unnamed character"), t)}
                 </option>
               ))}
           </select>
@@ -217,7 +218,9 @@ export function ElementForm({
                 .sort()
                 .map((id) => (
                   <option key={id} value={id}>
-                    {id}
+                    {namedResource(actions, id,
+                      action => (action.effects.find(effect => effect.kind === "notify" && effect.text?.trim())?.text ?? "").slice(0, 48),
+                      t("Unnamed action"), t)}
                   </option>
                 ))}
             </select>

@@ -1,5 +1,6 @@
 // Studio chrome only; story text, model output, DTOs and IDs never pass here.
 export const zhStudio: Readonly<Record<string, string>> = {
+  "Unnamed action": "未命名动作",
   "The saved version response did not match the selected version.": "返回的保存版本与所选版本不一致。",
   "Version {number}": "版本 {number}",
   "Add interaction": "添加互动",

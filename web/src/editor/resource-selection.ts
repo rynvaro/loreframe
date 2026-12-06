@@ -40,7 +40,7 @@ export function selectionLabel(selection: ResourceSelection, t: StudioText = eng
   }
 }
 
-function namedResource<T>(resources: Record<string, T>, id: string, name: (value: T) => string, fallback: string, t: StudioText): string {
+export function namedResource<T>(resources: Record<string, T>, id: string, name: (value: T) => string, fallback: string, t: StudioText): string {
   const keyLabel = (key: string) => resources[key] ? name(resources[key]).trim() || fallback : fallback;
   const label = keyLabel(id);
   const peers = Object.keys(resources).filter(key => keyLabel(key) === label).sort();
