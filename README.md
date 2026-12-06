@@ -87,10 +87,21 @@ Development verification is local using reproducible Makefile targets and PR rev
 Prerequisites: Go 1.26 and Node 20.19+ (or 22.12+). No C toolchain is required.
 
 ```sh
+make run-app
+```
+
+Open [the player gallery](http://127.0.0.1:8080/) or [Creator Studio](http://127.0.0.1:8080/studio).
+The command installs frontend dependencies from the lockfile, builds the frontend
+and Go binary, then runs one foreground service serving the UI and API on the
+same address. Press Ctrl-C to stop it. Rerun the command to pick up source changes.
+
+Other local commands:
+
+```sh
 make build             # backend binary ./loreframe
 make test              # Go tests
 make vet               # go vet
-make run               # start the server on 127.0.0.1:8080; GET /healthz reports status
+make run               # build and start the backend without rebuilding the frontend
 make web-build         # frontend production build (web/dist)
 make web-check         # TypeScript check
 ```
@@ -100,7 +111,7 @@ Configuration is environment based; the service never loads a `.env` file.
 URL, model and key) for reference. Either pass them inline:
 
 ```sh
-LOREFRAME_ADDR=127.0.0.1:8080 LOREFRAME_DB_PATH=./data/loreframe.db ./loreframe
+LOREFRAME_ADDR=127.0.0.1:8080 LOREFRAME_DB_PATH=./data/loreframe.db make run-app
 ```
 
 or export them first (`set -a; source .env; set +a`). Defaults work without
@@ -143,7 +154,7 @@ revision retention and DB schema versions are now implemented by T04.
 - `internal/admission`: shared creator/player session and Run admission, retention accounting and cleanup.
 - `internal/httpapi`: strict work/preview/session DTOs, canonical JSON fixtures, typed errors, paginated feed/traces and loopback Host/Origin protection.
 
-The executable loads the approved catalog, migrates SQLite, composes the application services and serves the built `web/dist` from the same loopback origin. `/healthz` remains available. With no configured `LLM_MODEL`, backend work/action operations remain available without model calls; creator/dialogue operations require a configured model. The frontend is still a renderer fixture harness, not a working editor/player. Keep API keys server-side.
+The executable loads the approved catalog, migrates SQLite, composes the application services and serves the built `web/dist` from the same loopback origin. The frontend provides the player gallery, Creator Studio and saved-work player. `/healthz` remains available. With no configured `LLM_MODEL`, backend work/action operations remain available without model calls; AI creator and character dialogue operations require a configured model. Keep API keys server-side.
 
 ## Dependency pins
 
