@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1000" viewBox="0 0 1500 1000" role="img" aria-labelledby="title">
+  <title id="title">Evening living room with an empty walnut coffee table</title>
+  <defs>
+    <linearGradient id="wall" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#393044"/><stop offset="1" stop-color="#674b56"/>
+    </linearGradient>
+    <linearGradient id="sky" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#263450"/><stop offset="1" stop-color="#777094"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#ffd194" stop-opacity=".52"/><stop offset="1" stop-color="#ef9c54" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="wood" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#bd8057"/><stop offset="1" stop-color="#91523b"/>
+    </linearGradient>
+    <pattern id="floor" width="150" height="88" patternUnits="userSpaceOnUse">
+      <path d="M0 87H150 M37 0V43 M110 44V88 M0 43H150" stroke="#382736" stroke-opacity=".35" stroke-width="2"/>
+    </pattern>
+  </defs>
+  <path fill="url(#wall)" d="M0 0h1500v680H0z"/>
+  <path fill="#4e3540" d="M0 608h1500v392H0z"/>
+  <path fill="url(#floor)" d="M0 626h1500v374H0z"/>
+  <path d="M0 604h1500" stroke="#815a61" stroke-width="14"/>
+  <ellipse cx="1190" cy="415" rx="390" ry="415" fill="url(#light)"/>
+
+  <rect x="102" y="96" width="505" height="374" rx="22" fill="#2c253a"/>
+  <rect x="122" y="115" width="465" height="330" rx="11" fill="url(#sky)"/>
+  <circle cx="453" cy="192" r="35" fill="#f8daad"/>
+  <path d="M122 345l80-47 69 41 99-70 94 88 67-53 56 32v109H122z" fill="#464361"/>
+  <path d="M122 387l100-36 58 39 65-43 102 71 65-42 75 32v37H122z" fill="#34344c"/>
+  <path d="M355 116v329M122 277h465" stroke="#30293c" stroke-width="14"/>
+  <rect x="89" y="444" width="531" height="22" rx="9" fill="#8d615e"/>
+  <path d="M105 110Q70 197 85 351l-36 99h91q13-134 20-340zm499 0q35 87 20 241l36 99h-91q-13-134-20-340z" fill="#80516c" opacity=".95"/>
+
+  <rect x="714" y="125" width="182" height="160" rx="9" fill="#3a2937"/>
+  <rect x="727" y="138" width="156" height="134" rx="4" fill="#e0aa86"/>
+  <path d="M736 249l75-77 60 77z" fill="#986471"/>
+  <circle cx="850" cy="173" r="17" fill="#f7d5a0"/>
+  <path d="M1240 288v314m-76 2h152" fill="none" stroke="#4b3037" stroke-width="15" stroke-linecap="round"/>
+  <path d="M1195 235h90l44 108h-178z" fill="#f5c385" stroke="#d99d73" stroke-width="7" stroke-linejoin="round"/>
+  <path d="M1206 248l-20 82m84-82l20 82" stroke="#ffe0a1" stroke-width="4" opacity=".65"/>
+
+  <ellipse cx="800" cy="817" rx="612" ry="153" fill="#3d2b39" opacity=".8"/>
+  <ellipse cx="779" cy="797" rx="564" ry="133" fill="#98727d"/>
+  <ellipse cx="779" cy="797" rx="540" ry="115" fill="none" stroke="#bb9192" stroke-width="5"/>
+  <path d="M206 630l-21 38m839-38 21 38" stroke="#322630" stroke-width="23" stroke-linecap="round"/>
+  <rect x="207" y="426" width="825" height="204" rx="64" fill="#2e4549"/>
+  <rect x="226" y="432" width="378" height="140" rx="46" fill="#477071"/>
+  <rect x="611" y="432" width="400" height="140" rx="46" fill="#416668"/>
+  <path d="M251 561q23-28 61-28h625q47 0 58 34l-26 65H268z" fill="#608081"/>
+  <rect x="178" y="506" width="112" height="126" rx="36" fill="#426466"/>
+  <rect x="957" y="506" width="113" height="126" rx="36" fill="#426466"/>
+  <path d="M321 477q6-20 27-25l105-11q18 1 25 19l12 63q-8 13-24 14H340q-17-5-19-24z" fill="#d99b72"/>
+  <path d="M758 459q27-13 116-1 16 3 22 26l-2 43q-10 14-31 13l-98-4q-21-4-18-30z" fill="#a67585"/>
+  <path d="M1100 583h121l-13 48h-94z" fill="#a66555"/>
+  <path d="M1159 586q-3-80-89-112 14 62 89 83m0 21q0-83 91-106-10 66-91 91m0-6q23-72-20-110-25 54 20 110" fill="#64806d"/>
+
+  <ellipse cx="755" cy="816" rx="331" ry="53" fill="#4e343a" opacity=".43"/>
+  <path d="M514 746l-42 93m142-93-13 99m292-99 12 99m91-99 39 93" stroke="#633d38" stroke-width="20" stroke-linecap="round"/>
+  <ellipse cx="755" cy="722" rx="347" ry="92" fill="#6b3e35"/>
+  <ellipse id="coffee-table-top" cx="755" cy="710" rx="347" ry="92" fill="url(#wood)" stroke="#d89b70" stroke-width="4"/>
+  <path d="M456 719q106 39 298 38t287-40M516 685q97-30 239-28t231 28" fill="none" stroke="#d6a07a" stroke-width="4" opacity=".45"/>
+</svg>

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="240" viewBox="0 0 360 240" role="img" aria-labelledby="title">
+  <title id="title">Dinner plate with roast, potatoes and greens</title>
+  <ellipse cx="180" cy="158" rx="162" ry="57" fill="#563943" opacity=".35"/>
+  <ellipse cx="180" cy="130" rx="160" ry="77" fill="#c8b0a4"/>
+  <ellipse cx="180" cy="122" rx="160" ry="73" fill="#f1d3b4"/>
+  <ellipse cx="180" cy="122" rx="132" ry="57" fill="#ebc3a5" stroke="#be8e84" stroke-width="3"/>
+  <path d="M110 129q-21-20-1-46t72-23q52 2 80 29 28 26 2 44-30 19-90 17-43-1-63-21z" fill="#985448" stroke="#814744" stroke-width="5"/>
+  <path d="M116 100q30-32 77-29 42 1 61 22-24-5-55-3-48 2-83 10z" fill="#bb7560"/>
+  <path d="M132 112l47 18m-18-28 48 19m-14-22 41 17" stroke="#6c4240" stroke-width="4" stroke-linecap="round" opacity=".58"/>
+  <path d="M68 135q-7-13 9-25l29 4 10 14-13 20-24 4zm44 24 12-18 28 2 14 14-12 18-30 4zm55 9 14-18 27 3 12 13-14 13-25 3z" fill="#d8a45e" stroke="#bd8557" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M229 168q8-32 29-27-2-14 17-21 9 8 8 23 17-10 25-1-2 15-20 24 10 3 12 14-22 10-51 4z" fill="#627d67" stroke="#526751" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M240 173l39-19m-25 20 27 1" stroke="#a4a577" stroke-width="3" stroke-linecap="round"/>
+  <g fill="#b36354"><circle cx="258" cy="169" r="8"/><circle cx="287" cy="158" r="8"/><circle cx="272" cy="179" r="7"/></g>
+</svg>
