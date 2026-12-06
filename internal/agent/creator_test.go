@@ -166,14 +166,14 @@ func (e *creatorTestEnv) wireToolNames(t *testing.T, n int) []string {
 	return names
 }
 
-// TestCreatorRegistryExactlyThreeTools verifies the creator registers
-// exactly the three scoped tools: no apply, approve or commit tool
+// TestCreatorRegistryOnlyReadAndProposeTools verifies the creator registers
+// exactly the four scoped tools: no apply, approve or commit tool
 // exists, so the creator cannot directly approve or commit.
-func TestCreatorRegistryExactlyThreeTools(t *testing.T) {
+func TestCreatorRegistryOnlyReadAndProposeTools(t *testing.T) {
 	env := newCreatorTestEnv(t)
 	defs := creatorToolDefinitions()
-	if len(defs) != 3 {
-		t.Fatalf("len(definitions) = %d, want 3", len(defs))
+	if len(defs) != 4 {
+		t.Fatalf("len(definitions) = %d, want 4", len(defs))
 	}
 	names := make(map[string]bool, len(defs))
 	for _, def := range defs {
@@ -184,7 +184,7 @@ func TestCreatorRegistryExactlyThreeTools(t *testing.T) {
 			t.Errorf("tool %q is missing from the registry", want)
 		}
 	}
-	for _, forbidden := range []string{"apply_changes", "approve", "commit", "apply_proposal"} {
+	for _, forbidden := range []string{"apply_changes", "approve", "commit", "apply_proposal", "generate_asset"} {
 		if names[forbidden] {
 			t.Errorf("tool %q must not exist", forbidden)
 		}
@@ -203,7 +203,7 @@ func TestCreatorRegistryExactlyThreeTools(t *testing.T) {
 // TestCreatorProposeSavesProposal verifies the happy path: a propose
 // Run persists the exact validated candidate as a pending proposal,
 // the base revision is unchanged, and the provider request carries
-// exactly the three tool definitions.
+// exactly the four tool definitions.
 func TestCreatorProposeSavesProposal(t *testing.T) {
 	env := newCreatorTestEnv(t)
 	before, err := json.Marshal(env.baseRev.Definition)
@@ -261,9 +261,9 @@ func TestCreatorProposeSavesProposal(t *testing.T) {
 	if string(after) != string(before) {
 		t.Fatal("base revision changed during a propose Run")
 	}
-	// The provider request carries exactly the three creator tools.
-	if got := env.wireToolNames(t, 0); len(got) != 3 || got[0] != ToolListResources || got[1] != ToolReadResource || got[2] != ToolProposeChanges {
-		t.Fatalf("wire tools = %v, want [list_resources read_resource propose_changes]", got)
+	// The provider request carries exactly the four creator tools.
+	if got := env.wireToolNames(t, 0); len(got) != 4 || got[0] != ToolListResources || got[1] != ToolReadResource || got[2] != ToolProposeChanges || got[3] != ToolSearchAssets {
+		t.Fatalf("wire tools = %v, want [list_resources read_resource propose_changes search_assets]", got)
 	}
 }
 

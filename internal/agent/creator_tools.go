@@ -19,8 +19,7 @@ import (
 	"github.com/rynvaro/loreframe/internal/work"
 )
 
-// Creator tool names. Exactly three tools are registered for a creator
-// Run: no apply, approve or commit tool exists, so the creator can only
+// Creator tool names. An ordinary Creator Run is read/propose only: no apply, approve or commit tool exists, so the creator can only
 // propose; approval and persistence stay host-owned.
 const (
 	// ToolListResources enumerates stable resource IDs and summaries
@@ -32,11 +31,12 @@ const (
 	// ToolProposeChanges validates a typed operation batch against
 	// the pinned base and stages the resulting candidate.
 	ToolProposeChanges = "propose_changes"
+	ToolSearchAssets   = "search_assets"
 )
 
 // creatorToolNames is the ordered set of creator tools, in registration
 // order. The creator agent's allowed-tools list is exactly this set.
-var creatorToolNames = []string{ToolListResources, ToolReadResource, ToolProposeChanges}
+var creatorToolNames = []string{ToolListResources, ToolReadResource, ToolProposeChanges, ToolSearchAssets}
 
 // Creator tool bounds (implementation choices, kept small so a Run
 // cannot accumulate an unbounded derived request or result):
@@ -79,7 +79,7 @@ var (
 		"type": "object",
 		"description": "List stable IDs and short summaries of the resources in the pinned base revision. Use it to discover what can be read or changed before proposing.",
 		"properties": {
-			"kind": {"type": "string", "enum": ["character", "page", "element", "action", "variable", "worldbook_entry", "asset", "catalog_asset"], "description": "Resource kind to enumerate. element requires pageId; asset lists the work's asset references; catalog_asset lists the approved asset pool."},
+			"kind": {"type": "string", "enum": ["character", "page", "element", "action", "variable", "worldbook_entry", "asset", "catalog_asset"], "description": "Resource kind to enumerate. element requires pageId; asset lists bounded work-local references; use search_assets for catalog discovery."},
 			"pageId": {"type": "string", "description": "Required when kind is element: the page whose elements to list."},
 			"filter": {"type": "string", "description": "Optional case-insensitive substring filter over IDs and titles or names."}
 		},
@@ -175,18 +175,18 @@ var (
 	}`)
 )
 
-// creatorToolDefinitions returns the three creator tool definitions.
+// creatorToolDefinitions returns the ordinary Creator tool definitions.
 // The returned schemas are owned copies; callers must not mutate them.
 func creatorToolDefinitions() []domain.ToolDefinition {
 	return []domain.ToolDefinition{
 		{Name: ToolListResources, Description: "List stable IDs and short summaries of the resources in the pinned base revision.", InputSchema: bytes.Clone(listResourcesSchema)},
 		{Name: ToolReadResource, Description: "Read one bounded typed resource definition from the pinned base revision.", InputSchema: bytes.Clone(readResourceSchema)},
 		{Name: ToolProposeChanges, Description: "Validate an operation batch against the pinned base revision and stage the resulting candidate for host review.", InputSchema: bytes.Clone(proposeChangesSchema)},
+		{Name: ToolSearchAssets, Description: "Search available catalog images and actual styles in the current saved work scope.", InputSchema: bytes.Clone(searchAssetsSchema)},
 	}
 }
 
-// creatorRegistry builds a fresh per-Run registry holding exactly the
-// three creator tools, all bound to the same staging. The registry is
+// creatorRegistry binds the ordinary tools to this Run only. The registry is
 // never shared across Runs.
 func creatorRegistry(staging *creatorStaging) (*tool.StaticRegistry, error) {
 	registry := tool.NewStaticRegistry()
@@ -199,6 +199,8 @@ func creatorRegistry(staging *creatorStaging) (*tool.StaticRegistry, error) {
 			executor = readResourceExecutor{staging: staging}
 		case ToolProposeChanges:
 			executor = proposeChangesExecutor{staging: staging}
+		case ToolSearchAssets:
+			executor = searchAssetsExecutor{staging: staging}
 		default:
 			return nil, fmt.Errorf("agent: unknown creator tool %q", def.Name)
 		}
@@ -216,12 +218,14 @@ func creatorRegistry(staging *creatorStaging) (*tool.StaticRegistry, error) {
 // one at a time, but the service also reads the staged candidate on
 // finalization.
 type creatorStaging struct {
-	mu        sync.Mutex
-	base      *work.WorkDefinition
-	catalog   *assets.Catalog
-	workID    string
-	candidate *stagedCandidate
-	attempts  int
+	mu            sync.Mutex
+	base          *work.WorkDefinition
+	catalog       *assets.Catalog
+	workID        string
+	revisionID    string
+	catalogBudget creatorCatalogBudget
+	candidate     *stagedCandidate
+	attempts      int
 	// resultBytes is the cumulative tool-result bytes this Run has
 	// produced, against MaxCreatorRunToolResultBytes. It bounds
 	// what the Run retains through many small results, not just
@@ -363,15 +367,36 @@ func (e listResourcesExecutor) Execute(ctx context.Context, call domain.ToolCall
 
 	e.staging.mu.Lock()
 	base := e.staging.base
-	catalog := e.staging.catalog
 	e.staging.mu.Unlock()
 
-	entries := listResources(base, catalog, args.Kind, args.PageID, args.Filter)
-	total := len(entries)
-	truncated := false
-	if total > MaxCreatorListResults {
-		entries = entries[:MaxCreatorListResults]
-		truncated = true
+	var entries []creatorListEntry
+	var total int
+	var truncated bool
+	switch args.Kind {
+	case "catalog_asset":
+		page, err := e.staging.searchCatalog(ctx, creatorSearchArgs{Query: args.Filter})
+		if err != nil {
+			return "", err
+		}
+		entries = make([]creatorListEntry, 0, len(page.Items))
+		for _, item := range page.Items {
+			entries = append(entries, creatorListEntry{ID: item.CatalogID,
+				Summary: truncateUTF8(fmt.Sprintf("%s %s %s (%dx%d)", item.Name, item.Style, item.Description, item.Width, item.Height), 200)})
+		}
+		total, truncated = len(entries), page.NextCursor != ""
+	case "asset":
+		var err error
+		entries, truncated, err = e.staging.listLinkedAssets(args.Filter)
+		if err != nil {
+			return "", err
+		}
+		total = len(entries)
+	default:
+		entries = listResources(base, args.Kind, args.PageID, args.Filter)
+		total = len(entries)
+		if total > MaxCreatorListResults {
+			entries, truncated = entries[:MaxCreatorListResults], true
+		}
 	}
 	out, err := marshalToolResult(creatorListResult{
 		Kind: args.Kind, Resources: entries, Total: total, Truncated: truncated,
@@ -410,9 +435,8 @@ func creatorKnownKind(kind string) bool {
 
 // listResources enumerates one kind from the pinned base in sorted ID
 // order, applying the optional substring filter over IDs and the
-// summary text. kind=asset lists the work's asset references;
-// kind=catalog_asset lists the approved catalog pool.
-func listResources(base *work.WorkDefinition, catalog *assets.Catalog, kind, pageID, filter string) []creatorListEntry {
+// summary text. Catalog-backed kinds go through the Run budget.
+func listResources(base *work.WorkDefinition, kind, pageID, filter string) []creatorListEntry {
 	var entries []creatorListEntry
 	add := func(id, summary string) {
 		if filter != "" && !strings.Contains(strings.ToLower(id+" "+summary), strings.ToLower(filter)) {
@@ -459,19 +483,7 @@ func listResources(base *work.WorkDefinition, catalog *assets.Catalog, kind, pag
 			}
 			add(id, fmt.Sprintf("Worldbook entry (%s): %s", state, strings.Join(firstN(e.Keywords, 5), ", ")))
 		}
-	case "asset":
-		for _, id := range sortedKeys(base.Assets) {
-			ref := base.Assets[id]
-			add(id, fmt.Sprintf("Asset %s (%s)", ref.CatalogID, ref.Kind))
-		}
-	case "catalog_asset":
-		for _, id := range catalog.IDs() {
-			entry, ok := catalog.Entry(id)
-			if !ok {
-				continue
-			}
-			add(id, fmt.Sprintf("Catalog asset %s: %s (%dx%d)", entry.Kind, entry.Description, entry.Width, entry.Height))
-		}
+
 	}
 	return entries
 }
@@ -526,6 +538,9 @@ func (e readResourceExecutor) Execute(ctx context.Context, call domain.ToolCall)
 	catalog := e.staging.catalog
 	e.staging.mu.Unlock()
 
+	if (args.Kind == "asset" || args.Kind == "catalog_asset") && !e.staging.reserveCatalogRead() {
+		return "", catalogBudgetExceeded()
+	}
 	result, ok := readResource(ctx, e.staging.workID, base, catalog, args.Kind, args.ID, args.ParentPageID)
 	if !ok {
 		// Fixed diagnostic: the kind is allowlisted and safe,
@@ -546,13 +561,9 @@ func (e readResourceExecutor) Execute(ctx context.Context, call domain.ToolCall)
 // creatorAssetDetail is the approved catalog metadata of one asset,
 // without any filesystem path.
 type creatorAssetDetail struct {
-	CatalogID   string               `json:"catalogId"`
-	Kind        string               `json:"kind"`
-	Width       int                  `json:"width"`
-	Height      int                  `json:"height"`
-	AspectRatio float64              `json:"aspectRatio"`
-	Description string               `json:"description,omitempty"`
-	Anchors     map[string]work.Rect `json:"anchors,omitempty"`
+	creatorAssetSummary
+	Digest  string               `json:"digest"`
+	Anchors map[string]work.Rect `json:"anchors"`
 }
 
 // creatorResourceResult is one typed resource definition. Exactly one
@@ -569,16 +580,8 @@ type creatorResourceResult struct {
 	Asset     *creatorAssetDetail  `json:"asset,omitempty"`
 }
 
-func assetDetail(id string, entry assets.Entry) *creatorAssetDetail {
-	return &creatorAssetDetail{
-		CatalogID:   id,
-		Kind:        entry.Kind,
-		Width:       entry.Width,
-		Height:      entry.Height,
-		AspectRatio: entry.AspectRatio,
-		Description: entry.Description,
-		Anchors:     entry.Anchors,
-	}
+func assetDetail(item assets.Detail) *creatorAssetDetail {
+	return &creatorAssetDetail{creatorAssetSummary: modelAssetSummary(item.Summary), Digest: item.Digest, Anchors: item.Anchors}
 }
 
 // readResource reads one resource from the pinned base. ok is false
@@ -632,17 +635,17 @@ func readResource(ctx context.Context, workID string, base *work.WorkDefinition,
 		if !ok {
 			return creatorResourceResult{}, false
 		}
-		entry, ok := catalog.AuthoringEntry(ctx, workID, ref.CatalogID)
-		if !ok {
+		entry, err := catalog.AuthoringDetail(ctx, workID, ref.CatalogID)
+		if err != nil {
 			return creatorResourceResult{}, false
 		}
-		return creatorResourceResult{Kind: kind, ID: id, Asset: assetDetail(ref.CatalogID, entry)}, true
+		return creatorResourceResult{Kind: kind, ID: id, Asset: assetDetail(entry)}, true
 	case "catalog_asset":
-		entry, ok := catalog.AuthoringEntry(ctx, workID, id)
-		if !ok {
+		entry, err := catalog.AuthoringDetail(ctx, workID, id)
+		if err != nil {
 			return creatorResourceResult{}, false
 		}
-		return creatorResourceResult{Kind: kind, ID: id, Asset: assetDetail(id, entry)}, true
+		return creatorResourceResult{Kind: kind, ID: id, Asset: assetDetail(entry)}, true
 	}
 	return creatorResourceResult{}, false
 }

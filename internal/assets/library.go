@@ -206,21 +206,36 @@ func (l *Library) Detail(ctx context.Context, workID, id string) (Detail, error)
 	return rec.Detail, err
 }
 
-// AuthoringEntry resolves verified metadata for a pinned work. It
-// keeps filesystem paths and bytes out of Creator tool results.
-func (c *Catalog) AuthoringEntry(ctx context.Context, workID, id string) (Entry, bool) {
-	if bundled, ok := c.Entry(id); ok {
-		return bundled, true
+// AuthoringDetail resolves metadata in the caller's pinned work.
+// Image URLs in the returned DTO are for transport adapters; model
+// consumers project metadata explicitly.
+func (c *Catalog) AuthoringDetail(ctx context.Context, workID, id string) (Detail, error) {
+	if c == nil {
+		return Detail{}, libraryError("asset_not_found")
 	}
-	if c.library == nil {
-		return Entry{}, false
+	if c.library != nil {
+		return c.library.Detail(ctx, workID, id)
 	}
-	d, err := c.library.Detail(ctx, workID, id)
-	if err != nil {
-		return Entry{}, false
+	fallback := Library{bundled: c}
+	if item, ok := fallback.systemDetail(id); ok {
+		return item, nil
 	}
-	return Entry{Kind: d.Kind, Digest: d.Digest, Width: d.Width, Height: d.Height,
-		AspectRatio: d.AspectRatio, Description: d.Description, Anchors: d.Anchors}, true
+	return Detail{}, libraryError("asset_not_found")
+}
+
+// SearchForAuthoring always derives the collection from the host work,
+// never from model input. Manifest-only callers use the same matcher.
+func (c *Catalog) SearchForAuthoring(ctx context.Context, query Search) (SearchPage, error) {
+	if c == nil {
+		return SearchPage{}, libraryError("storage_failed")
+	}
+	query.Collection = ""
+	if c.library != nil {
+		return c.library.Search(ctx, query)
+	}
+	query.Collection = "system"
+	fallback := Library{bundled: c, key: c.bundledKey[:]}
+	return fallback.Search(ctx, query)
 }
 
 func (l *Library) Read(ctx context.Context, workID, id string) (Detail, []byte, error) {
