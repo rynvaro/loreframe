@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -96,13 +97,14 @@ func (s *Store) executeDraft(ctx context.Context, cmd draftCommand) (storydraft.
 			return storydraft.Draft{}, work.NewRepositoryError(work.CodeInvalidInput, "expectedVersion must be a positive integer")
 		}
 	}
-	if err := storydraft.CheckContent(cmd.content); err != nil {
+	encoded, err := storydraft.EncodeContent(cmd.content)
+	if err != nil {
 		return storydraft.Draft{}, err
 	}
 	contentJSON, err := json.Marshal(struct {
 		Version int64
-		Content storydraft.Content
-	}{cmd.version, cmd.content})
+		Content json.RawMessage
+	}{cmd.version, encoded})
 	if err != nil {
 		return storydraft.Draft{}, storageFailed("fingerprint draft command")
 	}
@@ -132,14 +134,14 @@ func (s *Store) executeDraft(ctx context.Context, cmd draftCommand) (storydraft.
 		if cmd.kind == "create" {
 			out, err = s.insertStoryDraft(ctx, tx)
 		} else {
-			out, err = s.mutateStoryDraft(ctx, tx, cmd)
+			out, err = s.mutateStoryDraft(ctx, tx, cmd, encoded)
 		}
 		if err != nil {
 			return err
 		}
 		receipt, err = json.Marshal(out)
-		if err != nil {
-			return storageFailed("encode draft operation receipt")
+		if err != nil || len(receipt) > storydraft.MaxReceiptBytes {
+			return storageFailed("encode bounded draft operation receipt")
 		}
 		_, err = tx.ExecContext(ctx, "INSERT INTO story_draft_operations (kind,scope,request_id,fingerprint,draft_id,result_json) VALUES (?,?,?,?,?,?)",
 			cmd.kind, cmd.scope, cmd.requestID, fingerprint, out.ID, string(receipt))
@@ -202,7 +204,7 @@ func (s *Store) insertStoryDraft(ctx context.Context, tx *sql.Tx) (storydraft.Dr
 	return storydraft.Draft{ID: id, State: storydraft.Active, Version: 1, CreatedAt: millisToTime(now), UpdatedAt: millisToTime(now)}, nil
 }
 
-func (s *Store) mutateStoryDraft(ctx context.Context, tx *sql.Tx, cmd draftCommand) (storydraft.Draft, error) {
+func (s *Store) mutateStoryDraft(ctx context.Context, tx *sql.Tx, cmd draftCommand, encoded []byte) (storydraft.Draft, error) {
 	d, err := scanDraft(tx.QueryRowContext(ctx, "SELECT "+draftColumns+" FROM story_drafts WHERE id=?", cmd.scope))
 	if err != nil {
 		return d, err
@@ -225,10 +227,14 @@ func (s *Store) mutateStoryDraft(ctx context.Context, tx *sql.Tx, cmd draftComma
 				return d, work.NewRepositoryError(work.CodeInvalidInput, "avatar is not available")
 			}
 		}
-		if d.Content == cmd.content {
+		prior, err := storydraft.EncodeContent(d.Content)
+		if err != nil {
+			return d, storageFailed("encode prior story draft")
+		}
+		if bytes.Equal(prior, encoded) {
 			return d, nil
 		}
-		d.Content = cmd.content
+		d.Content = cmd.content.Clone()
 		d.Version++
 	case "discard":
 		d.State = storydraft.Discarded
@@ -251,9 +257,12 @@ func (s *Store) mutateStoryDraft(ctx context.Context, tx *sql.Tx, cmd draftComma
 		d.State, d.WorkID, d.RevisionID = storydraft.Converted, w.ID, rev.ID
 	}
 	d.UpdatedAt = millisToTime(now)
-	data, err := json.Marshal(d.Content)
-	if err != nil {
-		return d, storageFailed("encode story draft")
+	data := encoded
+	if cmd.kind != "save" {
+		data, err = storydraft.EncodeContent(d.Content)
+		if err != nil {
+			return d, storageFailed("encode story draft")
+		}
 	}
 	res, err := tx.ExecContext(ctx, "UPDATE story_drafts SET lifecycle=?,version=?,content_json=?,updated_at=?,work_id=?,revision_id=? WHERE id=? AND lifecycle='active' AND version=?",
 		d.State, d.Version, string(data), now, nullString(d.WorkID), nullString(d.RevisionID), d.ID, cmd.version)

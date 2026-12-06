@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/rynvaro/loreframe/internal/storydraft"
@@ -49,11 +51,41 @@ func (b *draftSaveBody) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	if raw, ok := fields["content"]; ok {
-		if _, err := strictFields(raw, "brief", "title", "characterName", "characterPersona", "opening", "avatarCatalogId"); err != nil {
+		content, err := strictFields(raw, "brief", "title", "characterName", "characterPersona", "opening", "avatarCatalogId", "initialWorldbook")
+		if err != nil {
 			return err
+		}
+		if rawRows, ok := content["initialWorldbook"]; ok {
+			if err := checkInitialEntryShape(rawRows); err != nil {
+				return err
+			}
 		}
 	}
 	return json.Unmarshal(data, (*plain)(b))
+}
+
+// checkInitialEntryShape applies the same strict wire rules to nested fields.
+func checkInitialEntryShape(data json.RawMessage) error {
+	var rows []json.RawMessage
+	if err := json.Unmarshal(data, &rows); err != nil {
+		return err
+	}
+	for _, row := range rows {
+		fields, err := strictFields(row, "keywords", "content")
+		if err != nil {
+			return err
+		}
+		var tokens []json.RawMessage
+		if _, err := decodeStrictField(fields, "keywords", &tokens); err != nil {
+			return err
+		}
+		for _, token := range tokens {
+			if bytes.Equal(bytes.TrimSpace(token), []byte("null")) {
+				return fmt.Errorf("keyword must not be null")
+			}
+		}
+	}
+	return nil
 }
 
 type draftSummary struct {
