@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760" role="img" aria-labelledby="title desc"><title id="title">Contextual page editor</title><desc id="desc">Proposed schematic workspace concept, not a runtime screenshot.</desc><g font-family="Inter, system-ui, sans-serif"><rect x="1" y="1" width="1198" height="758" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+<rect x="2" y="2" width="1196" height="62" rx="12" fill="#fff" stroke="none"/>
+<text x="24" y="38" font-size="22" fill="#263449" font-weight="700" text-anchor="start">Loreframe</text>
+<text x="166" y="38" font-size="16" fill="#64748b" font-weight="400" text-anchor="start">/  The shared apartment</text>
+<text x="756" y="38" font-size="13" fill="#b7791f" font-weight="600" text-anchor="start">Unsaved changes</text>
+<rect x="885" y="14" width="98" height="36" rx="7" fill="#fff" stroke="#cbd5e1"/>
+<text x="934" y="37" font-size="13" fill="#475569" font-weight="600" text-anchor="middle">Versions</text>
+<rect x="993" y="14" width="78" height="36" rx="7" fill="#fff" stroke="#cbd5e1"/>
+<text x="1032" y="37" font-size="13" fill="#475569" font-weight="600" text-anchor="middle">Save</text>
+<rect x="1081" y="14" width="100" height="36" rx="7" fill="#6254d9" stroke="#6254d9"/>
+<text x="1131" y="37" font-size="13" fill="#fff" font-weight="600" text-anchor="middle">Play</text>
+<rect x="2" y="65" width="215" height="692" rx="0" fill="#f1f5f9" stroke="none"/>
+<text x="22" y="94" font-size="12" fill="#8793a5" font-weight="700" text-anchor="start">WORKSPACE</text>
+<text x="25" y="129" font-size="15" fill="#475569" font-weight="600" text-anchor="start">AI Create</text>
+<text x="25" y="189" font-size="15" fill="#475569" font-weight="600" text-anchor="start">Story settings</text>
+<text x="25" y="229" font-size="15" fill="#475569" font-weight="600" text-anchor="start">Characters</text>
+<text x="25" y="261" font-size="15" fill="#475569" font-weight="400" text-anchor="start">  Lin</text>
+<text x="25" y="304" font-size="15" fill="#475569" font-weight="600" text-anchor="start">Pages &amp; scenes</text>
+<text x="25" y="336" font-size="15" fill="#475569" font-weight="400" text-anchor="start">  Messages</text>
+<rect x="12" y="346" width="193" height="34" rx="6" fill="#e3defc" stroke="none"/>
+<text x="25" y="368" font-size="15" fill="#5144bd" font-weight="400" text-anchor="start">  Living room</text>
+<text x="25" y="400" font-size="15" fill="#475569" font-weight="600" text-anchor="start">+ Add page</text>
+<text x="25" y="446" font-size="15" fill="#475569" font-weight="600" text-anchor="start">Worldbook</text>
+<text x="25" y="494" font-size="15" fill="#475569" font-weight="600" text-anchor="start">Advanced settings</text>
+<text x="22" y="725" font-size="13" fill="#64748b" font-weight="600" text-anchor="start">Back to my stories</text>
+<rect x="218" y="65" width="647" height="692" rx="0" fill="#fff" stroke="none"/>
+<text x="242" y="103" font-size="22" fill="#263449" font-weight="700" text-anchor="start">Living room</text>
+<text x="834" y="103" font-size="14" fill="#22734e" font-weight="600" text-anchor="end">Draft preview</text>
+<rect x="242" y="125" width="596" height="379" rx="6" fill="#e8e0d7" stroke="#d4c8b8"/>
+<rect x="623.44" y="159.11" width="149" height="162.97" rx="2" fill="#b6d0e4" stroke="#ad9b85"/>
+<path d="M697.94 159.11V322.08000000000004M623.44 240.595H772.44" stroke="#ad9b85" stroke-width="4"/>
+<rect x="289.68" y="287.97" width="292.04" height="109.91" rx="14" fill="#aba8bf" stroke="none"/>
+<rect x="277.76" y="352.4" width="315.88" height="60.64" rx="8" fill="#9693af" stroke="none"/>
+<ellipse cx="653.24" cy="431.99" rx="149" ry="41.69" fill="#b89b7d"/><ellipse cx="653.24" cy="416.83" rx="149" ry="37.9" fill="#d0b08b"/>
+<rect x="623.44" y="390.3" width="71.52" height="37.9" rx="3" fill="#f2dfbb" stroke="#ba9868"/>
+<rect x="551.9200000000001" y="363.77" width="202.64000000000001" height="87.17" rx="4" fill="#6254d918" stroke="#6254d9" stroke-width="2" stroke-dasharray="6 4"/>
+<text x="653.24" y="352.4" font-size="12" fill="#5144bd" font-weight="600" text-anchor="middle">Selected hotspot</text>
+<rect x="242" y="525" width="143" height="36" rx="7" fill="#fff" stroke="#cbd5e1"/>
+<text x="313.5" y="548" font-size="13" fill="#475569" font-weight="600" text-anchor="middle">Background</text>
+<rect x="396" y="525" width="135" height="36" rx="7" fill="#fff" stroke="#cbd5e1"/>
+<text x="463.5" y="548" font-size="13" fill="#475569" font-weight="600" text-anchor="middle">+ Image</text>
+<rect x="542" y="525" width="135" height="36" rx="7" fill="#fff" stroke="#cbd5e1"/>
+<text x="609.5" y="548" font-size="13" fill="#475569" font-weight="600" text-anchor="middle">+ Text</text>
+<rect x="688" y="525" width="150" height="36" rx="7" fill="#6254d9" stroke="#6254d9"/>
+<text x="763" y="548" font-size="13" fill="#fff" font-weight="600" text-anchor="middle">+ Interaction</text>
+<text x="242" y="600" font-size="16" fill="#263449" font-weight="700" text-anchor="start">Page elements</text>
+<rect x="242" y="615" width="596" height="42" rx="6" fill="#ede9fe" stroke="none"/>
+<text x="257" y="641" font-size="14" fill="#5144bd" font-weight="600" text-anchor="start">Leave supper · hotspot</text>
+<rect x="242" y="664" width="596" height="40" rx="6" fill="#f8fafc" stroke="#dbe1e9"/>
+<text x="257" y="689" font-size="14" fill="#334155" font-weight="400" text-anchor="start">Return to messages · button</text>
+<rect x="866" y="65" width="331" height="692" rx="0" fill="#f8fafc" stroke="none"/>
+<text x="889" y="103" font-size="20" fill="#263449" font-weight="700" text-anchor="start">Interaction</text>
+<text x="890" y="139" font-size="13" fill="#64748b" font-weight="600" text-anchor="start">Label</text>
+<rect x="888" y="149" width="286" height="43" rx="7" fill="#fff" stroke="#cbd5e1"/>
+<text x="901" y="175" font-size="14" fill="#334155" font-weight="400" text-anchor="start">Leave supper</text>
+<text x="890" y="222" font-size="13" fill="#64748b" font-weight="600" text-anchor="start">Trigger</text>
+<rect x="888" y="232" width="286" height="43" rx="7" fill="#fff" stroke="#cbd5e1"/>
+<text x="901" y="258" font-size="14" fill="#334155" font-weight="400" text-anchor="start">Click hotspot</text>
+<text x="890" y="305" font-size="13" fill="#64748b" font-weight="600" text-anchor="start">Behavior</text>
+<rect x="888" y="315" width="286" height="43" rx="7" fill="#fff" stroke="#cbd5e1"/>
+<text x="901" y="341" font-size="14" fill="#334155" font-weight="400" text-anchor="start">Reuse existing action</text>
+<text x="890" y="388" font-size="13" fill="#64748b" font-weight="600" text-anchor="start">Feedback</text>
+<rect x="888" y="398" width="286" height="43" rx="7" fill="#fff" stroke="#cbd5e1"/>
+<text x="901" y="424" font-size="14" fill="#334155" font-weight="400" text-anchor="start">Supper is on the table</text>
+<text x="890" y="495" font-size="13" fill="#64748b" font-weight="600" text-anchor="start">Advanced geometry / conditions</text>
+<rect x="888" y="537" width="286" height="36" rx="7" fill="#fff" stroke="#cbd5e1"/>
+<text x="1031" y="560" font-size="13" fill="#475569" font-weight="600" text-anchor="middle">Ask AI to edit this element</text>
+<text x="890" y="625" font-size="12" fill="#22734e" font-weight="600" text-anchor="start">Action identity stays unchanged</text></g></svg>

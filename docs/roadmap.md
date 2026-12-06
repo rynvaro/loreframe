@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: D1–D8 accepted and merged in PR #1; T01–T13 merged; 13/16 top-level planning IDs complete (T15 and T16 are tracking gates). The maintainer reported combined-main regression passed at b177a06. [D9 product UI refinement](design/product-ui.md) and [D10 frontend refactoring](design/frontend-architecture.md) are proposed for review. T16 precedes T15; T14 remains real-provider and final product acceptance. Milestones are verification gates, not mandatory serial stages. No Axiom Vision expansion is required.
+Status: D1–D8 accepted in PR #1; D9/D10 merged in PR #46. T01–T13, T16 and T15.1–T15.3 are merged at b8549ca. T15 remains open after maintainer usability findings; D9 task-oriented follow-up proposed. T14 remains final real-provider acceptance and delivery. Optional T17 is a design gate, not a delivery dependency.
 
 ## Milestone 0 — design baseline
 
@@ -81,12 +81,12 @@ Gate: author adds a scene and interaction, subsequently moves its binding withou
 
 ## Frontend architecture gate — T16
 
-Tracking issue [T16 / #47](https://github.com/rynvaro/loreframe/issues/47); see [D10](design/frontend-architecture.md). Review PR #46 first. Each child has a separately reviewed PR and combined-main regression.
+Tracking issue [T16 / #47](https://github.com/rynvaro/loreframe/issues/47); see [D10](design/frontend-architecture.md). Review PR #46 first. Each child was separately reviewed and merged; final T16 combined-main regression was reported in PR #59.
 
-- [ ] [T16.1 / #48](https://github.com/rynvaro/loreframe/issues/48) — API and transport boundaries.
-- [ ] [T16.2 / #49](https://github.com/rynvaro/loreframe/issues/49) — Editor domain, draft and head coordinator.
-- [ ] [T16.3 / #50](https://github.com/rynvaro/loreframe/issues/50) — Creator/proposal/history and play-entry lifecycle.
-- [ ] [T16.4 / #51](https://github.com/rynvaro/loreframe/issues/51) — Forms and composition, final behavior-preserving regression.
+- [x] [T16.1 / #48](https://github.com/rynvaro/loreframe/issues/48) — API and transport boundaries.
+- [x] [T16.2 / #49](https://github.com/rynvaro/loreframe/issues/49) — Editor domain, draft and head coordinator.
+- [x] [T16.3 / #50](https://github.com/rynvaro/loreframe/issues/50) — Creator/proposal/history and play-entry lifecycle.
+- [x] [T16.4 / #51](https://github.com/rynvaro/loreframe/issues/51) — Forms and composition, final behavior-preserving regression.
 
 Gate: all children merged and verified, one owner per invariant; T15 may start only after T16 closes.
 
@@ -94,10 +94,21 @@ Gate: all children merged and verified, one owner per invariant; T15 may start o
 
 Related issue: [T15 / #45](https://github.com/rynvaro/loreframe/issues/45). See [D9 design and SVG concepts](design/product-ui.md).
 
-- [ ] [T15.1 / #52](https://github.com/rynvaro/loreframe/issues/52) — Application shell, routes, gallery and localization foundation.
-- [ ] [T15.2 / #53](https://github.com/rynvaro/loreframe/issues/53) — Creator Studio presentation and safe Markdown.
-- [ ] [T15.3 / #54](https://github.com/rynvaro/loreframe/issues/54) — Immersive player, localization completion and integrated visual acceptance.
+- [x] [T15.1 / #52](https://github.com/rynvaro/loreframe/issues/52) — Application shell, routes, gallery and localization foundation.
+- [x] [T15.2 / #53](https://github.com/rynvaro/loreframe/issues/53) — Creator Studio presentation and safe Markdown.
+- [x] [T15.3 / #54](https://github.com/rynvaro/loreframe/issues/54) — Immersive player, localization completion and integrated visual acceptance.
+- [ ] [T15.4 / #62](https://github.com/rynvaro/loreframe/issues/62) — Diagnose actual creator model/tool execution; prepare approved scene art, prove retrieval-grounded creation and same-action local edit in actual preview/play before Studio redesign.
+- [ ] [T15.4a / #68](https://github.com/rynvaro/loreframe/issues/68) — Extensible asset knowledge library: dynamic upload, safe vector generation, style retrieval and selection ([D11](design/asset-library.md)).
+- [ ] [T15.5 / #63](https://github.com/rynvaro/loreframe/issues/63) — AI-first Studio and contextual editing.
+- [ ] [T15.6 / #64](https://github.com/rynvaro/loreframe/issues/64) — Guided operations, contextual preview and inline validation.
+- [ ] [T15.7 / #65](https://github.com/rynvaro/loreframe/issues/65) — Hands-on usability rehearsal and integrated acceptance.
 - [ ] Maintainer visual/usability acceptance and full regression before T14.
+
+PR #61 at reviewed 582c521 reports 256 Vitest, 33 Chromium, Go build/vet/test/race, lint/build and production startup; merged main b8549ca has the same tree. Tests were reported by the implementer, not independently rerun by the reviewer. Actual creator budget exhaustion and manual authoring friction remain unresolved. Review follow-up D9 before #62. First verify the actual rendered scene with approved artwork and actual tool retrieval/proposal evidence; distinguish generation of visual bytes from data-driven composition. #68 follows the early proof with the approved direction of bounded upload, safe vector generation and grounded style choice; no mandatory semantic RAG infrastructure or external image/vision provider. #68 is a chosen product gate prerequisite for T15/T14, not a separate original AC-01–07 mandate. D11 requires explicit host authorization and durable replay/cancellation at registration.
+
+## Optional session continuity — T17
+
+- [ ] [T17 / #66](https://github.com/rynvaro/loreframe/issues/66) — [Design scope](design/session-continuity.md) for creator history/continuation and player save/resume. Decide after T15.7; no mandatory dependency of T14. Current D7 process-local sessions remain unchanged until separately approved implementation.
 
 ## Milestone 5 — end-to-end demo (T14 after T15)
 
@@ -117,8 +128,10 @@ Local verification through reproducible Makefile targets and PR evidence (no Git
 
 The T10 [PR #41](https://github.com/rynvaro/loreframe/pull/41) is merged at [3caffb3](https://github.com/rynvaro/loreframe/commit/3caffb3e7c9b6057bdcfb1ed83298ecaecd70840). Its Git tree was independently verified identical to reviewed head `61fffd7`. The PR reports 513 Go tests, scoped agent/admission/player/httpapi race checks, 95 Vitest tests, 9 Playwright tests, build/vet/lint and 22+9 actual-binary/SQLite/fake-provider startup and restart smoke checks passing. Separately, the maintainer reported on 2026-12-05 that the requested post-merge regression on main `3caffb3` completed without errors: Go build/vet, `go test ./... -count=3`, `go test -race ./...`, lint, production web build, Vitest and Playwright. This is maintainer-reported execution evidence; raw logs were not independently captured and the reviewer did not rerun the commands. Configured real-provider and integrated product acceptance remain T14.
 
-T12 [#43](https://github.com/rynvaro/loreframe/pull/43) and T13 [#44](https://github.com/rynvaro/loreframe/pull/44) are merged. The T13 reviewed and merged trees match; PR reports 213 Vitest and 17 Chromium cases, Go test/vet and build passing. The maintainer reported combined-main regression passed at b177a06; no independent logs or live-provider acceptance. Proceed [T16/#47](https://github.com/rynvaro/loreframe/issues/47) → [T15/#45](https://github.com/rynvaro/loreframe/issues/45) → [T14/#23](https://github.com/rynvaro/loreframe/issues/23). T14 verifies AC-01–07 with real models and actual Creator Studio and Player Experience demo flows. No history compaction or additional infrastructure required.
+T12 [#43](https://github.com/rynvaro/loreframe/pull/43) and T13 [#44](https://github.com/rynvaro/loreframe/pull/44) are merged. The T13 reviewed and merged trees match; PR reports 213 Vitest and 17 Chromium cases, Go test/vet and build passing. The maintainer reported combined-main regression passed at b177a06; no independent logs or live-provider acceptance. Current remaining order: reviewed D9 follow-up → #62 → #68 → #63 → #64 → #65 → [T15/#45](https://github.com/rynvaro/loreframe/issues/45) acceptance → [T14/#23](https://github.com/rynvaro/loreframe/issues/23). T14 verifies AC-01–07 with real models and actual Creator Studio and Player Experience demo flows. No history compaction or additional infrastructure required.
 
 ## Deferred
 
 Durable Axiom Run recovery, generic pause/resume, Context Hook, history compression, RAG, MCP, multiple-agent scheduling, arbitrary UI code, generic expression DSL, multiplayer, auth/billing/hosting, and production observability. Reassess after the first vertical slice. Before public deployment, add authentication, authorization, isolation, security and privacy controls.
+
+Serial merges may reuse full final-head test evidence when reviewed and merged trees and build inputs match. Repeat integrated acceptance at T15/T14 and rerun whenever these conditions fail. No fake-provider substitute for real creator/player acceptance.

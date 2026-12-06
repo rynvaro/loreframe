@@ -106,3 +106,8 @@ Keep internal/agent responsible for creator/dialogue composition, context builde
 | AI-16 | Usage unknown values, configured limits, trace bounds and provider errors are handled faithfully. |
 
 Run deterministic matcher/validator tests, fake-provider Axiom integration tests, race tests and opt-in real-model smoke/acceptance tests. Run combined-main Axiom regression or obtain actual equivalent evidence before declaring the dependency verified. No fabricated successful provider output.
+
+
+## D11 creator asset discovery extension (proposed)
+
+See [D11](asset-library.md) and #68. Add bounded search_assets and explicitly authorized structured vector generation through the same catalog authority. Ordinary Runs have no generate_asset; a user-submitted typed Generate action admits a generation-specific tool set with a host-bound, single-asset grant. Registration checks the grant and active attempt. D11's durable generationOperationId and fingerprint are independent of Run/session identity; replay committed results before invoking the model and reconcile cancellation against the registration transaction. Generation Run does not stage a work proposal; a subsequent ordinary turn uses the asset. Style/category choices are grounded in actual tool outcomes, ordinary completed answers followed by fresh scoped Runs; never auto-apply or suspend a Run. New asset publication is separate from immutable work approval. Existing list/read/propose semantics, terminal candidate verification, and player worldbook/context rules remain unchanged. No embeddings or additional provider required.
