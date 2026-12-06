@@ -40,6 +40,15 @@ func TestCreatorDiagnosticExactStepEdge(t *testing.T) {
 {"op":"upsert_element","pageId":"chat","element":{"id":"go-button","kind":"button","label":"Go","actionId":"go-to-second"}},
 {"op":"upsert_element","pageId":"private-second-page","element":{"id":"return-button","kind":"button","label":"Return","actionId":"go-back"}}]}`}},
 			}
+			// Extend the scripted search by two model turns and fourteen
+			// reads, leaving the rejected candidate immediately before
+			// the new budget edge rather than dropping either edge case.
+			lookups := make([]investigationCall, 7)
+			for i := range lookups {
+				lookups[i] = investigationCall{ToolReadResource, `{"kind":"page","id":"chat"}`}
+			}
+			proposal := groups[len(groups)-1]
+			groups = append(groups[:len(groups)-1], lookups, lookups, proposal)
 			f := &fixtureServer{}
 			f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				raw, _ := io.ReadAll(r.Body)
@@ -91,7 +100,7 @@ func TestCreatorDiagnosticExactStepEdge(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if len(snapshot.Steps) != 16 || f.count() != 5 {
+			if len(snapshot.Steps) != 32 || f.count() != 7 {
 				t.Fatalf("steps=%d model=%d", len(snapshot.Steps), f.count())
 			}
 			m, tl := 0, 0
@@ -102,7 +111,7 @@ func TestCreatorDiagnosticExactStepEdge(t *testing.T) {
 					tl++
 				}
 			}
-			if m != 5 || tl != 11 || snapshot.Steps[14].Failure == nil || snapshot.Steps[15].Failure != nil {
+			if m != 7 || tl != 25 || snapshot.Steps[30].Failure == nil || snapshot.Steps[31].Failure != nil {
 				t.Fatalf("unexpected step classification")
 			}
 			last := snapshot.Transcript[len(snapshot.Transcript)-1]
@@ -114,7 +123,7 @@ func TestCreatorDiagnosticExactStepEdge(t *testing.T) {
 				t.Fatalf("final stop did not complete at exact budget")
 			}
 			var req wireRequest
-			if e := json.Unmarshal(f.body(4), &req); e != nil {
+			if e := json.Unmarshal(f.body(6), &req); e != nil {
 				t.Fatal(e)
 			}
 			if !strings.Contains(req.lastUserText(), base.ID) || strings.Count(req.lastUserText(), "[Host data") != 1 {
@@ -152,9 +161,10 @@ func TestCreatorDiagnosticExactStepEdge(t *testing.T) {
 				lastModel = "tool_unexecuted_at_budget"
 			}
 			for _, want := range []string{
+				"steps=32/32",
 				"last_model=" + lastModel,
 				"6:read_resource:succeeded:kind=page:scope=false:filter=false:total=1:cut=false:repeat_lookup",
-				"15:propose_changes:failed:tool_error:candidate_validation:ops=5.upsert_page+upsert_action+upsert_action+upsert_element+upsert_element:validation=invalid_element.chat_character.opening_character_mismatch",
+				"31:propose_changes:failed:tool_error:candidate_validation:ops=5.upsert_page+upsert_action+upsert_action+upsert_element+upsert_element:validation=invalid_element.chat_character.opening_character_mismatch",
 			} {
 				if !strings.Contains(summary, want) {
 					t.Fatalf("summary %q missing %q", summary, want)
@@ -165,7 +175,7 @@ func TestCreatorDiagnosticExactStepEdge(t *testing.T) {
 					t.Fatalf("private value leaked: %s", value)
 				}
 			}
-			t.Logf("five provider requests, sixteen steps, complete ordered groups, corrected request=%t terminal=%s", correctiveCall, snapshot.Status)
+			t.Logf("seven provider requests, thirty-two steps, complete ordered groups, corrected request=%t terminal=%s", correctiveCall, snapshot.Status)
 		})
 	}
 }
