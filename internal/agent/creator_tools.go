@@ -225,7 +225,8 @@ type creatorStaging struct {
 	// produced, against MaxCreatorRunToolResultBytes. It bounds
 	// what the Run retains through many small results, not just
 	// one large one.
-	resultBytes int
+	resultBytes         int
+	proposalDiagnostics *creatorProposalDiagnostics
 }
 
 // accountResult records n produced result bytes and reports whether
@@ -338,12 +339,14 @@ type listResourcesExecutor struct {
 	staging *creatorStaging
 }
 
+type creatorListArgs struct {
+	Kind   string `json:"kind"`
+	PageID string `json:"pageId"`
+	Filter string `json:"filter"`
+}
+
 func (e listResourcesExecutor) Execute(ctx context.Context, call domain.ToolCall) (string, error) {
-	var args struct {
-		Kind   string `json:"kind"`
-		PageID string `json:"pageId"`
-		Filter string `json:"filter"`
-	}
+	var args creatorListArgs
 	if err := decodeToolArgs(call, &args); err != nil {
 		return "", &tool.PublicError{Message: "list_resources arguments are invalid"}
 	}
@@ -496,12 +499,14 @@ type readResourceExecutor struct {
 	staging *creatorStaging
 }
 
+type creatorReadArgs struct {
+	Kind         string `json:"kind"`
+	ID           string `json:"id"`
+	ParentPageID string `json:"parentPageId"`
+}
+
 func (e readResourceExecutor) Execute(ctx context.Context, call domain.ToolCall) (string, error) {
-	var args struct {
-		Kind         string `json:"kind"`
-		ID           string `json:"id"`
-		ParentPageID string `json:"parentPageId"`
-	}
+	var args creatorReadArgs
 	if err := decodeToolArgs(call, &args); err != nil {
 		return "", &tool.PublicError{Message: "read_resource arguments are invalid"}
 	}
@@ -652,6 +657,11 @@ type proposeChangesExecutor struct {
 }
 
 func (e proposeChangesExecutor) Execute(ctx context.Context, call domain.ToolCall) (string, error) {
+	var note *creatorProposalDiagnostic
+	if recorder := e.staging.proposalDiagnostics; recorder != nil {
+		note = &creatorProposalDiagnostic{callID: call.ID}
+		defer func() { recorder.record(*note) }()
+	}
 	var args struct {
 		Operations json.RawMessage `json:"operations"`
 	}
@@ -670,18 +680,35 @@ func (e proposeChangesExecutor) Execute(ctx context.Context, call domain.ToolCal
 	attempt := st.attempts
 
 	ops, err := work.DecodeOperations(args.Operations)
+	if note != nil {
+		if err == nil {
+			note.decoded(ops)
+		} else {
+			note.classifyInput(args.Operations)
+		}
+		note.rejected(err)
+	}
 	if err != nil {
 		return "", publicRejection(err)
 	}
 	cand, err := work.ApplyBatch(st.base, ops, st.catalog)
 	if err != nil {
+		if note != nil {
+			note.rejected(err)
+		}
 		return "", publicRejection(err)
 	}
 	if err := work.Validate(cand, st.catalog); err != nil {
+		if note != nil {
+			note.rejected(err)
+		}
 		return "", publicRejection(err)
 	}
 	diff, err := work.ComputeDiff(st.base, cand)
 	if err != nil {
+		if note != nil {
+			note.rejected(err)
+		}
 		return "", publicRejection(err)
 	}
 	id := fmt.Sprintf("cand-%d", attempt)

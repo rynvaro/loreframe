@@ -37,8 +37,8 @@ func TestCreatorDiagnosticsReportsActionableRejection(t *testing.T) {
 func TestCreatorDiagnosticsRedactsUnknownToolAndRepeatedLookup(t *testing.T) {
 	snapshot := domain.RunSnapshot{
 		Transcript: []domain.Message{{ModelStepID: "private-step", ToolCalls: []domain.ToolCall{
-			{ID: "a", Name: ToolListResources, Arguments: "secret-argument"},
-			{ID: "b", Name: ToolListResources, Arguments: "secret-argument"},
+			{ID: "a", Name: ToolListResources, Arguments: `{"kind":"page","filter":"secret-argument"}`},
+			{ID: "b", Name: ToolListResources, Arguments: `{"kind":"page","filter":"secret-argument"}`},
 			{ID: "c", Name: "secret-unregistered-tool"},
 			{ID: "d", Name: ToolProposeChanges},
 		}}, {ToolResult: &domain.ToolResult{ModelStepID: "private-step", CallID: "d", Failure: &domain.RunError{
@@ -51,8 +51,8 @@ func TestCreatorDiagnosticsRedactsUnknownToolAndRepeatedLookup(t *testing.T) {
 			{Ordinal: 4, ModelStepID: "private-step", ToolCallID: "d", Kind: domain.StepKindTool, Status: "failed"},
 		},
 	}
-	line := creatorDiagnosticLine(snapshot, nil, nil)
-	want := "1:list_resources:succeeded,2:list_resources:succeeded:repeat_lookup,3:unknown_tool:failed,4:propose_changes:failed:tool_error:candidate_reference"
+	line := creatorDiagnosticLine(snapshot, nil, nil, nil)
+	want := "1:list_resources:succeeded:kind=page:scope=false:filter=true:total=unknown:cut=unknown,2:list_resources:succeeded:kind=page:scope=false:filter=true:total=unknown:cut=unknown:repeat_lookup,3:unknown_tool:failed,4:propose_changes:failed:tool_error:candidate_reference:ops=unknown"
 	if !strings.HasSuffix(line, want) || strings.Contains(line, "secret") || strings.Contains(line, "private-step") {
 		t.Fatalf("unexpected diagnostic line: %q", line)
 	}
