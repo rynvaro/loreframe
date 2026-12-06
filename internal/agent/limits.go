@@ -153,7 +153,7 @@ const (
 	DefaultDialogueReconcileTimeout = 60 * time.Second
 	// CreatorMaxSteps bounds one creator Run, which may iterate over
 	// scoped tools.
-	CreatorMaxSteps = 16
+	CreatorMaxSteps = 32
 	// RunTimeout bounds one Run; InvocationTimeout bounds a single
 	// model or tool invocation inside it.
 	RunTimeout        = 120 * time.Second

@@ -21,7 +21,7 @@ func TestCreatorDiagnosticsReportsActionableRejection(t *testing.T) {
 	if out.Kind != CreatorOutcomeProposalSaved || len(summaries) != 1 {
 		t.Fatalf("outcome=%s, summaries=%d", out.Kind, len(summaries))
 	}
-	for _, token := range []string{"CREATOR_DIAG run=" + string(out.Ref.RunID), "steps=5/16", "outcome=proposal_saved",
+	for _, token := range []string{"CREATOR_DIAG run=" + string(out.Ref.RunID), "steps=5/32", "outcome=proposal_saved",
 		"2:propose_changes:failed:tool_error:missing_operation_id", "4:propose_changes:succeeded"} {
 		if !strings.Contains(summaries[0], token) {
 			t.Errorf("summary %q missing %q", summaries[0], token)
