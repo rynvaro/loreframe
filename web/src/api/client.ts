@@ -1,3 +1,5 @@
+import { draftGenerationPath, storyDraftPath, storyDraftsPath,
+  type StoryDraft, type StoryDraftGeneration, type StoryDraftSummary } from "./story-drafts";
 // One same-origin API facade for both authored works and play. Endpoint
 // validators stay here; transport does not own domain or retry policy.
 import { ApiError } from "./errors";
@@ -122,11 +124,71 @@ export function workAssetImageURL(workId: string, catalogId: string): string {
   return `${assetLibraryBase(workId)}/items/${encodeURIComponent(catalogId)}/image`;
 }
 
+function isStoryDraftContent(v: unknown): boolean {
+  if (!isRecord(v) || !["brief", "title", "characterName", "characterPersona", "opening"].every(k => hasString(v, k))) return false;
+  if (v.avatarCatalogId !== undefined && !hasString(v, "avatarCatalogId")) return false;
+  return v.initialWorldbook === undefined || (Array.isArray(v.initialWorldbook) &&
+    v.initialWorldbook.every(row => isRecord(row) && hasString(row, "content") &&
+      (row.keywords === undefined || (Array.isArray(row.keywords) && row.keywords.every(k => typeof k === "string")))));
+}
+
+function isStoryDraft(v: unknown, draftId?: string): boolean {
+  if (!isRecord(v) || !hasString(v, "draftId") || (draftId && v.draftId !== draftId) ||
+      !Number.isSafeInteger(v.version) || !isStoryDraftContent(v.content)) return false;
+  return v.state === "active" || v.state === "discarded" ||
+    (v.state === "converted" && hasString(v, "workId") && hasString(v, "revisionId"));
+}
+
+function isStoryDraftGeneration(v: unknown, draftId: string, requestId: string): boolean {
+  if (!isRecord(v) || v.draftId !== draftId || v.requestId !== requestId ||
+      typeof v.includeInitialWorldbook !== "boolean" || !Number.isSafeInteger(v.expectedVersion)) return false;
+  switch (v.status) {
+    case "pending": return isRecord(v.resumeIntent) && hasString(v.resumeIntent, "brief") &&
+      v.resumeIntent.expectedVersion === v.expectedVersion && v.resumeIntent.includeInitialWorldbook === v.includeInitialWorldbook;
+    case "succeeded": return Number.isSafeInteger(v.publishedVersion);
+    case "stale": return isStoryDraftContent(v.suggestion);
+    case "failed": case "cancelled": return true;
+    default: return false;
+  }
+}
+
 export class LoreFrameClient {
   private readonly transport: ApiTransport;
 
   constructor(fetchFn?: FetchFn) {
     this.transport = new ApiTransport(fetchFn);
+  }
+
+  listStoryDrafts(): Promise<{ items: StoryDraftSummary[] }> {
+    return this.transport.send(null, "GET", storyDraftsPath, undefined, {
+      validate: v => isRecord(v) && Array.isArray(v.items) &&
+        v.items.every(item => isRecord(item) && hasString(item, "draftId") &&
+          hasString(item, "title") && Number.isSafeInteger(item.version)),
+    });
+  }
+
+  readStoryDraft(draftId: string): Promise<StoryDraft> {
+    return this.transport.send(null, "GET", storyDraftPath(draftId), undefined, {
+      validate: v => isStoryDraft(v, draftId),
+    });
+  }
+
+  writeStoryDraft(frozen: FrozenRequest, draftId?: string, state: StoryDraft["state"] = "active"): Promise<StoryDraft> {
+    return this.transport.send(frozen, frozen.method, frozen.url, frozen.body, {
+      validate: v => isStoryDraft(v, draftId) && isRecord(v) && v.state === state,
+    });
+  }
+
+  readStoryDraftGeneration(draftId: string, requestId: string): Promise<StoryDraftGeneration> {
+    return this.transport.send(null, "GET", draftGenerationPath(draftId, requestId), undefined, {
+      validate: v => isStoryDraftGeneration(v, draftId, requestId),
+    });
+  }
+
+  writeStoryDraftGeneration(draftId: string, frozen: FrozenRequest): Promise<StoryDraftGeneration> {
+    return this.transport.send(frozen, frozen.method, frozen.url, frozen.body, {
+      validate: v => isStoryDraftGeneration(v, draftId, frozen.requestId),
+    });
   }
 
   // -- works -------------------------------------------------------------

@@ -77,7 +77,21 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             return
         tools = [item.get("function", {}).get("name") for item in request.get("tools", [])]
-        if tools == ["generate_asset"]:
+        if tools == ["stage_story_draft"]:
+            if last_message.get("role") == "tool":
+                payload = text_answer("Draft staged.")
+            else:
+                spec = json.loads(user_text)
+                fields = {"title": "The Low Tide", "characterName": "Mira",
+                          "characterPersona": "A guide", "opening": "Welcome to the coast."}
+                if "Optionally stage" in str(messages[0].get("content", "")):
+                    fields["initialWorldbook"] = [{"keywords": ["lighthouse", "灯塔"],
+                                                   "content": "Low tide reveals a hidden door."}]
+                if spec["brief"] == "Fixture: no draft.":
+                    payload = text_answer("No tool called.")
+                else:
+                    payload = tool_call_answer("init_story", "stage_story_draft", fields)
+        elif tools == ["generate_asset"]:
             if last_message.get("role") == "tool":
                 payload = text_answer("Drawing submitted.")
             else:
@@ -123,6 +137,9 @@ class Handler(BaseHTTPRequestHandler):
                     {"op": "upsert_element", "pageId": "chat", "element": {
                         "id": "go_beach", "kind": "button", "label": "Go to beach", "actionId": "go_beach"}},
                 ]})
+        elif user_text.startswith(("Where is the lighthouse?", "What is the weather?")):
+            payload = text_answer("The worldbook reached the model." if "Low tide reveals a hidden door." in body
+                                  else "This turn has no worldbook entry.")
         elif "candidateId" in body:
             payload = text_answer("Proposed.")
         elif "creator propose page" in body:

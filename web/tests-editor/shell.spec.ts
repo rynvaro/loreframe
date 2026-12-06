@@ -18,6 +18,8 @@ test("creation deep link is read-only; pending and lost create protect history a
   await page.getByRole("link", { name: "Create a story" }).click();
   await expect(page).toHaveURL(/\/studio\/new$/);
   await page.reload();
+  await expect(page.getByRole("heading", { name: "Start a story" })).toBeVisible();
+  await page.getByRole("link", { name: "Create directly without a draft" }).click();
   await expect(page.getByRole("heading", { name: "Create a work" })).toBeVisible();
   expect(writes).toHaveLength(0);
 
@@ -38,13 +40,13 @@ test("creation deep link is read-only; pending and lost create protect history a
     await received;
     await page.getByRole("link", { name: "Assets", exact: true }).click();
     await expect(page.getByRole("alert")).toContainText("pending or unknown creation");
-    await expect(page).toHaveURL(/\/studio\/new$/);
+    await expect(page).toHaveURL(/\/studio\/new\/manual$/);
   } finally { finish(); }
 
   await expect(page.getByRole("button", { name: "Retry with the same request" })).toBeVisible();
   await page.evaluate(() => history.back());
   await expect(page.getByRole("alert").filter({ hasText: "pending or unknown creation" })).toBeVisible();
-  await expect(page).toHaveURL(/\/studio\/new$/);
+  await expect(page).toHaveURL(/\/studio\/new\/manual$/);
   await page.getByRole("button", { name: "Retry with the same request" }).click();
   await expect(page).toHaveURL(/\/studio\/works\//);
   await expect(page.getByRole("heading", { name: "A guarded opening" })).toBeVisible();
@@ -152,7 +154,7 @@ for (const [width, height, lang, theme] of [
       ["studio", "/studio", title],
       ["entry", `/play/${workId}`, title],
       ["assets", "/assets", "bookshop_v1"],
-      ["new", "/studio/new", lang === "en-US" ? "Create a work" : "创建故事"],
+      ["new", "/studio/new", lang === "en-US" ? "Start a story" : "开始一个故事"],
     ] as const) {
       await page.goto(path);
       if (name === "play") await revealWorkLink(page, `/play/${workId}`);
