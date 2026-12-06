@@ -24,11 +24,12 @@ func repoCatalog(t *testing.T) *Catalog {
 
 func TestLoadRepoCatalog(t *testing.T) {
 	c := repoCatalog(t)
-	if c.Len() != 2 {
-		t.Errorf("Len() = %d, want 2", c.Len())
+	if c.Len() != 4 {
+		t.Errorf("Len() = %d, want 4", c.Len())
 	}
-	if got := c.IDs(); len(got) != 2 || got[0] != "bookshop_v1" || got[1] != "parcel_v1" {
-		t.Errorf("IDs() = %v, want [bookshop_v1 parcel_v1]", got)
+	wantIDs := []string{"bookshop_v1", "living_room_v1", "parcel_v1", "supper_v1"}
+	if got := c.IDs(); strings.Join(got, ",") != strings.Join(wantIDs, ",") {
+		t.Errorf("IDs() = %v, want %v", got, wantIDs)
 	}
 	shop, ok := c.Entry("bookshop_v1")
 	if !ok {
@@ -62,6 +63,22 @@ func TestLoadRepoCatalog(t *testing.T) {
 	}
 	if _, err := c.Resolve("missing"); err == nil {
 		t.Error("Resolve(missing) = nil error, want error")
+	}
+}
+
+func TestRepoCatalogEveningLivingRoom(t *testing.T) {
+	c := repoCatalog(t)
+	room, ok := c.Entry("living_room_v1")
+	if !ok || room.Width != 1500 || room.Height != 1000 || room.AspectRatio != 1.5 {
+		t.Fatalf("living room = %+v, want 1500x1000 (3:2)", room)
+	}
+	table := work.Rect{X: 0.39, Y: 0.66, Width: 0.22, Height: 0.10}
+	if got := room.Anchors["table"]; got != table {
+		t.Errorf("table anchor = %+v, want %+v", got, table)
+	}
+	supper, ok := c.Entry("supper_v1")
+	if !ok || supper.Width != 360 || supper.Height != 240 || supper.AspectRatio != 1.5 || len(supper.Anchors) != 0 {
+		t.Fatalf("supper = %+v, want 360x240 (3:2) without placement anchors", supper)
 	}
 }
 
