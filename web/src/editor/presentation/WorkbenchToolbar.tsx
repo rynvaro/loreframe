@@ -1,3 +1,4 @@
+import { ArrowLeft, History, Play, Save } from "lucide-react";
 import { useStudioText } from "../studio-copy";
 import type { WorkSummary } from "../../api";
 
@@ -19,70 +20,56 @@ interface ToolbarProps {
   onLibrary: () => void;
   onHistory: () => void;
   onPlay: () => void;
+  onPreview: () => void;
   playBlocked: boolean;
+  viewBlocked: boolean;
+  versionsActive: boolean;
 }
 
-export function WorkbenchToolbar({
-  works, openWorkId, openTitle, workSelectionBlocked, hasHead, dirty, isSaved, saving, saveBlocked, discardBlocked,
-  onSwitchWork, onNewWork, onSave, onDiscard, onLibrary, onHistory, onPlay, playBlocked,
-}: ToolbarProps) {
+export function WorkbenchToolbar(props: ToolbarProps) {
+  const { works, openWorkId, openTitle, workSelectionBlocked, hasHead, dirty, isSaved, saving, saveBlocked, discardBlocked,
+    onSwitchWork, onNewWork, onSave, onDiscard, onLibrary, onHistory, onPlay, onPreview, playBlocked, viewBlocked, versionsActive } = props;
   const t = useStudioText();
-  return (
-    <>
-      <label htmlFor="work-select">{t("Work:")} </label>
-      <select
-        id="work-select"
-        value={openWorkId ?? ""}
-        disabled={workSelectionBlocked}
-        onChange={(event) => {
-          if (event.target.value) onSwitchWork(event.target.value);
-        }}
-      >
-        <option value="">{t("Select a work")}</option>
-        {openWorkId && openTitle && !works.some(work => work.workId === openWorkId)
-          ? <option value={openWorkId}>{openTitle}</option> : null}
-        {works.map((work) => (
-          <option key={work.workId} value={work.workId}>
-            {work.title}
-          </option>
-        ))}
-      </select>{" "}
-      <button
-        type="button"
-        className="ed-button"
-        disabled={workSelectionBlocked}
-        onClick={onNewWork}
-      >
-        {t("New work")}
+  const workSelector = <>
+    <label htmlFor="work-select">{t("Work:")} </label>
+    <select id="work-select" value={openWorkId ?? ""} disabled={workSelectionBlocked}
+      onChange={event => { if (event.target.value) onSwitchWork(event.target.value); }}>
+      <option value="">{t("Select a work")}</option>
+      {openWorkId && openTitle && !works.some(work => work.workId === openWorkId)
+        ? <option value={openWorkId}>{openTitle}</option> : null}
+      {works.map(work => <option key={work.workId} value={work.workId}>{work.title}</option>)}
+    </select>
+    <button type="button" className="ed-button" disabled={workSelectionBlocked} onClick={onNewWork}>{t("New work")}</button>
+  </>;
+  if (!hasHead) return workSelector;
+  return <div className="studio-work-header">
+    <button type="button" className="ed-button studio-return" onClick={onLibrary} disabled={workSelectionBlocked}>
+      <ArrowLeft aria-hidden size={16} /> {t("My stories")}
+    </button>
+    <div className="studio-work-identity">
+      <h2>{openTitle}</h2>
+      {dirty ? <span className="ed-dirty">{t("● Unsaved edits")}</span> :
+        isSaved ? <span className="studio-saved">{t("● Saved")}</span> : null}
+    </div>
+    <div className="studio-work-actions">
+      <button type="button" className="ed-button" aria-pressed={versionsActive} disabled={viewBlocked} onClick={onHistory}>
+        <History aria-hidden size={16} /> {t("Versions")}
       </button>
-      {hasHead ? (
-        <>
-          <button
-            type="button"
-            className="ed-button ed-button-primary"
-            disabled={saveBlocked}
-            onClick={onSave}
-          >
-            {t(saving ? "Saving…" : "Save")}
-          </button>
-          <button
-            type="button"
-            className="ed-button"
-            disabled={discardBlocked}
-            onClick={onDiscard}
-          >
-            {t("Discard")}
-          </button>
-          {dirty ? <span className="ed-dirty">{t("● Unsaved edits")}</span> :
-            isSaved ? <span className="studio-saved">{t("● Saved")}</span> : null}
-          <button type="button" className="ed-button" onClick={onLibrary} disabled={workSelectionBlocked}>
-            {t("My stories")}
-          </button>
-          <button type="button" className="ed-button" onClick={onHistory}>{t("History")}</button>
-          <button type="button" className="ed-button studio-play-action" onClick={onPlay}
-            title={t("Show how the saved story plays.")} disabled={playBlocked}>{t("Play story")}</button>
-        </>
-      ) : null}
-    </>
-  );
+      <button type="button" className="ed-button ed-button-primary" disabled={saveBlocked} onClick={onSave}>
+        <Save aria-hidden size={16} /> {t(saving ? "Saving…" : "Save")}
+      </button>
+      <button type="button" className="ed-button studio-play-action" onClick={onPlay}
+        title={t("Show how the saved story plays.")} disabled={playBlocked}>
+        <Play aria-hidden size={16} /> {t("Play saved")}
+      </button>
+      <details className="studio-work-tools">
+        <summary>{t("Work tools")}</summary>
+        <div className="studio-work-tools-body">
+          {workSelector}
+          <button type="button" className="ed-button" disabled={viewBlocked} onClick={onPreview}>{t("Preview")}</button>
+          <button type="button" className="ed-button" disabled={discardBlocked} onClick={onDiscard}>{t("Discard")}</button>
+        </div>
+      </details>
+    </div>
+  </div>;
 }

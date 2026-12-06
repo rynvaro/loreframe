@@ -1,3 +1,4 @@
+import { actionChoiceLabels, namedResource } from "../resource-selection";
 import { useStudioText } from "../studio-copy";
 import type { Action, AssetRef, AssetSummary, Character, ElementKind, Layout, Variable, WorkDefinition, WorkElement } from "../../api";
 import { isRawNumber, type RawNumber } from "../operations";
@@ -74,7 +75,7 @@ export function PageForm({
               .sort()
               .map((id) => (
                 <option key={id} value={id}>
-                  {characters[id].name} ({id})
+                  {namedResource(characters, id, character => character.name, t("Unnamed character"), t)}
                 </option>
               ))}
           </select>
@@ -112,6 +113,7 @@ export function ElementForm({
   element,
   pageLayout,
   actions,
+  pages,
   assetRefs,
   assets,
   variables,
@@ -122,6 +124,7 @@ export function ElementForm({
   element: WorkElement;
   pageLayout: "chat" | "scene";
   actions: Record<string, Action>;
+  pages: WorkDefinition["pages"];
   assetRefs: Record<string, AssetRef>;
   assets: AssetSummary[];
   variables: Record<string, Variable>;
@@ -130,6 +133,7 @@ export function ElementForm({
   onValidityChange?: ValidityReport;
 }) {
   const t = useStudioText();
+  const actionLabels = actionChoiceLabels(actions, pages, t);
   const setRect = (patch: Partial<Record<"x" | "y" | "width" | "height", RawNumber>>) => {
     const current = element.rect ?? { x: 0, y: 0, width: 0.1, height: 0.1 };
     const next = { ...current, ...patch } as unknown as WorkElement["rect"];
@@ -217,7 +221,7 @@ export function ElementForm({
                 .sort()
                 .map((id) => (
                   <option key={id} value={id}>
-                    {id}
+                    {actionLabels[id]}
                   </option>
                 ))}
             </select>

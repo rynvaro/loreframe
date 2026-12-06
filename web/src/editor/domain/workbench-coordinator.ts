@@ -1,5 +1,5 @@
 import {
-  describeApiError, type AssetSummary, type FrozenRequest, type LoreFrameClient,
+  describeApiError, type AssetSummary, type ElementKind, type FrozenRequest, type LoreFrameClient,
 } from "../../api";
 import type { Operation } from "../operations";
 import type { AddKind, ResourceSelection } from "./editor-contracts";
@@ -234,14 +234,14 @@ export class WorkbenchCoordinator {
     });
   };
 
-  addResource = (assets: readonly AssetSummary[], kind: AddKind, pageId?: string) => {
+  addResource = (assets: readonly AssetSummary[], kind: AddKind, pageId?: string, elementKind?: ElementKind) => {
     const { workingDefinition, formInvalid, editsBlocked } = this.state;
     if (!workingDefinition || editsBlocked) return;
     if (formInvalid) {
       this.setError("Fix the invalid field value, or discard the form, before adding a resource.");
       return;
     }
-    const resource = makeResource(workingDefinition, assets, kind, pageId);
+    const resource = makeResource(workingDefinition, assets, kind, pageId, elementKind);
     if (resource) {
       this.change({ ...editDraft(this.state, resource.operation), selection: resource.selection, notice: null });
     }

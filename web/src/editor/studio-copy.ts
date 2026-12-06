@@ -25,6 +25,16 @@ export function studioOperation(t: StudioText, op: HeadOperation): string {
   }
 }
 
+export function proposalLifecycleLabel(status: string, t: StudioText): string {
+  switch (status) {
+    case "pending": return t("Pending approval");
+    case "applied": return t("Applied");
+    case "rejected": return t("Rejected");
+    case "conflicted": return t("Conflicted");
+    default: return t("Status unavailable");
+  }
+}
+
 type Values = Record<string, string>;
 type Template = [RegExp, string, (match: RegExpExecArray, t: StudioText) => Values];
 const id = (match: RegExpExecArray): Values => ({ id: match[1] });

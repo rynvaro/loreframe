@@ -43,19 +43,19 @@ test("Studio opens a real story card by keyboard and starts only the saved head 
   await capture(page, "studio-editor-desktop");
 
   expect(posts).toHaveLength(0);
-  await page.getByRole("button", { name: "Play story", exact: true }).press("Enter");
+  await page.getByRole("button", { name: "Play saved", exact: true }).press("Enter");
   const session = page.getByText(/Play session .*dialogue session/);
   await expect(session).toBeVisible();
   expect(posts).toHaveLength(1);
   expect(JSON.parse(posts[0])).toMatchObject({ workId, revisionId });
-  await page.getByRole("button", { name: "Play story", exact: true }).click();
+  await page.getByRole("button", { name: "Play saved", exact: true }).click();
   await expect(session).toBeVisible();
   expect(posts).toHaveLength(1);
   await page.getByRole("button", { name: "Close play session" }).click();
   await expect(session).toHaveCount(0);
 
   await page.getByRole("textbox", { name: "Title", exact: true }).fill("The Saved Bookshop");
-  await page.getByRole("button", { name: "Play story", exact: true }).click();
+  await page.getByRole("button", { name: "Play saved", exact: true }).click();
   await page.getByRole("button", { name: "Save and continue" }).click();
   await expect(session).toBeVisible();
   const latest = await request.get(`/api/works/${workId}`).then(response => response.json());
@@ -150,7 +150,7 @@ test("Studio localizes invalid numeric and JSON input without changing the draft
   expect(edited.ok(), await edited.text()).toBeTruthy();
   await page.goto("/studio");
   await openStudioWork(page, workId);
-  await page.locator("summary").filter({ hasText: "Advanced" }).click();
+  await page.getByRole("button", { name: "Advanced", exact: true }).click();
   await page.getByRole("button", { name: "counter (integer)", exact: true }).click();
   await page.getByRole("textbox", { name: "Default (JSON literal)", exact: true }).fill("1.25");
   await expect(page.getByText("expected a safe integer, got 1.25", { exact: true })).toBeVisible();
@@ -179,7 +179,7 @@ test("Studio asks about leaving a pending play entry in the current locale", asy
     await hold;
     await route.fulfill({ response });
   }, { times: 1 });
-  await page.getByRole("button", { name: "Play story", exact: true }).click();
+  await page.getByRole("button", { name: "Play saved", exact: true }).click();
   await pending;
   try {
     await choosePreference(page, "Language", "zh-CN");

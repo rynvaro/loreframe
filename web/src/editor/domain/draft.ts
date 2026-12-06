@@ -1,4 +1,4 @@
-import { freezeRaw, newRequestId, type AssetSummary, type FrozenRequest, type RevisionDetail, type WorkDefinition } from "../../api";
+import { freezeRaw, newRequestId, type AssetSummary, type ElementKind, type FrozenRequest, type RevisionDetail, type WorkDefinition } from "../../api";
 import {
   applyOperations, buildManualSaveBody, serializeOperations, newResourceId, removeElementOp,
   upsertActionOp, upsertAssetOp, upsertCharacterOp, upsertElementOp, upsertPageOp,
@@ -116,7 +116,7 @@ export function removeDraftElement(source: DraftSource, pageId: string, elementI
 }
 
 export function makeResource(
-  definition: WorkDefinition, assets: readonly AssetSummary[], kind: AddKind, pageId?: string,
+  definition: WorkDefinition, assets: readonly AssetSummary[], kind: AddKind, pageId?: string, elementKind: ElementKind = "text",
 ): { operation: Operation; selection: ResourceSelection } | null {
   switch (kind) {
     case "character": {
@@ -130,9 +130,12 @@ export function makeResource(
       }), selection: { kind, id } };
     }
     case "element": {
-      if (!pageId) return null;
+      if (!pageId || !definition.pages[pageId]) return null;
       const id = newResourceId("element");
-      return { operation: upsertElementOp(pageId, { id, kind: "text", text: "New text" }), selection: { kind, pageId, id } };
+      // Create an editable draft element, without inventing an asset, action or verified position.
+      const element = elementKind === "text" ? { id, kind: "text" as const, text: "New text" } :
+        elementKind === "button" ? { id, kind: "button" as const, label: "New interaction" } : { id, kind: elementKind };
+      return { operation: upsertElementOp(pageId, element), selection: { kind, pageId, id } };
     }
     case "action": {
       const id = newResourceId("action");

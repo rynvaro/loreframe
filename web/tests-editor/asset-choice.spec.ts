@@ -123,7 +123,7 @@ test("Studio sends verified choices from the live conversation and keeps the wor
 test("Studio scopes the manual picker to its work and keeps selection in the draft", async ({ page, request }) => {
   const { workId, revisionId, blue } = await seedChoices(page, request);
   await page.goto(`/studio/works/${workId}`);
-  await page.locator("summary").filter({ hasText: "Advanced" }).click();
+  await page.getByRole("button", { name: "Advanced", exact: true }).click();
   await page.getByRole("button", { name: "Add asset", exact: true }).click();
   const assets = page.getByRole("region", { name: "Choose an image", exact: true });
   await assets.getByRole("button", { name: "Story library", exact: true }).click();

@@ -1,4 +1,4 @@
-import { contextualSelectionLabel } from "./resource-selection";
+import { actionChoiceLabels, contextualSelectionLabel } from "./resource-selection";
 import { useStudioText } from "./studio-copy";
 // Resource explorer (D5 section 1): locate and modify existing
 // resources, not merely generate new works. Groups are the authored
@@ -16,6 +16,7 @@ export type { AddKind } from "./domain/editor-contracts";
 export interface ResourceNavProps {
   definition: WorkDefinition;
   selection: ResourceSelection | null;
+  onAdvanced?: () => void;
   onSelect: (selection: ResourceSelection) => void;
   onAdd: (kind: AddKind, pageId?: string) => void;
 }
@@ -73,6 +74,7 @@ export function ResourceNav({
   selection,
   onSelect,
   onAdd,
+  onAdvanced,
 }: ResourceNavProps) {
   const t = useStudioText();
   const label = (item: ResourceSelection) => contextualSelectionLabel(item, definition, t);
@@ -134,37 +136,6 @@ export function ResourceNav({
         onClick={() => onAdd("page")}
       >
         {t("Add page")}</button>
-      {sorted(Object.keys(definition.pages)).map((pageId) => (
-        <div key={pageId}>
-          <p className="ed-nav-kind">
-            {t("Elements —") + " "}{label({ kind: "page", id: pageId })}
-          </p>
-          <ul className="ed-nav-list">
-            {definition.pages[pageId].elements.map((element) => (
-              <Item
-                key={element.id}
-                label={label({ kind: "element", id: element.id, pageId })}
-                selected={isSelected(selection, {
-                  kind: "element",
-                  pageId,
-                  id: element.id,
-                })}
-                onSelect={() =>
-                  onSelect({ kind: "element", pageId, id: element.id })
-                }
-              />
-            ))}
-          </ul>
-          <button
-            type="button"
-            className="ed-button"
-            onClick={() => onAdd("element", pageId)}
-          >
-            {t("Add element to") + " "}{label({ kind: "page", id: pageId })}
-          </button>
-        </div>
-      ))}
-
       <p className="ed-nav-kind">{t("Worldbook")}</p>
       <ul className="ed-nav-list">
         {sorted(Object.keys(definition.worldbook)).map((id) => (
@@ -183,14 +154,25 @@ export function ResourceNav({
       >
         {t("Add worldbook entry")}</button>
 
-      <details className="studio-advanced">
-        <summary>{t("Advanced")}</summary>
+      <button type="button" className="ed-button studio-advanced-entry" onClick={onAdvanced}>{t("Advanced")}</button>
+    </div>
+  );
+}
+
+export function AdvancedResources({ definition, selection, onSelect, onAdd }: ResourceNavProps) {
+  const t = useStudioText();
+  const actions = actionChoiceLabels(definition.actions, definition.pages, t, true);
+  const sorted = (ids: string[]) => [...ids].sort();
+  return (
+    <section className="ed-panel studio-advanced-resources" aria-label={t("Advanced resources")}>
+      <h2>{t("Advanced resources")}</h2>
+      <p className="ed-status">{t("Edit asset references, actions and variables directly.")}</p>
       <p className="ed-nav-kind">{t("Interactions")}</p>
       <ul className="ed-nav-list">
         {sorted(Object.keys(definition.actions)).map((id) => (
           <Item
             key={id}
-            label={id}
+            label={actions[id]}
             selected={isSelected(selection, { kind: "action", id })}
             onSelect={() => onSelect({ kind: "action", id })}
           />
@@ -238,7 +220,6 @@ export function ResourceNav({
         onClick={() => onAdd("asset")}
       >
         {t("Add asset")}</button>
-      </details>
-    </div>
+    </section>
   );
 }

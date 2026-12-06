@@ -128,8 +128,9 @@ test("Studio retains the generation recovery owner from the first held status re
   expect((await pending.json()).outcome).toEqual({ state: "pending", attempt: "inactive" });
 
   await page.goto(`/studio/works/${workId}`);
-  await page.locator("summary").filter({ hasText: "Advanced" }).click();
+  await page.getByRole("button", { name: "Advanced", exact: true }).click();
   await page.getByRole("button", { name: "Add asset", exact: true }).click();
+  await page.locator("summary").filter({ hasText: "Work tools" }).click();
   await page.getByRole("button", { name: "Discard", exact: true }).click();
   await expect(page.getByRole("alertdialog")).toBeVisible();
   await page.getByRole("button", { name: "Generate SVG", exact: true }).click();

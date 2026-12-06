@@ -7,7 +7,7 @@ import { defineConfig } from "@playwright/test";
 // with `npm run test:e2e:editor:creator` after `npm install`.
 export default defineConfig({
   testDir: "./tests-editor",
-  testMatch: ["creator.spec.ts", "generation.spec.ts", "asset-choice.spec.ts"],
+  testMatch: ["creator.spec.ts", "generation.spec.ts", "asset-choice.spec.ts", "studio-workspace.spec.ts"],
   timeout: 60_000,
   expect: {
     timeout: 10_000,

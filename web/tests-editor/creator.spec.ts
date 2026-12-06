@@ -27,6 +27,31 @@ async function sendCreatorMessage(page: Page, message: string) {
   await expect(page.getByText("Proposal review")).toBeVisible();
 }
 
+async function readSavedHead(page: Page) {
+  const work = await page.request.get(`/api/works/${new URL(page.url()).pathname.split("/").at(-1)}`);
+  expect(work.ok(), await work.text()).toBeTruthy();
+  return (await work.json()).headRevisionId as string;
+}
+
+async function reopenTerminalCandidate(page: Page, status: "Applied" | "Rejected") {
+  const head = await readSavedHead(page);
+  if (await page.getByRole("button", { name: "Back to proposals" }).isVisible()) {
+    await page.getByRole("button", { name: "Back to proposals" }).click();
+  }
+  await page.getByRole("button", { name: /Review proposal/ }).click();
+  const review = page.getByRole("region", { name: "Proposal review" });
+  await expect(review.getByText(status, { exact: true })).toBeVisible();
+  await expect(review.getByText("Not applied to the saved story.")).toHaveCount(0);
+  await expect(review.getByRole("button", { name: "Apply proposal" })).toBeDisabled();
+  await review.getByRole("button", { name: "Preview candidate" }).click();
+  const preview = page.getByRole("region", { name: "Candidate preview" });
+  await expect(preview.getByText("Read only", { exact: true })).toBeVisible();
+  await expect(preview.getByText(status, { exact: true })).toBeVisible();
+  await expect(preview.getByText(/Not applied/i)).toHaveCount(0);
+  await expect(preview.locator("img.lf-scene-background")).toBeVisible();
+  expect(await readSavedHead(page)).toBe(head);
+}
+
 test("creator proposes a new page; dirty guard discards before apply; preview shows the new page", async ({
   page,
 }) => {
@@ -44,7 +69,7 @@ test("creator proposes a new page; dirty guard discards before apply; preview sh
   // Options inside a closed <select> are never "visible" to
   // Playwright; attachment is the right assertion here.
   await expect(
-    page.getByRole("option", { name: "The Shop (shop)" }),
+    page.getByRole("option", { name: "The Shop" }),
   ).toBeAttached();
   // The new page renders its scene background from the declared
   // asset key.
@@ -76,6 +101,7 @@ test("creator proposes a new page; dirty guard discards before apply; preview sh
   await expect(
     page.getByRole("button", { name: "The Shop", exact: true }),
   ).toBeVisible();
+  await reopenTerminalCandidate(page, "Applied");
 });
 
 test("creator proposal can be rejected and stays listed as rejected", async ({
@@ -91,20 +117,20 @@ test("creator proposal can be rejected and stays listed as rejected", async ({
   await page.getByRole("button", { name: "Reject proposal" }).click();
   await expect(page.getByText(/Proposal rejected/)).toBeVisible();
 
-  // The rejected proposal stays listed (all statuses, not only
-  // pending) and can be reopened and previewed.
-  await expect(
-    page.getByRole("button", { name: /Review prop_/ }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: /Review prop_/ }).click();
-  await expect(page.getByText("Proposal review")).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Apply proposal" }),
-  ).toBeDisabled();
+  await reopenTerminalCandidate(page, "Rejected");
+  await expect(page.getByRole("option", { name: "The Shop" })).toBeAttached();
+});
+
+test("mobile preview focuses the visible non-page candidate placeholder", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/studio");
+  await createWork(page);
+  await sendCreatorMessage(page, "creator propose: rename this story");
+  const head = await readSavedHead(page);
   await page.getByRole("button", { name: "Preview candidate" }).click();
-  // Options inside a closed <select> are never "visible" to
-  // Playwright; attachment is the right assertion here.
-  await expect(
-    page.getByRole("option", { name: "The Shop (shop)" }),
-  ).toBeAttached();
+  const candidate = page.getByRole("complementary", { name: "Candidate preview" });
+  await expect(candidate).toBeFocused();
+  await expect(candidate.getByText("Pending approval", { exact: true })).toBeVisible();
+  await expect(candidate).toContainText("This proposal does not change a page.");
+  expect(await readSavedHead(page)).toBe(head);
 });

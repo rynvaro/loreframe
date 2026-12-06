@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { CreatorAssetChoiceCards } from "../application/assets";
 import { AssistantMarkdown } from "./AssistantMarkdown";
 import { studioStatus, useStudioText } from "./studio-copy";
@@ -7,6 +8,7 @@ import { createCreatorConversation, type CreatorConversationProps } from "./crea
 
 export type AssistantPanelProps = CreatorConversationProps & {
   contextLabel?: string;
+  review?: ReactNode;
   onSessionReader?: (read: (() => string | null) | null) => void;
 };
 
@@ -64,6 +66,8 @@ export function AssistantPanel(props: AssistantPanelProps) {
           </div>
         ))}
       </div>
+      {props.review && <div className="studio-current-proposal">{props.review}</div>}
+      <div className="studio-compose-dock">
       {activeOffer && sessionId && <div className="studio-active-choices">
         <CreatorAssetChoiceCards answer={activeOffer.answer} workId={props.workId} sessionId={sessionId}
           disabled={composerDisabled || headBlocked}
@@ -162,6 +166,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
         {props.contextLabel && <p className="ed-status">
           {t("Editing context: {name}", { name: props.contextLabel })}
         </p>}
+      </div>
       </div>
     </div>
   );

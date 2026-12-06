@@ -1,3 +1,4 @@
+import { namedResource } from "../resource-selection";
 import { useStudioText } from "../studio-copy";
 import type { Character, Opening, WorkDefinition } from "../../api";
 import { Field } from "./fields";
@@ -82,7 +83,7 @@ export function EntryPageForm({
           .sort()
           .map((id) => (
             <option key={id} value={id}>
-              {pages[id].title} ({id})
+              {namedResource(pages, id, page => page.title, t("Untitled page"), t)}
             </option>
           ))}
       </select>

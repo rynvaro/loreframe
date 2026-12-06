@@ -740,6 +740,7 @@ function setupBackend() {
 }
 
 async function createWorkThroughUi(user: ReturnType<typeof userEvent.setup>) {
+  await openWorkTools(user);
   await user.click(screen.getByRole("button", { name: "New work" }));
   await user.type(screen.getByLabelText("Title"), "The Quiet Bookshop");
   await user.type(screen.getByLabelText("Character name"), "Mira");
@@ -778,9 +779,13 @@ async function saveSecondRevisionAndPropose(
   );
 }
 
+async function openWorkTools(user: ReturnType<typeof userEvent.setup>) {
+  const summary = screen.queryByText("Work tools", { selector: "summary" });
+  if (summary && !summary.closest("details")?.open) await user.click(summary);
+}
+
 async function openAdvanced(user: ReturnType<typeof userEvent.setup>) {
-  const summary = screen.getByText("Advanced", { selector: "summary" });
-  if (!summary.closest("details")?.open) await user.click(summary);
+  await user.click(screen.getByRole("button", { name: "Advanced" }));
 }
 
 describe("workbench", () => {
@@ -885,6 +890,7 @@ describe("workbench", () => {
     expect(screen.getByLabelText("Title")).toHaveValue("Stale Edit");
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     expect(screen.queryByText(/Head sync required/)).not.toBeInTheDocument();
+    await openWorkTools(user);
     await user.click(screen.getByRole("button", { name: "Discard" }));
     await user.click(screen.getByRole("button", { name: "Discard and continue" }));
     expect(screen.getByLabelText("Title")).toHaveValue("External Title");
@@ -923,6 +929,7 @@ describe("workbench", () => {
     // (fast) before A's response arrives: A's late response must
     // not overwrite B's display.
     await user.click(screen.getAllByRole("button", { name: "Continue editing" })[0]);
+    await openWorkTools(user);
     await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
     await waitFor(() =>
       expect(screen.getByText("Second Work", { selector: "h2" })).toBeInTheDocument(),
@@ -961,6 +968,7 @@ describe("workbench", () => {
 
     // Switch works: the assistant panel is keyed by work, so the old
     // session is closed on switch and the new work starts clean.
+    await openWorkTools(user);
     await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
     await waitFor(() =>
       expect(screen.getByText("Second Work", { selector: "h2" })).toBeInTheDocument(),
@@ -1178,7 +1186,7 @@ describe("workbench", () => {
     // A scene page with a button element carrying a rectangle.
     await user.click(screen.getByRole("button", { name: "Add page" }));
     await user.selectOptions(screen.getByLabelText("Layout kind"), "scene");
-    await user.click(screen.getByRole("button", { name: "Add element to New page" }));
+    await user.click(screen.getByRole("button", { name: "Add text to New page" }));
     await user.selectOptions(screen.getByLabelText("Element kind"), "button");
     await user.click(screen.getByRole("button", { name: "Add rectangle" }));
     // An invalid rectangle coordinate blocks the save.
@@ -1231,6 +1239,7 @@ describe("workbench", () => {
     expect(screen.queryByRole("button", { name: /variable_/ })).not.toBeInTheDocument();
     expect(screen.getByText("Fix the invalid field value, or discard the form, before adding a resource.")).toBeInTheDocument();
     // Correcting the value unblocks the add.
+    await user.click(screen.getByRole("button", { name: "Back to editor" }));
     await user.clear(ratioInput);
     await user.type(ratioInput, "1.5");
     await openAdvanced(user);
@@ -1257,12 +1266,15 @@ describe("workbench", () => {
     await user.type(defaultInput, "1e-2");
     await user.selectOptions(screen.getByLabelText("Type"), "integer");
     expect(screen.getByText(/expected a safe integer/)).toBeInTheDocument();
+    await openWorkTools(user);
     await user.click(screen.getByRole("button", { name: "Preview" }));
     expect(screen.getByRole("button", { name: "Unsaved edits" })).toBeDisabled();
     // Correcting the type after a view switch re-enables the same manual preview.
+    await openAdvanced(user);
     await user.click(screen.getByRole("button", { name: /variable.*\(integer\)/ }));
     expect(defaultInput).toHaveValue("1e-2");
     await user.selectOptions(screen.getByLabelText("Type"), "number");
+    await openWorkTools(user);
     await user.click(screen.getByRole("button", { name: "Preview" }));
     expect(screen.getByRole("button", { name: "Unsaved edits" })).toBeEnabled();
   });
@@ -1326,7 +1338,7 @@ describe("workbench", () => {
     // The rejected proposal stays listed (all statuses, not only
     // pending) and can be reopened and previewed.
     expect(screen.getByText(/prop_1.*rejected/)).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /Review prop_/ }));
+    await user.click(screen.getByRole("button", { name: /Review proposal/ }));
     await waitFor(() =>
       expect(screen.getByText("Proposal review")).toBeInTheDocument(),
     );
@@ -1334,7 +1346,7 @@ describe("workbench", () => {
     // Preview of the rejected candidate still works.
     await user.click(screen.getByRole("button", { name: "Preview candidate" }));
     await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "Messages" })).toBeInTheDocument(),
+      expect(screen.getByText("This proposal does not change a page. Open View changes to inspect its fields.")).toBeVisible(),
     );
   });
 
@@ -1380,7 +1392,7 @@ describe("workbench", () => {
     await user.click(screen.getByRole("button", { name: "Preview candidate" }));
     await waitFor(() =>
       expect(
-        screen.getByRole("option", { name: "The Shop (shop)" }),
+        screen.getByRole("option", { name: "The Shop" }),
       ).toBeInTheDocument(),
     );
 
@@ -1396,7 +1408,7 @@ describe("workbench", () => {
     await waitFor(() =>
       expect(screen.getByText(/Old Title/)).toBeInTheDocument(),
     );
-    await user.click(screen.getByRole("button", { name: "History" }));
+    await user.click(screen.getByRole("button", { name: "Versions" }));
     await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
     await waitFor(() =>
       expect(
@@ -1408,7 +1420,7 @@ describe("workbench", () => {
       expect(screen.getByText("An old welcome.")).toBeInTheDocument(),
     );
     expect(
-      screen.getByRole("option", { name: "The Attic (attic)" }),
+      screen.getByRole("option", { name: "The Attic" }),
     ).toBeInTheDocument();
     // The current-only text is not shown in the historical preview.
     expect(screen.queryByText("Welcome.")).not.toBeInTheDocument();
@@ -1512,7 +1524,8 @@ describe("workbench", () => {
     await createWorkThroughUi(user);
 
     // The Add action auto-selects the new element form.
-    await user.click(screen.getByRole("button", { name: "Add element to Messages" }));
+    await user.click(screen.getByRole("button", { name: "Messages" }));
+    await user.click(screen.getByRole("button", { name: "Add text to Messages" }));
     await user.click(screen.getByRole("button", { name: "Remove element" }));
     // The addition is cancelled outright: the buffer is clean again
     // and no remove_element op for a never-saved element exists.
@@ -1533,11 +1546,10 @@ describe("workbench", () => {
     await user.click(screen.getByRole("button", { name: "Add page" }));
     await user.selectOptions(screen.getByLabelText("Layout kind"), "scene");
     // Add the element to the named new page (not the initial chat page).
-    await user.click(screen.getByRole("button", { name: "Add element to New page" }));
+    await user.click(screen.getByRole("button", { name: "Add text to New page" }));
     await user.selectOptions(screen.getByLabelText("Element kind"), "button");
-    // The action id is random; read it from the nav item.
-    const actionNav = screen.getByRole("button", { name: /^action_/ });
-    const actionId = actionNav.textContent ?? "";
+    // The authored option still uses the existing opaque action identity.
+    const actionId = (screen.getByLabelText("Action") as HTMLSelectElement).options[1]?.value ?? "";
     expect(actionId).toMatch(/^action_/);
     await user.selectOptions(screen.getByLabelText("Action"), actionId);
     // Give the button a rectangle, then remove it again.
@@ -1586,16 +1598,17 @@ describe("workbench", () => {
           await user.click(screen.getByRole("button", { name: "Send" }));
           await waitFor(() => expect(screen.getByRole("button", { name: "Retry the same message" })).toBeInTheDocument());
         } else {
-          await user.click(screen.getByRole("button", { name: "History" }));
+          await user.click(screen.getByRole("button", { name: "Versions" }));
           await user.click(screen.getByRole("button", { name: "Inspect" }));
           await waitFor(() => expect(screen.getByRole("button", { name: "Play this revision" })).toBeInTheDocument());
           await user.click(screen.getByRole("button", { name: "Play this revision" }));
           await waitFor(() => expect(screen.getByRole("button", { name: "Retry the same request" })).toBeInTheDocument());
         }
         expect(kind === "creator" ? backend.sessionCounter : backend.playCounter).toBe(1);
+        await openWorkTools(user);
         await user.click(screen.getByRole("button", { name: "New work" }));
         expect(confirmation).toHaveBeenCalledWith(expect.stringContaining("idle expiry"));
-        expect(screen.getByRole("heading", { name: "The Quiet Bookshop" })).toBeInTheDocument();
+        expect(screen.getByText("The Quiet Bookshop", { selector: ".studio-work-identity h2" })).toBeInTheDocument();
         if (kind === "play") {
           await user.click(screen.getByRole("button", { name: "Close play session" }));
           expect(screen.getByRole("button", { name: "Retry the same request" })).toBeInTheDocument();
@@ -1649,7 +1662,7 @@ describe("workbench", () => {
           await user.click(screen.getByRole("button", { name: "Discard lost request" }));
           expect(screen.queryByRole("button", { name: "Retry the same message" })).not.toBeInTheDocument();
         } else {
-          await user.click(screen.getByRole("button", { name: "History" }));
+          await user.click(screen.getByRole("button", { name: "Versions" }));
           await user.click(screen.getByRole("button", { name: "Inspect" }));
           await waitFor(() => expect(screen.getByRole("button", { name: "Play this revision" })).toBeInTheDocument());
           await user.click(screen.getByRole("button", { name: "Play this revision" }));
@@ -1673,7 +1686,7 @@ describe("workbench", () => {
     const { backend, holdNextResponse } = setupBackend();
     render(<Workbench />);
     await createWorkThroughUi(user);
-    await user.click(screen.getByRole("button", { name: "History" }));
+    await user.click(screen.getByRole("button", { name: "Versions" }));
     await user.click(screen.getByRole("button", { name: "Inspect" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Play this revision" })).toBeInTheDocument());
     const held = holdNextResponse("POST", "/api/play-sessions");
@@ -1851,7 +1864,7 @@ describe("workbench", () => {
       expect(screen.getByText(/Saved as revision rev_/)).toBeInTheDocument(),
     );
 
-    await user.click(screen.getByRole("button", { name: "History" }));
+    await user.click(screen.getByRole("button", { name: "Versions" }));
     await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
     await waitFor(() =>
       expect(
@@ -1870,7 +1883,7 @@ describe("workbench", () => {
     render(<Workbench />);
     await createWorkThroughUi(user);
 
-    await user.click(screen.getByRole("button", { name: "History" }));
+    await user.click(screen.getByRole("button", { name: "Versions" }));
     await user.click(screen.getByRole("button", { name: "Inspect" }));
     await waitFor(() =>
       expect(
@@ -1942,6 +1955,7 @@ describe("workbench", () => {
     // Delay the head refresh so another client can advance the
     // head between the commit and the read.
     backend.delaysByUrl.set("GET /api/works/work_1", 300);
+    await openWorkTools(user);
     await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
     await waitFor(() =>
       expect(screen.getByRole("alertdialog")).toBeInTheDocument(),
@@ -2081,10 +2095,12 @@ describe("workbench", () => {
     );
     await user.click(screen.getByRole("button", { name: "AI Create" }));
     await user.click(screen.getByRole("button", { name: "Send" }));
+    await openWorkTools(user);
     await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
     await waitFor(() =>
       expect(screen.getByText("Second Work", { selector: "h2" })).toBeInTheDocument(),
     );
+    await openWorkTools(user);
     await user.selectOptions(screen.getByLabelText(/Work:/), "work_1");
     await waitFor(() =>
       expect(screen.getByText("The Quiet Bookshop", { selector: "h2" })).toBeInTheDocument(),
@@ -2120,7 +2136,7 @@ describe("workbench", () => {
     await waitFor(() =>
       expect(screen.getByText(/Saved as revision rev_/)).toBeInTheDocument(),
     );
-    await user.click(screen.getByRole("button", { name: "History" }));
+    await user.click(screen.getByRole("button", { name: "Versions" }));
     await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
     await waitFor(() =>
       expect(
@@ -2134,12 +2150,14 @@ describe("workbench", () => {
     backend.delaysByUrl.set("POST /api/works/work_1/restore", 300);
     await user.click(screen.getByRole("button", { name: "Restore as new head" }));
     expect(screen.getByLabelText(/Work:/)).toBeDisabled();
+    await openWorkTools(user);
     expect(screen.getByRole("button", { name: "New work" })).toBeDisabled();
     await waitFor(() =>
       expect(screen.getByText(/Restored as new head revision/)).toBeInTheDocument(),
     );
     // The gate clears with the mutation: switching works again.
     expect(screen.getByLabelText(/Work:/)).toBeEnabled();
+    await openWorkTools(user);
     await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
     await waitFor(() =>
       expect(screen.getByText("Second Work", { selector: "h2" })).toBeInTheDocument(),
@@ -2172,7 +2190,7 @@ describe("workbench", () => {
       expect(screen.getByText(/prop_2 — base .* — pending/)).toBeInTheDocument(),
     );
     // Open prop_1 and lose its apply response.
-    await user.click(screen.getByRole("button", { name: "Review prop_1" }));
+    await user.click(within(screen.getByTestId("proposal-prop_1")).getByRole("button", { name: /Review proposal/ }));
     await waitFor(() =>
       expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument(),
     );
@@ -2191,7 +2209,7 @@ describe("workbench", () => {
       screen.getByRole("button", { name: "Back to proposals" }),
     ).toBeDisabled();
     expect(
-      screen.getByRole("button", { name: "Review prop_2" }),
+      within(screen.getByTestId("proposal-prop_2")).getByRole("button", { name: /Review proposal/ }),
     ).toBeDisabled();
     expect(
       screen.getByRole("button", { name: /Retry the same apply/ }),
@@ -2208,9 +2226,9 @@ describe("workbench", () => {
     );
     // Navigation opens again: prop_2 can be reviewed now.
     expect(
-      screen.getByRole("button", { name: "Review prop_2" }),
+      within(screen.getByTestId("proposal-prop_2")).getByRole("button", { name: /Review proposal/ }),
     ).toBeEnabled();
-    await user.click(screen.getByRole("button", { name: "Review prop_2" }));
+    await user.click(within(screen.getByTestId("proposal-prop_2")).getByRole("button", { name: /Review proposal/ }));
     await waitFor(() =>
       expect(screen.getByText(/Proposal prop_2 — status/)).toBeInTheDocument(),
     );
@@ -2248,7 +2266,7 @@ describe("workbench", () => {
     await waitFor(() =>
       expect(screen.getByText(/prop_2 — base .* — pending/)).toBeInTheDocument(),
     );
-    await user.click(screen.getByRole("button", { name: "Review prop_1" }));
+    await user.click(within(screen.getByTestId("proposal-prop_1")).getByRole("button", { name: /Review proposal/ }));
     await waitFor(() =>
       expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument(),
     );
@@ -2263,7 +2281,7 @@ describe("workbench", () => {
       screen.getByRole("button", { name: "Back to proposals" }),
     ).toBeDisabled();
     expect(
-      screen.getByRole("button", { name: "Review prop_2" }),
+      within(screen.getByTestId("proposal-prop_2")).getByRole("button", { name: /Review proposal/ }),
     ).toBeDisabled();
     await waitFor(() =>
       expect(
@@ -2274,7 +2292,7 @@ describe("workbench", () => {
     // P2 was never selected and the retry handle is intact.
     expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Review prop_2" }),
+      within(screen.getByTestId("proposal-prop_2")).getByRole("button", { name: /Review proposal/ }),
     ).toBeDisabled();
     expect(
       screen.getByRole("button", { name: /Retry the same apply/ }),
@@ -2306,7 +2324,7 @@ describe("workbench", () => {
         await waitFor(() =>
           expect(screen.getByText(/Proposal prop_2 — status/)).toBeInTheDocument(),
         );
-        await user.click(screen.getByRole("button", { name: "Review prop_1" }));
+        await user.click(within(screen.getByTestId("proposal-prop_1")).getByRole("button", { name: /Review proposal/ }));
         await waitFor(() =>
           expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument(),
         );
@@ -2315,7 +2333,7 @@ describe("workbench", () => {
       const held = holdNextRead("/api/proposals/prop_2");
       try {
         if (selectionSource === "manual") {
-          await user.click(screen.getByRole("button", { name: "Review prop_2" }));
+          await user.click(within(screen.getByTestId("proposal-prop_2")).getByRole("button", { name: /Review proposal/ }));
         } else {
           await propose();
         }
@@ -2372,7 +2390,7 @@ describe("workbench", () => {
     }
     const held = holdNextRead("/api/proposals/prop_1");
     try {
-      await user.click(screen.getByRole("button", { name: "Review prop_1" }));
+      await user.click(within(screen.getByTestId("proposal-prop_1")).getByRole("button", { name: /Review proposal/ }));
       await held.requested;
       await user.click(screen.getByRole("button", { name: "Back to proposals" }));
       expect(screen.queryByText("Proposal review")).not.toBeInTheDocument();
@@ -2382,7 +2400,7 @@ describe("workbench", () => {
       });
       expect(screen.queryByText("Proposal review")).not.toBeInTheDocument();
       // The fence does not block a subsequent explicit selection.
-      await user.click(screen.getByRole("button", { name: "Review prop_1" }));
+      await user.click(within(screen.getByTestId("proposal-prop_1")).getByRole("button", { name: /Review proposal/ }));
       await waitFor(() =>
         expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument(),
       );
@@ -2444,6 +2462,7 @@ describe("workbench", () => {
     // Delay the create, then navigate to the existing work while
     // it is in flight: the late create must not reopen its work.
     backend.delaysByUrl.set("POST /api/works", 300);
+    await openWorkTools(user);
     await user.click(screen.getByRole("button", { name: "New work" }));
     await user.type(screen.getByLabelText("Title"), "The Quiet Bookshop");
     await user.type(screen.getByLabelText("Character name"), "Mira");
@@ -2453,6 +2472,7 @@ describe("workbench", () => {
     );
     await user.type(screen.getByLabelText("Opening text"), "Welcome.");
     await user.click(screen.getByRole("button", { name: "Create work" }));
+    await openWorkTools(user);
     await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
     await waitFor(() =>
       expect(screen.getByText("Second Work", { selector: "h2" })).toBeInTheDocument(),
@@ -2491,10 +2511,12 @@ describe("workbench", () => {
       await user.click(screen.getByRole("button", { name: "AI Create" }));
       await user.click(screen.getByRole("button", { name: "Send" }));
       await held.requested;
+      await openWorkTools(user);
       await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
       expect(confirmation).toHaveBeenCalledWith(expect.stringContaining("idle expiry"));
       expect(screen.getByRole("heading", { name: "The Quiet Bookshop" })).toBeInTheDocument();
       confirmation.mockReturnValue(true);
+      await openWorkTools(user);
       await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
       await waitFor(() =>
         expect(screen.getByText("Second Work", { selector: "h2" })).toBeInTheDocument(),
@@ -2543,6 +2565,7 @@ describe("workbench", () => {
     // The unmount close fails: the failure must surface with the
     // session id and a retry, not be swallowed.
     backend.closeCreatorFailures = 1;
+    await openWorkTools(user);
     await user.selectOptions(screen.getByLabelText(/Work:/), workBId);
     await waitFor(() =>
       expect(screen.getByText("Second Work", { selector: "h2" })).toBeInTheDocument(),
@@ -2611,7 +2634,7 @@ describe("workbench", () => {
     backend.delaysByUrl.set("POST /api/proposals/", 300);
     await user.click(screen.getByRole("button", { name: "AI Create" }));
     await user.click(screen.getByRole("button", { name: "Apply proposal" }));
-    await user.click(screen.getByRole("button", { name: "History" }));
+    await user.click(screen.getByRole("button", { name: "Versions" }));
     await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
     await waitFor(() =>
       expect(
@@ -2643,7 +2666,7 @@ describe("workbench", () => {
     await createWorkThroughUi(user);
     await saveSecondRevisionAndPropose(user);
 
-    await user.click(screen.getByRole("button", { name: "History" }));
+    await user.click(screen.getByRole("button", { name: "Versions" }));
     await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
     await waitFor(() =>
       expect(
@@ -2698,7 +2721,7 @@ describe("workbench", () => {
         screen.getByText(/Unresolved apply for proposal prop_1/),
       ).toBeInTheDocument(),
     );
-    await user.click(screen.getByRole("button", { name: "History" }));
+    await user.click(screen.getByRole("button", { name: "Versions" }));
     await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
     await waitFor(() =>
       expect(
@@ -2749,7 +2772,7 @@ describe("workbench", () => {
     render(<Workbench />);
     await createWorkThroughUi(user);
     await saveSecondRevisionAndPropose(user);
-    await user.click(screen.getByRole("button", { name: "History" }));
+    await user.click(screen.getByRole("button", { name: "Versions" }));
     await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Restore as new head" })).toBeEnabled(),
@@ -2762,7 +2785,7 @@ describe("workbench", () => {
       // The POST has committed but its authoritative read has not returned.
       expect(backend.works.get("work_1")?.headRevisionId).toBe("rev_3");
       expect(screen.getByLabelText("Title")).toBeDisabled();
-      await user.click(screen.getByRole("button", { name: "History" }));
+      await user.click(screen.getByRole("button", { name: "Versions" }));
       expect(screen.getByRole("button", { name: "Restore as new head" })).toBeDisabled();
       await user.click(screen.getByRole("button", { name: "Restore as new head" }));
       expect(calls.filter(c => c.method === "POST" && c.url.endsWith("/restore"))).toHaveLength(0);
@@ -2787,7 +2810,7 @@ describe("workbench", () => {
       render(<Workbench />);
       await createWorkThroughUi(user);
       await saveSecondRevisionAndPropose(user);
-      await user.click(screen.getByRole("button", { name: "History" }));
+      await user.click(screen.getByRole("button", { name: "Versions" }));
       await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
       await waitFor(() =>
         expect(screen.getByRole("button", { name: "Restore as new head" })).toBeEnabled(),
@@ -2798,7 +2821,7 @@ describe("workbench", () => {
         await user.click(screen.getByRole("button", { name: "Title" }));
         await user.type(screen.getByLabelText("Title"), ", updated again");
       }
-      if (operation === "restore") await user.click(screen.getByRole("button", { name: "History" }));
+      if (operation === "restore") await user.click(screen.getByRole("button", { name: "Versions" }));
       backend.workReadFailures = 1;
       const action = operation === "save" ? "Save" :
         operation === "apply" ? "Apply proposal" : "Restore as new head";
@@ -2812,12 +2835,12 @@ describe("workbench", () => {
       expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
       await user.click(screen.getByRole("button", { name: "AI Create" }));
       expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
-      await user.click(screen.getByRole("button", { name: "History" }));
+      await user.click(screen.getByRole("button", { name: "Versions" }));
       expect(screen.getByRole("button", { name: "Restore as new head" })).toBeDisabled();
       const posts = calls.filter(c => c.method === "POST" && !c.url.endsWith("/preview")).length;
       await user.click(screen.getByRole("button", { name: "AI Create" }));
       await user.click(screen.getByRole("button", { name: "Send" }));
-      await user.click(screen.getByRole("button", { name: "History" }));
+      await user.click(screen.getByRole("button", { name: "Versions" }));
       await user.click(screen.getByRole("button", { name: "Restore as new head" }));
       await user.click(screen.getByRole("button", { name: "AI Create" }));
       expect(calls.filter(c => c.method === "POST" && !c.url.endsWith("/preview"))).toHaveLength(posts);
@@ -2846,7 +2869,8 @@ describe("workbench", () => {
     const { backend, calls } = setupBackend();
     render(<Workbench />);
     await createWorkThroughUi(user);
-    await user.click(screen.getByRole("button", { name: "Add element to Messages" }));
+    await user.click(screen.getByRole("button", { name: "Messages" }));
+    await user.click(screen.getByRole("button", { name: "Add text to Messages" }));
     const id = await waitFor(() => {
       const preview = calls.find(call => call.url.endsWith("/preview") &&
         JSON.parse(call.body ?? "{}").source?.kind === "manual");
@@ -2911,7 +2935,7 @@ describe("workbench", () => {
         screen.getByText(/Unresolved save for work work_1/),
       ).toBeInTheDocument(),
     );
-    await user.click(screen.getByRole("button", { name: "History" }));
+    await user.click(screen.getByRole("button", { name: "Versions" }));
     await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
     await waitFor(() =>
       expect(
@@ -2932,7 +2956,7 @@ describe("workbench", () => {
     await waitFor(() =>
       expect(screen.getByText(/Saved as revision rev_/)).toBeInTheDocument(),
     );
-    await user.click(screen.getByRole("button", { name: "History" }));
+    await user.click(screen.getByRole("button", { name: "Versions" }));
     expect(
       screen.getByRole("button", { name: "Restore as new head" }),
     ).toBeEnabled();
@@ -2968,7 +2992,7 @@ describe("workbench", () => {
     // The title input remounts on save, so re-query it: typing
     // into the pre-save element would hit a detached node.
     await user.type(screen.getByLabelText("Title"), ", edited again");
-    await user.click(screen.getByRole("button", { name: "History" }));
+    await user.click(screen.getByRole("button", { name: "Versions" }));
     await user.click(screen.getAllByRole("button", { name: "Inspect" })[0]);
     await waitFor(() =>
       expect(

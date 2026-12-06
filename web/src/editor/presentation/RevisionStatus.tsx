@@ -28,14 +28,16 @@ export function RevisionStatus({
 }: RevisionStatusProps) {
   const t = useStudioText();
   return (
-    <div className="ed-panel">
-      <h2>{head.title}</h2>
+    <div className="studio-revision-notices">
+      <details className="studio-diagnostics">
+      <summary>{t("Revision details")}</summary>
       <p className="ed-status">
         {recovery.kind === "sync-required" ? t("Last loaded revision") : t("Head revision")} {head.revisionId} ({t(head.source)});{" "}
         {operationCount} {" " + t("buffered operation(s).")}{operationCount > 0 && bufferBase && bufferBase !== head.revisionId
           ? " " + t("Buffer is based on {id}; the head has advanced.", { id: bufferBase })
           : ""}
       </p>
+      </details>
       {notice ? (
         <p className="ed-status ed-status-success" role="status">
           {studioStatus(t, notice)}

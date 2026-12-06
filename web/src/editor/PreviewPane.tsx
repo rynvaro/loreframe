@@ -1,5 +1,6 @@
+import { contextualSelectionLabel } from "./resource-selection";
 import { usePlayText } from "../application/play-copy";
-import { englishStudioText, studioStatus, useStudioText, type StudioText } from "./studio-copy";
+import { englishStudioText, proposalLifecycleLabel, studioStatus, useStudioText, type StudioText } from "./studio-copy";
 // Shared preview controller (D5 section 8, D7 section 7). Preview
 // reuses the T11 PageRenderer in editor mode and never creates a
 // play session or writes a revision. The source identity is
@@ -170,6 +171,8 @@ export interface PreviewPaneProps {
   selectedElementId: string | null;
   selectedPageId?: string;
   initialPageId?: string;
+  mode?: "standard" | "candidate" | "historical" | "canvas";
+  candidateStatus?: NonNullable<PreviewResponse["source"]["proposalStatus"]>;
   onSelectElement: (pageId: string, elementId: string) => void;
   /**
    * A manual preview omits invalid draft text from its
@@ -191,6 +194,8 @@ export function PreviewPane({
   selectedElementId,
   selectedPageId,
   initialPageId,
+  mode = "standard",
+  candidateStatus,
   onSelectElement,
   manualBlocked,
 }: PreviewPaneProps) {
@@ -331,16 +336,25 @@ export function PreviewPane({
       )
     : undefined;
 
+  const lifecycle = preview?.source.kind === "proposal" ? preview.source.proposalStatus : candidateStatus;
   return (
-    <div className="ed-panel">
-      <h2>{t("Preview")}</h2>
+    <section className="ed-panel studio-rendered-preview" aria-label={t(mode === "candidate" ? "Candidate preview" : mode === "historical" ? "Saved version preview" : "Preview")}>
+      <h2>{t(mode === "candidate" ? "Candidate preview" : mode === "historical" ? "Saved version preview" : "Preview")}</h2>
+      {mode !== "standard" && <p className="studio-source-label">
+        {t(mode === "candidate" ? "Read only" : mode === "historical" ? "Read-only saved content" :
+          choice.kind === "manual" ? "Draft preview" : "Saved preview")}
+      </p>}
+      {mode === "candidate" && lifecycle && <p className="studio-source-label">{proposalLifecycleLabel(lifecycle, t)}</p>}
+      <details className="studio-diagnostics" open={mode === "standard" ? true : undefined}>
+      {mode !== "standard" && <summary>{t("Preview source details")}</summary>}
       <p className="ed-preview-source">
         {t("Source:") + " "}<strong>{previewChoiceLabel(choice, t)}</strong>
         {preview?.source.proposalStatus
           ? " " + t("(status: {status})", { status: t(preview.source.proposalStatus) })
           : ""}
-        {" — "}{t("chat input disabled; clicks select elements for editing.")}</p>
-      <div className="ed-field">
+        {" — "}{t(allowSelect ? "chat input disabled; clicks select elements for editing." : "Preview is read only.")}</p>
+      </details>
+      {selectedPageId === undefined && <div className="ed-field">
         <label>
           {t("Page")}<select
             value={pageId}
@@ -349,12 +363,12 @@ export function PreviewPane({
           >
             {pageIds.map((id) => (
               <option key={id} value={id}>
-                {pages.pages[id].title} ({id})
+                {contextualSelectionLabel({ kind: "page", id }, pages, t)}
               </option>
             ))}
           </select>
         </label>
-      </div>
+      </div>}
       {loading ? <p className="ed-status">{t("Loading preview…")}</p> : null}
       {error ? (
         <p className="ed-status ed-status-error" role="alert">
@@ -390,6 +404,6 @@ export function PreviewPane({
           }
         />
       ) : null}
-    </div>
+    </section>
   );
 }
