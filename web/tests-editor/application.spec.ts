@@ -23,7 +23,7 @@ function creations(page: Page) {
 
 test("serves canonical deep links with the built app and keeps direct entry, reload, and preferences read-only", async ({ page, request }) => {
   const { workId } = await seed(request, "Direct-entry book");
-  for (const path of ["/", "/studio", "/studio/new", "/assets", `/studio/works/${workId}`, `/play/${workId}`]) {
+  for (const path of ["/", "/studio", "/studio/new", "/studio/new/manual", "/studio/drafts/draft_1", "/assets", `/studio/works/${workId}`, `/play/${workId}`]) {
     const get = await request.get(path);
     const head = await request.head(path);
     expect(get.status()).toBe(200);
@@ -32,7 +32,7 @@ test("serves canonical deep links with the built app and keeps direct entry, rel
     expect(head.headers()["content-type"]).toContain("text/html");
     expect(await head.text()).toBe("");
   }
-  for (const path of ["/api/unknown", "/assets/missing.js", "/studio/other", "/studio/works/a%2Fb", "/studio/drafts/draft_1", "/studio/works/a/extra", "/assets/", "/play/bad.id", "/play/a%2Fb", "/play//ab", "/not-a-route"]) {
+  for (const path of ["/api/unknown", "/assets/missing.js", "/studio/other", "/studio/works/a%2Fb", "/studio/drafts/a/extra", "/studio/works/a/extra", "/assets/", "/play/bad.id", "/play/a%2Fb", "/play//ab", "/not-a-route"]) {
     const error = await request.get(path, { maxRedirects: 0 });
     expect(error.status(), path).toBe(404);
     expect(error.headers()["content-type"]).toContain("application/json");

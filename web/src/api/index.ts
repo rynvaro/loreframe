@@ -4,3 +4,4 @@ export { freezeJson, freezeRaw, newRequestId, type FrozenRequest } from "./reque
 export type { FetchFn } from "./transport";
 export * from "./commands";
 export type * from "./contracts";
+export * from "./story-drafts";

@@ -5,6 +5,7 @@ import { ApplicationToolbar, ProductChrome } from "./application/chrome";
 import { StoryShelf } from "./application/StoryShelf";
 import { AssetLibrary } from "./application/assets/library";
 import { NewStory } from "./application/NewStory";
+import { StartDraft, StoryDraftEditor } from "./application/story-drafts/StoryDraftEditor";
 import { LocaleProvider, useLocale } from "./application/locale";
 import { createNavigation } from "./application/navigation";
 import { SavedWorkEntry } from "./application/SavedWorkEntry";
@@ -41,7 +42,9 @@ function Product() {
         </div> : null}
         {route.kind === "gallery" || route.kind === "studio"
           ? <StoryShelf key={route.kind} studio={route.kind === "studio"} client={client} navigation={navigation} />
-          : route.kind === "create" ? <NewStory client={client} navigation={navigation} />
+          : route.kind === "create" ? <StartDraft client={client} navigation={navigation} />
+          : route.kind === "draft" ? <StoryDraftEditor key={route.draftId} draftId={route.draftId} client={client} navigation={navigation} />
+          : route.kind === "directCreate" ? <NewStory client={client} navigation={navigation} />
           : route.kind === "assets" ? <AssetLibrary client={client} navigation={navigation} />
           : route.kind === "play" ? <SavedWorkEntry key={route.workId} workId={route.workId} client={client}
             navigation={navigation} onCleanupFailed={cleanup.report} />

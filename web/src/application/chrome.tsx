@@ -21,7 +21,7 @@ export function RouteLink({ path, navigation, children, current, label, classNam
 
 export function ProductChrome({ navigation, route }: { navigation: Navigation; route: Route }) {
   const { locale, select, copy } = useLocale();
-  const inStudio = route.kind === "studio" || route.kind === "work" || route.kind === "create";
+  const inStudio = route.kind === "studio" || route.kind === "work" || route.kind === "create" || route.kind === "draft" || route.kind === "directCreate";
   return <header className="lf-product-header">
     <div className="lf-product-bar">
       {route.kind === "play" ? <RouteLink path="/" navigation={navigation} className="lf-product-brand">

@@ -1019,10 +1019,10 @@ func (s *Server) handlePlayTraces(w http.ResponseWriter, r *http.Request) {
 
 // applicationShellPath accepts only canonical literal application paths.
 func applicationShellPath(p string) bool {
-	if p == "/" || p == "/studio" || p == "/studio/new" || p == "/assets" {
+	if p == "/" || p == "/studio" || p == "/studio/new" || p == "/studio/new/manual" || p == "/assets" {
 		return true
 	}
-	for _, prefix := range []string{"/play/", "/studio/works/"} {
+	for _, prefix := range []string{"/play/", "/studio/works/", "/studio/drafts/"} {
 		if id, ok := strings.CutPrefix(p, prefix); ok {
 			return work.ValidID(id)
 		}

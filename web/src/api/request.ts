@@ -5,7 +5,7 @@
  */
 export interface FrozenRequest {
   requestId: string;
-  method: "POST" | "DELETE";
+  method: "POST" | "PUT" | "DELETE";
   url: string;
   /** Exact JSON body text, or "" for an empty-body POST. */
   body: string;
@@ -29,7 +29,7 @@ export function newRequestId(): string {
  * freezeRaw instead; never JSON.parse + JSON.stringify a frozen body.
  */
 export function freezeJson(
-  method: "POST" | "DELETE",
+  method: "POST" | "PUT" | "DELETE",
   url: string,
   requestId: string,
   payload: unknown,
@@ -39,7 +39,7 @@ export function freezeJson(
 
 /** Freeze an already-built exact body text (raw-number preserving). */
 export function freezeRaw(
-  method: "POST" | "DELETE",
+  method: "POST" | "PUT" | "DELETE",
   url: string,
   requestId: string,
   body: string,

@@ -44,10 +44,12 @@ describe("application route boundary", () => {
     expect(parseRoute("/")).toEqual({ kind: "gallery" });
     expect(parseRoute("/studio")).toEqual({ kind: "studio" });
     expect(parseRoute("/studio/new")).toEqual({ kind: "create" });
+    expect(parseRoute("/studio/new/manual")).toEqual({ kind: "directCreate" });
+    expect(parseRoute("/studio/drafts/draft_1")).toEqual({ kind: "draft", draftId: "draft_1" });
     expect(parseRoute("/studio/works/A_12")).toEqual({ kind: "work", workId: "A_12" });
     expect(parseRoute("/assets")).toEqual({ kind: "assets" });
     expect(parseRoute("/play/A_12")).toEqual({ kind: "play", workId: "A_12" });
-    for (const malformed of ["/studio/", "/studio/drafts/abc", "/studio/works/a%2Fb", "/studio/works/a/b", "/assets/missing.js", "/assets/", "/play/", "/play/a/b", "/play/a%2Fb", "/play/-a", "/play/" + "a".repeat(65)]) {
+    for (const malformed of ["/studio/", "/studio/drafts/a%2Fb", "/studio/drafts/abc/extra", "/studio/works/a%2Fb", "/studio/works/a/b", "/assets/missing.js", "/assets/", "/play/", "/play/a/b", "/play/a%2Fb", "/play/-a", "/play/" + "a".repeat(65)]) {
       expect(parseRoute(malformed)).toEqual({ kind: "missing" });
     }
     expect(resolveLocale("zh-CN", ["en-US"])).toBe("zh-CN");
