@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { describeApiError, type FeedEntry, type PlayStartResult, type TracePage } from "../api";
 import { playStatus, usePlayText, type PlayText } from "../application/play-copy";
+import { workAssetImageURL } from "../api";
 import { createViewAssetResolver, PageRenderer } from "../renderer";
 import { awaitsCommitFeed, PlayerController, type PlayerAPI } from "./controller";
 import "./player.css";
@@ -134,7 +135,7 @@ export function Player({ client, initial }: { client: PlayerAPI; initial: PlaySt
         <PageRenderer
           view={view}
           text={t}
-          assetResolver={createViewAssetResolver(view, (id) => `/api/assets/${encodeURIComponent(id)}`)}
+          assetResolver={createViewAssetResolver(view, (id) => workAssetImageURL(initial.workId, id))}
           onActivate={(elementId) => controller.submit({ kind: "action", elementId })}
           conversation={!isScene ? <CommittedFeed feed={state.feed} /> : undefined}
           composer={<form className="lf-player-compose" onSubmit={(event) => {

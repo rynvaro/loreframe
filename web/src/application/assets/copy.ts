@@ -2,6 +2,14 @@ import { useLocale } from "../locale";
 
 const en = {
   system: "System library", shared: "Shared library", search: "Search assets", hideUpload: "Hide upload",
+  story: "Story library", storyHelp: "Private assets are visible only to the selected story until you share them locally.",
+  chooseStory: "Choose story", chooseStoryFirst: "Choose an existing story to browse or upload private assets.",
+  emptyStories: "No saved stories yet.", moreStories: "Load more stories", uploadedStory: "Image added to this story.",
+  share: "Share to library", confirmShare: "Confirm sharing", cancelShare: "Cancel sharing",
+  shareExplainer: "Other stories will be able to use this image. Existing stories keep the same image. Sharing cannot be undone.",
+  sharing: "Sharing image…", sharedDone: "Image moved to Shared library.",
+  shareUnknown: "The sharing result is unknown. Retry the same request or leave this page only after it is resolved.",
+  retryShare: "Retry same share", shareFailed: "Could not share this image. Refresh its details and try again.",
   upload: "Upload image", systemHelp: "Bundled images are read-only.", sharedHelp: "Uploaded images stay on this computer and can be reused across stories.",
   empty: "No images match this search.", failed: "Could not load the asset library.", loadMore: "Load more",
   all: "All", role: "Role", category: "Category", style: "Style", file: "Image file",
@@ -22,6 +30,14 @@ const en = {
 };
 const zh: typeof en = {
   system: "系统素材库", shared: "共享素材库", search: "搜索素材", hideUpload: "收起上传",
+  story: "故事素材库", storyHelp: "私有素材只供所选故事使用，除非你主动共享到本机素材库。",
+  chooseStory: "选择故事", chooseStoryFirst: "请选择一个已保存的故事，再浏览或上传私有素材。",
+  emptyStories: "没有已保存的故事。", moreStories: "加载更多故事", uploadedStory: "图片已加入此故事。",
+  share: "共享到素材库", confirmShare: "确认共享", cancelShare: "取消共享",
+  shareExplainer: "其他故事也能使用这张图。现有故事仍使用同一张图，共享后不可撤回。",
+  sharing: "正在共享图片…", sharedDone: "图片已移至共享素材库。",
+  shareUnknown: "共享结果未知。请重试同一次请求，确认结果后再离开。",
+  retryShare: "重试同一次共享", shareFailed: "无法共享这张图。请刷新详情后重试。",
   upload: "上传图片", systemHelp: "内置图片为只读。", sharedHelp: "上传的图片保存在本机，可在多个故事中复用。",
   empty: "没有符合条件的图片。", failed: "无法加载素材库。", loadMore: "加载更多",
   all: "全部", role: "用途", category: "类别", style: "风格", file: "图片文件",

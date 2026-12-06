@@ -98,7 +98,7 @@ test("marks an uploaded object, retries a lost result, and plays the same Shared
     await page.getByRole("button", { name: "Start", exact: true }).click();
     await page.getByRole("button", { name: "Enter room" }).click();
     await expect(page.getByRole("heading", { name: "Marked room" })).toBeVisible();
-    await expect.poll(() => page.locator(`img[src="/api/assets/${admitted}"]`).evaluate(img => (img as HTMLImageElement).naturalWidth)).toBe(200);
+    await expect.poll(() => page.locator(`img[src="/api/works/${workId}/asset-library/items/${admitted}/image"]`).evaluate(img => (img as HTMLImageElement).naturalWidth)).toBe(200);
     await page.getByRole("button", { name: "Use door" }).click();
     await expect(page.getByRole("button", { name: "Enter room" })).toBeVisible();
   }
@@ -146,7 +146,7 @@ test("uploads without marks and leaves manual hotspot geometry independent", asy
   await page.goto(`/play/${workId}`);
   await page.getByRole("button", { name: "Start", exact: true }).click();
   await page.getByRole("button", { name: "Enter plain room" }).click();
-  await expect(page.locator(`img[src="${image}"]`)).toBeVisible();
+  await expect(page.locator(`img[src="/api/works/${workId}/asset-library/items/${catalogId}/image"]`)).toBeVisible();
   await page.getByRole("button", { name: "Leave plain room" }).click();
   await expect(page.getByRole("button", { name: "Enter plain room" })).toBeVisible();
 });

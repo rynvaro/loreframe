@@ -383,7 +383,7 @@ func (s *Service) executeAction(sess *Session, before GameState, req ActivateReq
 	// snapshot that cannot be projected is a failed action, not a
 	// committed action without a view. The view is derived from
 	// exactly the snapshot the commit will publish.
-	view, err := BuildPageView(def, sess.revisionID, committed.CurrentPageID, committed, s.cfg.Catalog)
+	view, err := BuildPageView(def, sess.revisionID, committed.CurrentPageID, committed, work.CatalogForWork(s.cfg.Catalog, sess.workID))
 	if err != nil {
 		return nil, err
 	}
@@ -463,7 +463,7 @@ func (s *Service) lookupActionRecord(sess *Session, req ActivateRequest, payload
 // so the replayed view is the view of the committed state, not of
 // the current state.
 func (s *Service) replayAction(sess *Session, requestID string, event *ActionEvent, snapshot GameState) (*ActionResult, error) {
-	view, err := BuildPageView(sess.def, sess.revisionID, snapshot.CurrentPageID, snapshot, s.cfg.Catalog)
+	view, err := BuildPageView(sess.def, sess.revisionID, snapshot.CurrentPageID, snapshot, work.CatalogForWork(s.cfg.Catalog, sess.workID))
 	if err != nil {
 		return nil, errCandidate(CodeOutcomeUnavailable, "recorded action cannot be projected: %v", err)
 	}

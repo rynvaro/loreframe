@@ -176,7 +176,7 @@ func (s *Service) Start(ctx context.Context, req StartRequest) (*StartResult, er
 	if rev.WorkID != req.WorkID || rev.RevisionID != req.RevisionID {
 		return nil, errCandidate(CodeExecutionFailed, "revision reader returned a different work/revision identity")
 	}
-	if err := work.Validate(rev.Definition, s.cfg.Catalog); err != nil {
+	if err := work.Validate(rev.Definition, work.CatalogForWork(s.cfg.Catalog, req.WorkID)); err != nil {
 		return nil, err
 	}
 	values, err := rev.Definition.DefaultValues()
@@ -192,7 +192,7 @@ func (s *Service) Start(ctx context.Context, req StartRequest) (*StartResult, er
 	// initial view cannot be projected is not a usable session,
 	// so Start fails here instead of publishing a session that
 	// can never render.
-	view, err := BuildPageView(rev.Definition, req.RevisionID, initial.CurrentPageID, initial, s.cfg.Catalog)
+	view, err := BuildPageView(rev.Definition, req.RevisionID, initial.CurrentPageID, initial, work.CatalogForWork(s.cfg.Catalog, req.WorkID))
 	if err != nil {
 		return nil, err
 	}
@@ -325,7 +325,7 @@ func (s *Service) replayCreation(ctx context.Context, rec *creationRecord) (*Sta
 		Values:        values,
 		StateSequence: 0,
 	}
-	view, err := BuildPageView(sess.def, sess.revisionID, initial.CurrentPageID, initial, s.cfg.Catalog)
+	view, err := BuildPageView(sess.def, sess.revisionID, initial.CurrentPageID, initial, work.CatalogForWork(s.cfg.Catalog, sess.workID))
 	if err != nil {
 		return nil, err
 	}
@@ -544,7 +544,7 @@ func (s *Service) snapshot(sess *Session, busy bool) (*SessionSnapshot, error) {
 	turnCount := sess.turnCount
 	eventCount := len(sess.events)
 	sess.mu.Unlock()
-	view, err := BuildPageView(sess.def, sess.revisionID, state.CurrentPageID, state, s.cfg.Catalog)
+	view, err := BuildPageView(sess.def, sess.revisionID, state.CurrentPageID, state, work.CatalogForWork(s.cfg.Catalog, sess.workID))
 	if err != nil {
 		return nil, err
 	}

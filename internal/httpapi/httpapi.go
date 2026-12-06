@@ -157,6 +157,11 @@ func (s *Server) routes() {
 		s.mux.HandleFunc("/api/asset-library/search", s.handleAssetSearch)
 		s.mux.HandleFunc("/api/asset-library/items/{id}", s.handleAssetDetail)
 		s.mux.HandleFunc("/api/asset-library/uploads", s.handleAssetUpload)
+		s.mux.HandleFunc("/api/works/{work}/asset-library/search", s.handleAssetSearch)
+		s.mux.HandleFunc("/api/works/{work}/asset-library/items/{id}", s.handleAssetDetail)
+		s.mux.HandleFunc("/api/works/{work}/asset-library/items/{id}/image", s.handleStoryAssetImage)
+		s.mux.HandleFunc("/api/works/{work}/asset-library/items/{id}/share", s.handleAssetShare)
+		s.mux.HandleFunc("/api/works/{work}/asset-library/uploads", s.handleAssetUpload)
 	}
 	s.registerSessionRoutes()
 	s.mux.HandleFunc("/", s.handleUnknown)

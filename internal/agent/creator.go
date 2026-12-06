@@ -258,7 +258,7 @@ func (s *CreatorService) SendMessageRetained(ctx context.Context, req CreatorMes
 	// The selection must name a real resource of the pinned base
 	// before a paid Run is admitted: shape was checked above,
 	// scope is checked here, against the exact base.
-	if err := validateSelectionScope(rev.Definition, s.catalog, req.Selection); err != nil {
+	if err := validateSelectionScope(ctx, req.WorkID, rev.Definition, s.catalog, req.Selection); err != nil {
 		return nil, nil, err
 	}
 
@@ -272,6 +272,7 @@ func (s *CreatorService) SendMessageRetained(ctx context.Context, req CreatorMes
 	}
 
 	staging := newCreatorStaging(rev.Definition, s.catalog)
+	staging.workID = req.WorkID
 	if s.diagnostics != nil {
 		staging.proposalDiagnostics = &creatorProposalDiagnostics{}
 	}
@@ -529,11 +530,11 @@ func validateCreatorMessageRequest(req CreatorMessageRequest) error {
 // a paid Run is admitted. It reuses the tool's own resource lookup,
 // so admission and the tools agree on what exists. A nil selection
 // needs no scope.
-func validateSelectionScope(base *work.WorkDefinition, catalog *assets.Catalog, sel *work.CreatorSelection) error {
+func validateSelectionScope(ctx context.Context, workID string, base *work.WorkDefinition, catalog *assets.Catalog, sel *work.CreatorSelection) error {
 	if sel == nil {
 		return nil
 	}
-	if _, ok := readResource(base, catalog, sel.Kind, sel.ID, sel.ParentPageID); !ok {
+	if _, ok := readResource(ctx, workID, base, catalog, sel.Kind, sel.ID, sel.ParentPageID); !ok {
 		return creatorError("invalid_input", "selection does not name a resource of the base revision", domain.RunRef{}, "")
 	}
 	return nil

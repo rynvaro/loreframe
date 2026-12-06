@@ -29,7 +29,7 @@ func (s *Server) assetError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case "asset_not_found":
 		status = http.StatusNotFound
-	case "asset_operation_conflict":
+	case "asset_operation_conflict", "asset_scope_conflict":
 		status = http.StatusConflict
 	case "request_too_large":
 		status = http.StatusRequestEntityTooLarge
@@ -92,6 +92,21 @@ func (s *Server) handleAssetSearch(w http.ResponseWriter, r *http.Request) {
 		s.assetError(w, &assets.LibraryError{Code: work.CodeInvalidInput})
 		return
 	}
+	if id := r.PathValue("work"); id != "" {
+		story, err := s.svc.Work(r.Context(), id)
+		if s.writeErrorOr(w, err) {
+			return
+		}
+		revision, err := s.svc.Revision(r.Context(), story.ID, story.HeadRevisionID)
+		if s.writeErrorOr(w, err) {
+			return
+		}
+		input.WorkID, input.RevisionID = story.ID, revision.ID
+		input.Referenced = make(map[string]bool, len(revision.Definition.Assets))
+		for _, ref := range revision.Definition.Assets {
+			input.Referenced[ref.CatalogID] = true
+		}
+	}
 	page, err := s.library.Search(r.Context(), input)
 	if err != nil {
 		s.assetError(w, err)
@@ -106,7 +121,11 @@ func (s *Server) handleAssetDetail(w http.ResponseWriter, r *http.Request) {
 		s.methodNotAllowed(w, r, http.MethodGet)
 		return
 	}
-	detail, err := s.library.Detail(r.Context(), r.PathValue("id"))
+	workID, ok := s.assetWork(w, r)
+	if !ok {
+		return
+	}
+	detail, err := s.library.Detail(r.Context(), workID, r.PathValue("id"))
 	if err != nil {
 		s.assetError(w, err)
 		return
@@ -162,6 +181,10 @@ func (s *Server) handleAssetUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.guardWrite(w, r) {
+		return
+	}
+	workID, ok := s.assetWork(w, r)
+	if !ok {
 		return
 	}
 	select {
@@ -239,13 +262,84 @@ func (s *Server) handleAssetUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := string(parts["requestId"])
-	detail, err := s.library.RegisterShared(r.Context(), id, meta, parts["image"])
+	detail, err := s.library.RegisterUpload(r.Context(), workID, id, meta, parts["image"])
 	if err != nil {
 		s.assetError(w, err)
 		return
 	}
-	s.writeJSON(w, http.StatusOK, struct {
-		RequestID string        `json:"requestId"`
-		Asset     assets.Detail `json:"asset"`
-	}{id, detail})
+	s.writeJSON(w, http.StatusOK, assetReceipt{id, detail})
+}
+
+type assetReceipt struct {
+	RequestID string        `json:"requestId"`
+	Asset     assets.Detail `json:"asset"`
+}
+
+func (s *Server) assetWork(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id := r.PathValue("work")
+	if id == "" {
+		return "", true
+	}
+	item, err := s.svc.Work(r.Context(), id)
+	if s.writeErrorOr(w, err) {
+		return "", false
+	}
+	return item.ID, true
+}
+
+func (s *Server) handleStoryAssetImage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	if r.Method != http.MethodGet {
+		s.methodNotAllowed(w, r, http.MethodGet)
+		return
+	}
+	workID, ok := s.assetWork(w, r)
+	if !ok {
+		return
+	}
+	detail, data, err := s.library.Read(r.Context(), workID, r.PathValue("id"))
+	if err != nil {
+		s.assetError(w, err)
+		return
+	}
+	serveCatalogImage(w, detail.MediaType, detail.Digest, data, true)
+}
+
+type shareAssetRequest struct {
+	RequestID string
+}
+
+func (in *shareAssetRequest) UnmarshalJSON(data []byte) error {
+	fields, err := strictFields(data, "requestId")
+	if err != nil {
+		return err
+	}
+	_, err = decodeStrictField(fields, "requestId", &in.RequestID)
+	return err
+}
+
+func (s *Server) handleAssetShare(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	if r.Method != http.MethodPost {
+		s.methodNotAllowed(w, r, http.MethodPost)
+		return
+	}
+	if !s.guardWrite(w, r) {
+		return
+	}
+	workID, ok := s.assetWork(w, r)
+	if !ok {
+		return
+	}
+	var input shareAssetRequest
+	if err := s.decodeBody(r, &input); err != nil {
+		s.writeError(w, err)
+		return
+	}
+	detail, err := s.library.Share(r.Context(), workID, r.PathValue("id"), input.RequestID)
+	if err != nil {
+		s.assetError(w, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, assetReceipt{input.RequestID, detail})
 }

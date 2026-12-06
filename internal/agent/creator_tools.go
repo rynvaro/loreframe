@@ -219,6 +219,7 @@ type creatorStaging struct {
 	mu        sync.Mutex
 	base      *work.WorkDefinition
 	catalog   *assets.Catalog
+	workID    string
 	candidate *stagedCandidate
 	attempts  int
 	// resultBytes is the cumulative tool-result bytes this Run has
@@ -525,7 +526,7 @@ func (e readResourceExecutor) Execute(ctx context.Context, call domain.ToolCall)
 	catalog := e.staging.catalog
 	e.staging.mu.Unlock()
 
-	result, ok := readResource(base, catalog, args.Kind, args.ID, args.ParentPageID)
+	result, ok := readResource(ctx, e.staging.workID, base, catalog, args.Kind, args.ID, args.ParentPageID)
 	if !ok {
 		// Fixed diagnostic: the kind is allowlisted and safe,
 		// the model-provided ID is not echoed. The model knows
@@ -582,7 +583,7 @@ func assetDetail(id string, entry assets.Entry) *creatorAssetDetail {
 
 // readResource reads one resource from the pinned base. ok is false
 // when the resource does not exist or is out of scope.
-func readResource(base *work.WorkDefinition, catalog *assets.Catalog, kind, id, parentPageID string) (creatorResourceResult, bool) {
+func readResource(ctx context.Context, workID string, base *work.WorkDefinition, catalog *assets.Catalog, kind, id, parentPageID string) (creatorResourceResult, bool) {
 	switch kind {
 	case "character":
 		c, ok := base.Characters[id]
@@ -631,13 +632,13 @@ func readResource(base *work.WorkDefinition, catalog *assets.Catalog, kind, id, 
 		if !ok {
 			return creatorResourceResult{}, false
 		}
-		entry, ok := catalog.Entry(ref.CatalogID)
+		entry, ok := catalog.AuthoringEntry(ctx, workID, ref.CatalogID)
 		if !ok {
 			return creatorResourceResult{}, false
 		}
 		return creatorResourceResult{Kind: kind, ID: id, Asset: assetDetail(ref.CatalogID, entry)}, true
 	case "catalog_asset":
-		entry, ok := catalog.Entry(id)
+		entry, ok := catalog.AuthoringEntry(ctx, workID, id)
 		if !ok {
 			return creatorResourceResult{}, false
 		}
@@ -691,14 +692,14 @@ func (e proposeChangesExecutor) Execute(ctx context.Context, call domain.ToolCal
 	if err != nil {
 		return "", publicRejection(err)
 	}
-	cand, err := work.ApplyBatch(st.base, ops, st.catalog)
+	cand, err := work.ApplyBatch(st.base, ops, work.CatalogForWork(st.catalog, st.workID))
 	if err != nil {
 		if note != nil {
 			note.rejected(err)
 		}
 		return "", publicRejection(err)
 	}
-	if err := work.Validate(cand, st.catalog); err != nil {
+	if err := work.Validate(cand, work.CatalogForWork(st.catalog, st.workID)); err != nil {
 		if note != nil {
 			note.rejected(err)
 		}

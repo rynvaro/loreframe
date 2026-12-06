@@ -189,8 +189,8 @@ func TestMigrateFreshAndIdempotent(t *testing.T) {
 	if err := s.DB().QueryRow("SELECT value FROM schema_meta WHERE key = 'version'").Scan(&version); err != nil {
 		t.Fatalf("schema version: %v", err)
 	}
-	if version != "2" {
-		t.Fatalf("schema version = %q, want 2", version)
+	if version != "3" {
+		t.Fatalf("schema version = %q, want 3", version)
 	}
 	for _, table := range []string{"works", "work_revisions", "change_proposals"} {
 		if countRows(t, s.DB(), "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", table) != 1 {
@@ -200,6 +200,46 @@ func TestMigrateFreshAndIdempotent(t *testing.T) {
 	_ = s.Close()
 	if _, err := Open(context.Background(), path); err != nil {
 		t.Fatalf("reopen migrated database: %v", err)
+	}
+}
+
+func TestMigrationPreservesSharedAssetAndOperation(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"001_init.sql", "002_asset_library.sql"} {
+		script, err := migrationFS.ReadFile("migrations/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(string(script)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO schema_meta(key,value) VALUES('version','2');
+		INSERT INTO library_assets(catalog_id,metadata_json,image) VALUES('asset_legacy','{}',x'0102');
+		INSERT INTO library_operations(request_id,kind,fingerprint,catalog_id) VALUES('legacy','upload','original','asset_legacy');`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	var owner, origin sql.NullString
+	var rgba, fingerprint string
+	if err := store.DB().QueryRow(`SELECT owner_work_id, origin_work_id, hex(image), fingerprint FROM library_assets
+		JOIN library_operations USING(catalog_id) WHERE request_id='legacy'`).Scan(&owner, &origin, &rgba, &fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	if owner.Valid || origin.Valid || rgba != "0102" || fingerprint != "original" {
+		t.Fatalf("migration changed legacy Shared asset or replay identity")
 	}
 }
 

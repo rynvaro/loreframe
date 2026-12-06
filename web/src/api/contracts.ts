@@ -432,20 +432,21 @@ export interface TracePage {
 }
 
 export type AssetRole = "background" | "object" | "avatar";
-export type LibraryCollection = "system" | "shared";
+export type LibraryCollection = "system" | "shared" | "story";
+export type AssetScope = { kind: "system" | "shared" } | { kind: "story"; workId: string };
 export type AssetRegion = { x: number; y: number; width: number; height: number };
 export type LibraryCard = {
   catalogId: string; kind: "image"; name?: string; role?: AssetRole;
   category?: string; style?: string; description?: string; tags: string[];
   mediaType: string; width: number; height: number; aspectRatio: number;
-  source: "bundled" | "uploaded"; scope: { kind: LibraryCollection };
+  source: "bundled" | "uploaded"; scope: AssetScope;
   hasAnchors: boolean; imageUrl: string;
 };
 export type LibraryAsset = LibraryCard & { digest: string; anchors: Record<string, AssetRegion> };
-export type LibraryQuery = { collection: LibraryCollection; q?: string; role?: AssetRole; category?: string; style?: string; cursor?: string };
+export type LibraryQuery = { collection?: LibraryCollection; workId?: string; q?: string; role?: AssetRole; category?: string; style?: string; cursor?: string };
 export type LibraryPage = {
   items: LibraryCard[];
   facets: Record<"roles" | "categories" | "styles", { value: string; count: number }[]>;
   nextCursor?: string;
 };
-export type FrozenAssetUpload = Readonly<{ requestId: string; metadata: string; file: File }>;
+export type FrozenAssetUpload = Readonly<{ requestId: string; metadata: string; file: File; workId?: string }>;

@@ -229,15 +229,15 @@ func headRevisionID(ctx context.Context, tx *sql.Tx, workID string) (string, err
 // transaction, rechecking the exact candidate the service validated
 // before the transaction. A validation failure is returned as-is;
 // a definition that cannot be decoded is a storage failure.
-func (s *Store) revalidate(ctx context.Context, tx *sql.Tx, def *work.WorkDefinition) error {
+func (s *Store) revalidate(ctx context.Context, tx *sql.Tx, workID string, def *work.WorkDefinition) error {
 	if def == nil {
 		return work.NewRepositoryError(work.CodeInvalidInput, "definition is required")
 	}
 	catalog := s.catalog
 	if scoped, ok := catalog.(interface {
-		CatalogInTransaction(context.Context, *sql.Tx) work.Catalog
+		CatalogInTransaction(context.Context, *sql.Tx, string) work.Catalog
 	}); ok {
-		catalog = scoped.CatalogInTransaction(ctx, tx)
+		catalog = scoped.CatalogInTransaction(ctx, tx, workID)
 	}
 	if err := work.Validate(def, catalog); err != nil {
 		return err
@@ -285,7 +285,7 @@ func (s *Store) CreateWork(ctx context.Context, in work.CreateWorkRequest) (*wor
 				return nil
 			}
 		}
-		if err := s.revalidate(ctx, tx, in.Definition); err != nil {
+		if err := s.revalidate(ctx, tx, "", in.Definition); err != nil {
 			return err
 		}
 		workID, err := newID("work_")
@@ -606,7 +606,7 @@ func (s *Store) CommitRevision(ctx context.Context, in work.CommitRevisionReques
 		if _, err := loadRevisionOfWorkTx(ctx, tx, in.WorkID, in.BaseRevisionID); err != nil {
 			return err
 		}
-		if err := s.revalidate(ctx, tx, in.Definition); err != nil {
+		if err := s.revalidate(ctx, tx, in.WorkID, in.Definition); err != nil {
 			return err
 		}
 		if head != in.BaseRevisionID {
@@ -794,7 +794,7 @@ func (s *Store) SaveProposal(ctx context.Context, in work.SaveProposalRequest) (
 		if _, err := loadRevisionOfWorkTx(ctx, tx, in.WorkID, in.BaseRevisionID); err != nil {
 			return err
 		}
-		if err := s.revalidate(ctx, tx, in.Candidate); err != nil {
+		if err := s.revalidate(ctx, tx, in.WorkID, in.Candidate); err != nil {
 			return err
 		}
 		propID, err := newID("prop_")
@@ -1092,7 +1092,7 @@ func (s *Store) ApplyProposal(ctx context.Context, proposalID string) (*work.Pro
 		if err != nil {
 			return err
 		}
-		if err := s.revalidate(ctx, tx, prop.Candidate); err != nil {
+		if err := s.revalidate(ctx, tx, prop.WorkID, prop.Candidate); err != nil {
 			return err
 		}
 		now := s.nowMillis()

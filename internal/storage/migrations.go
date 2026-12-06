@@ -22,7 +22,7 @@ var migrationFS embed.FS
 
 // LatestSchemaVersion is the newest migration the code understands.
 // A database reporting a newer version fails startup clearly.
-const LatestSchemaVersion = 2
+const LatestSchemaVersion = 3
 
 // schemaVersionKey is the schema_meta key holding the version.
 const schemaVersionKey = "version"

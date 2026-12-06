@@ -54,7 +54,7 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 		CurrentPageID: pageID,
 		Values:        values,
 		StateSequence: 0,
-	}, s.catalog)
+	}, work.CatalogForWork(s.catalog, workID))
 	if s.writeErrorOr(w, err) {
 		return
 	}
@@ -91,7 +91,7 @@ func (s *Server) previewDefinition(r *http.Request, workID string, in *previewRe
 		if err != nil {
 			return nil, previewSourceIdentity{}, err
 		}
-		cand, err := work.ApplyBatch(base.Definition, ops, s.catalog)
+		cand, err := work.ApplyBatch(base.Definition, ops, work.CatalogForWork(s.catalog, workID))
 		if err != nil {
 			return nil, previewSourceIdentity{}, err
 		}
