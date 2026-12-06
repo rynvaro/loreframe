@@ -114,4 +114,4 @@ See [D11](asset-library.md) and #68. Add bounded search_assets and explicitly au
 
 ## Pre-work initialization extension (proposed D9)
 
-See [AI-assisted story initialization](story-initialization.md) for the isolated draft-only Run, narrow staging tool and explicit creation handoff. Existing work-scoped Creator and player contracts remain unchanged; no Kernel extension.
+See [durable story drafts](story-initialization.md) for the isolated draft-only Run, narrow staging tool and durable generation intent/result fenced by draft version and attempt. The StoryDraft service owns persistence and atomic conversion; existing work-scoped Creator and player contracts remain unchanged. #75 owns the backend; #63 consumes it. No Kernel extension.
