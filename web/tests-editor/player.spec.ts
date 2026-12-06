@@ -1,3 +1,4 @@
+import { choosePreference, openStudioWork } from "./shell-helpers";
 import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
@@ -26,7 +27,7 @@ test("plays a saved revision, navigates in the same session, and shows committed
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/studio");
-  await page.getByLabel("Work:").selectOption(workId);
+  await openStudioWork(page, workId);
   await page.getByRole("listitem").filter({ hasText: "(head)" }).getByRole("button", { name: "Inspect" }).click();
   await page.getByRole("button", { name: "Play this revision" }).click();
 
@@ -51,7 +52,7 @@ test("plays a saved revision, navigates in the same session, and shows committed
   try {
     await responseReady;
     await expect(player.getByRole("button", { name: "Enter the room" })).toBeDisabled();
-    await page.getByLabel("Appearance:").selectOption("dark");
+    await choosePreference(page, "Appearance:", "dark");
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await expect(session).toHaveText(identity);
     await expect(player.getByText("Welcome to the reading room.", { exact: false })).toHaveCount(1);
@@ -65,7 +66,7 @@ test("plays a saved revision, navigates in the same session, and shows committed
   await expect(player.getByText("Welcome to the reading room.", { exact: false })).toHaveCount(1);
 
   await page.setViewportSize({ width: 1200, height: 850 });
-  await page.getByLabel("Appearance:").selectOption("light");
+  await choosePreference(page, "Appearance:", "light");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   const composer = player.getByLabel("Message to character");
   await composer.fill("Tell me about the room.");
@@ -94,7 +95,7 @@ test("dismisses removed sessions and recovers from a lost close response without
   expect(created.ok(), await created.text()).toBeTruthy();
   const { workId } = await created.json();
   await page.goto("/studio");
-  await page.getByLabel("Work:").selectOption(workId);
+  await openStudioWork(page, workId);
   await page.getByRole("listitem").filter({ hasText: "(head)" }).getByRole("button", { name: "Inspect" }).click();
   const player = page.getByRole("region", { name: "Interactive player" });
   const play = page.getByRole("button", { name: "Play this revision" });
@@ -138,7 +139,7 @@ test("does not resend a committed capacity-limited reply after a failed feed ref
   expect(created.ok(), await created.text()).toBeTruthy();
   const { workId } = await created.json();
   await page.goto("/studio");
-  await page.getByLabel("Work:").selectOption(workId);
+  await openStudioWork(page, workId);
   await page.getByRole("listitem").filter({ hasText: "(head)" }).getByRole("button", { name: "Inspect" }).click();
   await page.getByRole("button", { name: "Play this revision" }).click();
   const player = page.getByRole("region", { name: "Interactive player" });
@@ -343,8 +344,8 @@ test.describe("public player experience", () => {
     await player.getByRole("button", { name: "Inspect the parcel" }).press("Enter");
     await received;
     try {
-      await page.getByLabel("Language").selectOption("zh-CN");
-      await page.getByLabel("外观:").selectOption("dark");
+      await choosePreference(page, "Language", "zh-CN");
+      await choosePreference(page, "外观:", "dark");
       await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
       await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
       const localized = page.getByRole("region", { name: "互动玩家" });

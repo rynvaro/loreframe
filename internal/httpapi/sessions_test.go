@@ -1399,7 +1399,7 @@ func TestApplicationShellRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	ts := newSessionTestServer(t, sessionServerOptions{webDir: webDir})
-	for _, route := range []string{"/", "/studio", "/play/work_A-1", "/play/" + strings.Repeat("a", work.MaxIDLength)} {
+	for _, route := range []string{"/", "/studio", "/studio/new", "/studio/works/work_A-1", "/assets", "/play/work_A-1", "/play/" + strings.Repeat("a", work.MaxIDLength)} {
 		t.Run(route, func(t *testing.T) {
 			for _, method := range []string{http.MethodGet, http.MethodHead} {
 				status, body, headers := ts.do(t, method, route, nil, nil)
@@ -1419,7 +1419,8 @@ func TestApplicationShellRoutes(t *testing.T) {
 		})
 	}
 	for _, route := range []string{
-		"/studio/", "/studio/extra", "/%73tudio", "/play", "/play/", "/play//valid",
+		"/studio/", "/studio/extra", "/%73tudio", "/studio/new/", "/studio/works/-bad",
+		"/studio/works/a%2Fb", "/studio/works/a/b", "/studio/drafts/draft_1", "/%61ssets", "/assets/", "/play", "/play/", "/play//valid",
 		"/play/-starts-with-hyphen", "/play/a.b", "/play/a/b", "/play/a%2Fb", "/play/%61",
 		"/play/" + strings.Repeat("a", work.MaxIDLength+1), "/unrecognized", "/assets/missing.js",
 		"/api/unknown", "/play/../studio",
@@ -1430,7 +1431,7 @@ func TestApplicationShellRoutes(t *testing.T) {
 		}
 	}
 	disabled := newSessionTestServer(t, sessionServerOptions{})
-	for _, route := range []string{"/", "/studio", "/play/work_1"} {
+	for _, route := range []string{"/", "/studio", "/studio/new", "/studio/works/work_1", "/assets", "/play/work_1"} {
 		status, body, _ := disabled.do(t, http.MethodGet, route, nil, nil)
 		if status != http.StatusNotFound || decodeError(t, body).Error.Code != CodeNotFound {
 			t.Fatalf("disabled GET %s: status=%d, body=%q", route, status, body)

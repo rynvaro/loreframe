@@ -1,6 +1,9 @@
 export type Route =
   | { kind: "gallery" }
   | { kind: "studio" }
+  | { kind: "create" }
+  | { kind: "work"; workId: string }
+  | { kind: "assets" }
   | { kind: "play"; workId: string }
   | { kind: "missing" };
 
@@ -8,8 +11,18 @@ const workSegment = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 export function parseRoute(path: string): Route {
   if (path === "/") return { kind: "gallery" };
   if (path === "/studio") return { kind: "studio" };
-  const id = path.startsWith("/play/") ? path.slice(6) : "";
-  return workSegment.test(id) ? { kind: "play", workId: id } : { kind: "missing" };
+  if (path === "/studio/new") return { kind: "create" };
+  if (path === "/assets") return { kind: "assets" };
+  for (const [prefix, kind] of [["/play/", "play"], ["/studio/works/", "work"]] as const) {
+    if (!path.startsWith(prefix)) continue;
+    const workId = path.slice(prefix.length);
+    if (workSegment.test(workId)) return { kind, workId };
+  }
+  return { kind: "missing" };
+}
+
+export function studioWorkPath(workId: string) {
+  return `/studio/works/${encodeURIComponent(workId)}`;
 }
 
 export function playPath(workId: string) {

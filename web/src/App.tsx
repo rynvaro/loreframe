@@ -1,12 +1,16 @@
 import { playStatus, usePlayText } from "./application/play-copy";
 import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { LoreFrameClient } from "./api";
-import { ApplicationToolbar, RouteControls } from "./application/chrome";
-import { Gallery } from "./application/Gallery";
+import { ApplicationToolbar, ProductChrome } from "./application/chrome";
+import { StoryShelf } from "./application/StoryShelf";
+import { AssetLibrary } from "./application/catalog";
+import { NewStory } from "./application/NewStory";
 import { LocaleProvider, useLocale } from "./application/locale";
 import { createNavigation } from "./application/navigation";
 import { SavedWorkEntry } from "./application/SavedWorkEntry";
-import { AppearanceProvider, AppShell } from "./editor/shell";
+import { AppearanceProvider } from "./application/appearance";
+import { AppShell } from "./editor/shell";
+import "./editor/editor.css";
 import RendererHarness from "./renderer/RendererHarness";
 import { createSessionCleanup } from "./sessions/cleanup";
 import "./application/application.css";
@@ -23,21 +27,25 @@ function Product() {
   const t = usePlayText();
   useEffect(navigation.attach, [navigation]);
 
-  return <ApplicationToolbar.Provider value={<RouteControls navigation={navigation} route={route} />}>
-    {route.kind === "studio" ? <Suspense fallback={<AppShell title="LoreFrame" wide>
-      <p role="status">{copy.studio}…</p>
+  return <ApplicationToolbar.Provider value>
+    <ProductChrome navigation={navigation} route={route} />
+    {route.kind === "work" ? <Suspense fallback={<AppShell title="Loreframe" wide>
+      <p role="status">{copy.loadingWork}</p>
     </AppShell>}>
-      <Workbench navigation={navigation} sessionCleanup={cleanup} />
+      <Workbench key={route.workId} initialWorkId={route.workId} sharedClient={client} navigation={navigation} sessionCleanup={cleanup} />
     </Suspense> :
-      <AppShell title="LoreFrame" wide>
+      <AppShell title="Loreframe" wide>
         {failure ? <div role="alert" className="ed-panel">
           <p>{copy.cleanupFailed} {failure.sessionId}: {playStatus(t, failure.message)}</p>
           <button type="button" className="ed-button" onClick={() => void cleanup.retry(failure)}>{copy.retryClose}</button>
         </div> : null}
-        {route.kind === "gallery" ? <Gallery client={client} navigation={navigation} /> :
-          route.kind === "play" ? <SavedWorkEntry key={route.workId} workId={route.workId} client={client}
-            navigation={navigation} onCleanupFailed={cleanup.report} /> :
-            <h2>{copy.notFound}</h2>}
+        {route.kind === "gallery" || route.kind === "studio"
+          ? <StoryShelf key={route.kind} studio={route.kind === "studio"} client={client} navigation={navigation} />
+          : route.kind === "create" ? <NewStory client={client} navigation={navigation} />
+          : route.kind === "assets" ? <AssetLibrary client={client} />
+          : route.kind === "play" ? <SavedWorkEntry key={route.workId} workId={route.workId} client={client}
+            navigation={navigation} onCleanupFailed={cleanup.report} />
+          : <h1>{copy.notFound}</h1>}
       </AppShell>}
   </ApplicationToolbar.Provider>;
 }

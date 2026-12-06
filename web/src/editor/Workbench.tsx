@@ -1,7 +1,7 @@
 import { studioStatus, useStudioText } from "./studio-copy";
 import "./studio.css";
 import { createDepartureConsent } from "../application/departure-consent";
-import type { Navigation } from "../application/navigation";
+import { studioWorkPath, type Navigation } from "../application/navigation";
 import { useLocale } from "../application/locale";
 import { createSessionCleanup } from "../sessions/cleanup";
 // Workbench (T12, D5). The actual workbench replaces the
@@ -74,13 +74,15 @@ interface ConfirmState {
   beforeProceed?: () => boolean;
 }
 
-export function Workbench({ navigation, sessionCleanup }: {
+export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedClient }: {
   navigation?: Navigation;
+  initialWorkId?: string;
+  sharedClient?: LoreFrameClient;
   sessionCleanup?: ReturnType<typeof createSessionCleanup>;
 } = {}) {
   const { copy } = useLocale();
   const t = useStudioText();
-  const client = useMemo(() => new LoreFrameClient(), []);
+  const client = useMemo(() => sharedClient ?? new LoreFrameClient(), [sharedClient]);
   const [works, setWorks] = useState<WorkSummary[]>([]);
   const [worksCursor, setWorksCursor] = useState<string | undefined>(undefined);
   const [worksHasMore, setWorksHasMore] = useState(false);
@@ -202,6 +204,10 @@ export function Workbench({ navigation, sessionCleanup }: {
     resetEntryPresentation();
   }, [coordinator, resetEntryPresentation]);
 
+  useEffect(() => {
+    if (initialWorkId && coordinator.getSnapshot().openWorkId !== initialWorkId) openWork(initialWorkId);
+  }, [coordinator, initialWorkId, openWork]);
+
   const sessionConsent = useCallback((departure: "work" | "play", forRoute = false) =>
     createDepartureConsent(() => {
       const { creator, play } = creationRisksRef.current;
@@ -311,32 +317,36 @@ export function Workbench({ navigation, sessionCleanup }: {
     }
   }, [cleanup, cleanupFailure, setNotice]);
 
-  const switchWork = (workId: string) => requireClean(
-    () => openWork(workId),
-    "Save or discard your edits before switching works.",
-    { sessionDeparture: "work" },
-  );
-  const requestNewWork = () => requireClean(
-    () => {
+  const switchWork = (workId: string) => {
+    if (navigation && initialWorkId) {
+      navigation.navigate(studioWorkPath(workId));
+      return;
+    }
+    requireClean(() => openWork(workId), "Save or discard your edits before switching works.", { sessionDeparture: "work" });
+  };
+  const requestNewWork = () => {
+    if (navigation && initialWorkId) {
+      navigation.navigate("/studio/new");
+      return;
+    }
+    requireClean(() => {
       if (!coordinator.leaveForNewWork()) return;
       resetEntryPresentation();
       setShowCreate(true);
-    },
-    "Save or discard your edits before creating a new work.",
-    { sessionDeparture: "work" },
-  );
-  const requestLibrary = () => requireClean(
-    () => {
+    }, "Save or discard your edits before creating a new work.", { sessionDeparture: "work" });
+  };
+  const requestLibrary = () => {
+    if (navigation && initialWorkId) {
+      navigation.navigate("/studio");
+      return;
+    }
+    requireClean(() => {
       if (!coordinator.leaveForNewWork()) return;
       resetEntryPresentation();
       setShowCreate(false);
-      // Refresh the authoritative first page after the save/discard guard
-      // accepts departure. Saves, applies and restores may change metadata.
       void loadWorks();
-    },
-    "Save or discard your edits before returning to your stories.",
-    { sessionDeparture: "work" },
-  );
+    }, "Save or discard your edits before returning to your stories.", { sessionDeparture: "work" });
+  };
   const jumpTo = (region: HTMLDivElement | null) => {
     region?.focus({ preventScroll: true });
     region?.scrollIntoView?.({ block: "start" });
@@ -399,7 +409,7 @@ export function Workbench({ navigation, sessionCleanup }: {
       sideLabel={t("Assistant and review")}
       toolbar={
         <WorkbenchToolbar
-          works={works} openWorkId={openWorkId} hasHead={Boolean(head)}
+          works={works} openWorkId={openWorkId} openTitle={head?.definition.title} hasHead={Boolean(head)}
           workSelectionBlocked={busy || confirm !== null || recovery.kind === "unknown"}
           dirty={dirty} isSaved={!busy && recovery.kind === "none"} saving={saving} saveBlocked={!dirty || saveBlocked}
           discardBlocked={!dirty || busy || recovery.kind === "unknown"}
@@ -563,14 +573,14 @@ export function Workbench({ navigation, sessionCleanup }: {
           }}
           onCancel={() => setShowCreate(false)}
         />
-      ) : !openWorkId ? (
+      ) : !openWorkId && !initialWorkId ? (
         <WorkList
           works={works} worksHasMore={worksHasMore} navigation={navigation}
           loading={worksLoading} failed={worksError !== null}
           onCreate={requestNewWork} onRetry={() => void loadWorks()}
           onOpen={switchWork} onMore={() => void loadWorks(worksCursor)}
         />
-      ) : !head || !workingDefinition ? (
+      ) : !openWorkId || !head || !workingDefinition ? (
           <WorkOpening headError={headError} />
       ) : (
         <>
