@@ -182,3 +182,7 @@ Local single-user scope is intentional. Separate product roles are not authentic
 | S-14 | Creator retry after response loss/restart finds stored proposal without another Run. |
 
 Test actual SQLite and HTTP handlers, not mock-only persistence. Cross-check D3/D4/D5/D6 scenarios, deterministic fixtures, race/fault tests and real-provider acceptance. Exact driver, schema migration SQL, DTO implementation and budget tuning belong to scoped implementation issues; the agreed semantics above are mandatory.
+
+## Pre-work initialization extension (proposed D9)
+
+[AI-assisted story initialization](story-initialization.md) proposes a narrow non-persisting draft endpoint for #63. The existing POST /api/works contract, durable creation request identity and atomic initial work/revision transaction remain authoritative. The proposed generation request has a separate bounded process-local identity and no cross-restart draft persistence guarantee.
