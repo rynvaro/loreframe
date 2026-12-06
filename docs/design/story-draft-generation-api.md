@@ -22,9 +22,16 @@ suggestions; the caller must obtain replacement confirmation before submitting
 this option for a draft with entries. An opt-out generation never passes
 manual rows to the model or replaces them, including incomplete rows.
 
-Outcomes include `draftId`, `requestId`, `status`, `expectedVersion`, and
-optional `runRef`, `publishedVersion`, `suggestion`, `errorCode`, and
-`interrupted`. Status values are `pending`, `succeeded`, `stale`, `failed`,
+Outcomes include `draftId`, `requestId`, `status`, `expectedVersion`,
+`includeInitialWorldbook`, and optional `runRef`, `publishedVersion`,
+`suggestion`, `errorCode`, `resumeIntent`, and `interrupted`.
+The durable pending receipt exposes `resumeIntent` with the exact saved
+brief, expected version and requested worldbook flag. The brief is bounded
+by the existing 4,096-byte limit; it is omitted from terminal receipts.
+The flag remains on all terminal outcomes, so an opted-in empty suggestion
+is distinguishable from opt-out. The response to an interrupted request
+that returns a pending operation after stopping its local attempt reports
+`interrupted: true`, the same as a later read. Status values are `pending`, `succeeded`, `stale`, `failed`,
 and `cancelled`. Only a succeeded result publishes the versioned content.
 A stale outcome has a separately inspectable generator suggestion and does
 not publish. Result content contains the generated fields only, not a copy of
@@ -34,8 +41,11 @@ snapshot of the generation operation; obtain status separately.
 
 A normal replay with the same ID and intent never calls the model again.
 Changed intent under that ID is 409 `idempotency_conflict`. After an interrupted
-pending operation, explicitly POST the same frozen intent with
-`resumeInterrupted: true` to acquire a new attempt fence. The resume flag is
+pending operation, explicitly POST the returned `resumeIntent` fields
+together with the generation's `requestId` and `resumeInterrupted: true`
+to acquire a new attempt fence. A fresh client can discover the generation
+with draft GET and read the exact intent from its status; do not reconstruct
+it from the current editable draft. The resume flag is
 not part of intent identity. If the stored version has changed, resume
 conflicts; cancel the old operation and submit a fresh intent if desired.
 The local service has one generation owner per database; do not run two
@@ -47,7 +57,7 @@ A fresh different ID cannot displace a pending operation (409
 `draft_generation_not_found`. Offline fresh generation returns 503
 `draft_model_unavailable` without storing an intent; existing durable reads,
 cancel and replay still work. Failed model results use bounded safe codes
-(`model_failed` or `invalid_suggestion`) and leave the saved draft unchanged.
+(`model_failed`, `invalid_suggestion`, or `context_too_large`) and leave the saved draft unchanged.
 The authorized local Host/origin and no-store rules are the same as manual
 drafts. Neither operation nor recovery creates a Work or starts Play.
 
@@ -65,5 +75,8 @@ a host setting, not remote discovery of model capabilities. A conservative
 serialized-byte allowance and token reserve are checked before tool use and
 again against the actual HTTP body; this is not tokenizer parity. The existing
 96 KiB content and 100 KiB retained-receipt limits also apply. Oversize
-preflight fails before a provider call and oversize model output cannot
-publish. Provider traces are not captured for initialization Runs.
+preflight fails before durable admission or a provider call; if the final
+wire encoding still exceeds the bound, the oversized request is never
+sent and the outcome is `context_too_large`. Shorten the brief or check
+the configured model budget before starting a new attempt. An oversized
+model response cannot publish. Provider traces are not captured for initialization Runs.

@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -183,4 +184,42 @@ func TestStoryDraftGenerationResumeStaleAndCancelFences(t *testing.T) {
 		t.Fatalf("discard fence: %+v %v", outcome, err)
 	}
 	assertDraftCounts(t, s, 0)
+}
+
+func TestStoryDraftGenerationUsesLastOrdinarySlotNotTerminalReservations(t *testing.T) {
+	ctx := context.Background()
+	s := openGenerationDraft(t, filepath.Join(t.TempDir(), "gen-quota.db"))
+	a, intent := seedGenerationDraft(t, s, "confirm")
+	b, _ := seedGenerationDraft(t, s, "discard")
+	// Two creates and two saves already consumed four ordinary receipts.
+	for n := 4; n < storydraft.MaxOperations-3; n++ {
+		if _, err := s.SaveDraft(ctx, a.ID, fmt.Sprintf("filler-%d", n), a.Version, a.Content); err != nil {
+			t.Fatalf("fill %d: %v", n, err)
+		}
+	}
+	intent.IncludeInitialWorldbook = true
+	g, started, err := s.BeginGeneration(ctx, a.ID, "final-ordinary", intent, false)
+	if err != nil || !started {
+		t.Fatalf("final ordinary slot: %+v %v", g, err)
+	}
+	_, _, err = s.BeginGeneration(ctx, b.ID, "cannot-use-terminal", intent, false)
+	checkGenerationCode(t, err, storydraft.CodeCapacity)
+	fields := generatedFields()
+	done, err := s.FinishGeneration(ctx, g, &fields, "")
+	if err != nil || done.Status != storydraft.Succeeded {
+		t.Fatalf("generation should finalize without an additional slot: %+v %v", done, err)
+	}
+	if _, err := s.ConfirmDraft(ctx, a.ID, "confirm", done.PublishedVersion); err != nil {
+		t.Fatalf("reserved confirm failed: %v", err)
+	}
+	if _, err := s.DiscardDraft(ctx, b.ID, "discard", b.Version); err != nil {
+		t.Fatalf("reserved discard failed: %v", err)
+	}
+	if count := draftReceiptCount(t, s) + countRows(t, s.DB(), "SELECT count(*) FROM story_draft_generations"); count != storydraft.MaxOperations {
+		t.Fatalf("combined receipt count=%d", count)
+	}
+	again, err := s.FindGeneration(ctx, a.ID, "final-ordinary", intent)
+	if err != nil || !reflect.DeepEqual(again, done) {
+		t.Fatalf("full-capacity replay: %+v %v", again, err)
+	}
 }

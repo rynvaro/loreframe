@@ -38,15 +38,17 @@ type RunRef struct {
 }
 
 type Generation struct {
-	DraftID          string   `json:"draftId"`
-	RequestID        string   `json:"requestId"`
-	Status           string   `json:"status"`
-	ExpectedVersion  int64    `json:"expectedVersion"`
-	PublishedVersion int64    `json:"publishedVersion,omitempty"`
-	Suggestion       *Content `json:"suggestion,omitempty"`
-	ErrorCode        string   `json:"errorCode,omitempty"`
-	RunRef           *RunRef  `json:"runRef,omitempty"`
-	Interrupted      bool     `json:"interrupted,omitempty"`
+	DraftID                 string   `json:"draftId"`
+	RequestID               string   `json:"requestId"`
+	Status                  string   `json:"status"`
+	ExpectedVersion         int64    `json:"expectedVersion"`
+	IncludeInitialWorldbook bool     `json:"includeInitialWorldbook"`
+	ResumeIntent            *Intent  `json:"resumeIntent,omitempty"`
+	PublishedVersion        int64    `json:"publishedVersion,omitempty"`
+	Suggestion              *Content `json:"suggestion,omitempty"`
+	ErrorCode               string   `json:"errorCode,omitempty"`
+	RunRef                  *RunRef  `json:"runRef,omitempty"`
+	Interrupted             bool     `json:"interrupted,omitempty"`
 	// Attempt is the persisted publication fence, never a wire field.
 	Attempt string `json:"-"`
 }

@@ -95,7 +95,14 @@ func (s *GenerationService) Start(ctx context.Context, id, rid string, i Intent,
 	attemptCtx, cancel := context.WithCancel(ctx)
 	s.live[id] = liveGeneration{g.Attempt, cancel}
 	s.mu.Unlock()
-	defer func() { cancel(); s.mu.Lock(); delete(s.live, id); s.mu.Unlock(); release() }()
+	releaseAttempt := sync.OnceFunc(func() {
+		cancel()
+		s.mu.Lock()
+		delete(s.live, id)
+		s.mu.Unlock()
+		release()
+	})
+	defer releaseAttempt()
 	suggestion, err := produce(attemptCtx, func(ref RunRef) error {
 		ok, e := s.repo.RecordGenerationRun(attemptCtx, g, ref)
 		if e != nil {
@@ -112,19 +119,25 @@ func (s *GenerationService) Start(ctx context.Context, id, rid string, i Intent,
 	finishCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer stop()
 	if ctx.Err() != nil {
-		return s.repo.ReadGeneration(finishCtx, id, rid)
+		releaseAttempt()
+		return s.Read(finishCtx, id, rid)
 	}
 	if err != nil {
 		code := "model_failed"
 		if errors.Is(err, ErrInvalidSuggestion) {
 			code = "invalid_suggestion"
+		} else if errors.Is(err, ErrGenerationBudget) {
+			code = "context_too_large"
 		}
 		return s.repo.FinishGeneration(finishCtx, g, nil, code)
 	}
 	return s.repo.FinishGeneration(finishCtx, g, &suggestion, "")
 }
 
-var ErrInvalidSuggestion = errors.New("story draft model did not stage a valid suggestion")
+var (
+	ErrInvalidSuggestion = errors.New("story draft model did not stage a valid suggestion")
+	ErrGenerationBudget  = errors.New("story draft provider request exceeds the configured context budget; shorten the brief or check the configured model limit")
+)
 
 func (s *GenerationService) Cancel(ctx context.Context, id, rid string) (Generation, error) {
 	s.mu.Lock()

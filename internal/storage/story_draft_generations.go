@@ -46,6 +46,7 @@ func scanGeneration(row interface{ Scan(...any) error }) (g storydraft.Generatio
 		return
 	}
 	g.Attempt = attempt
+	g.IncludeInitialWorldbook = include
 	return
 }
 func isMissingGeneration(err error) bool {
@@ -148,7 +149,7 @@ func (s *Store) BeginGeneration(ctx context.Context, id, rid string, i storydraf
 		if e != nil {
 			return e
 		}
-		out = storydraft.Generation{DraftID: id, RequestID: rid, ExpectedVersion: i.ExpectedVersion, Status: storydraft.Pending, Attempt: attempt}
+		out = storydraft.Generation{DraftID: id, RequestID: rid, ExpectedVersion: i.ExpectedVersion, Status: storydraft.Pending, Attempt: attempt, IncludeInitialWorldbook: i.IncludeInitialWorldbook, ResumeIntent: &i}
 		data, e := encodeGeneration(out)
 		if e != nil {
 			return e
@@ -173,8 +174,11 @@ func encodeGeneration(g storydraft.Generation) (string, error) {
 	}
 	return string(data), nil
 }
-func (s *Store) saveGeneration(ctx context.Context, tx *sql.Tx, g storydraft.Generation) error {
-	data, err := encodeGeneration(g)
+func (s *Store) saveGeneration(ctx context.Context, tx *sql.Tx, g *storydraft.Generation) error {
+	if g.Status != storydraft.Pending {
+		g.ResumeIntent = nil
+	}
+	data, err := encodeGeneration(*g)
 	if err != nil {
 		return err
 	}
@@ -200,7 +204,7 @@ func (s *Store) RecordGenerationRun(ctx context.Context, key storydraft.Generati
 			return nil
 		}
 		g.RunRef = &ref
-		if e = s.saveGeneration(ctx, tx, g); e != nil {
+		if e = s.saveGeneration(ctx, tx, &g); e != nil {
 			return e
 		}
 		ok = true
@@ -221,13 +225,13 @@ func (s *Store) FinishGeneration(ctx context.Context, key storydraft.Generation,
 		if suggestion == nil {
 			out.Status = storydraft.Failed
 			out.ErrorCode = failure
-			return s.saveGeneration(ctx, tx, out)
+			return s.saveGeneration(ctx, tx, &out)
 		}
 		invalid := func() error {
 			out.Status = storydraft.Failed
 			out.ErrorCode = "invalid_suggestion"
 			out.Suggestion = nil
-			return s.saveGeneration(ctx, tx, out)
+			return s.saveGeneration(ctx, tx, &out)
 		}
 		if e = storydraft.ValidateSuggestion(*suggestion, include); e != nil {
 			return invalid()
@@ -247,7 +251,7 @@ func (s *Store) FinishGeneration(ctx context.Context, key storydraft.Generation,
 		}
 		if d.State != storydraft.Active {
 			out.Status = storydraft.Cancelled
-			return s.saveGeneration(ctx, tx, out)
+			return s.saveGeneration(ctx, tx, &out)
 		}
 		if d.Version != g.ExpectedVersion {
 			// The stale suggestion contains only generated content, never a copy
@@ -255,7 +259,7 @@ func (s *Store) FinishGeneration(ctx context.Context, key storydraft.Generation,
 			out.Status = storydraft.Stale
 			copy := suggestion.Clone()
 			out.Suggestion = &copy
-			return s.saveGeneration(ctx, tx, out)
+			return s.saveGeneration(ctx, tx, &out)
 		}
 		next := suggestion.Clone()
 		next.Brief = d.Content.Brief
@@ -287,7 +291,7 @@ func (s *Store) FinishGeneration(ctx context.Context, key storydraft.Generation,
 		out.PublishedVersion = d.Version
 		copy := suggestion.Clone()
 		out.Suggestion = &copy
-		return s.saveGeneration(ctx, tx, out)
+		return s.saveGeneration(ctx, tx, &out)
 	})
 	return
 }
@@ -302,7 +306,7 @@ func (s *Store) CancelGeneration(ctx context.Context, id, rid string) (out story
 		}
 		if g.Status == storydraft.Pending {
 			g.Status = storydraft.Cancelled
-			if e = s.saveGeneration(ctx, tx, g); e != nil {
+			if e = s.saveGeneration(ctx, tx, &g); e != nil {
 				return e
 			}
 		}
@@ -320,7 +324,7 @@ func (s *Store) cancelPendingDraftGeneration(ctx context.Context, tx *sql.Tx, id
 		return err
 	}
 	g.Status = storydraft.Cancelled
-	return s.saveGeneration(ctx, tx, g)
+	return s.saveGeneration(ctx, tx, &g)
 }
 
 var _ storydraft.GenerationRepository = (*Store)(nil)

@@ -82,13 +82,22 @@ type initializerTransport struct {
 }
 
 func (t initializerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Body == nil {
+	reject := func() (*http.Response, error) {
+		if sink, ok := rejectionSinkFrom(req.Context()); ok {
+			sink.mark()
+		}
 		return nil, ErrRequestTooLarge
+	}
+	if req.Body == nil {
+		return reject()
 	}
 	bytesIn, err := io.ReadAll(io.LimitReader(req.Body, int64(t.wireInputLimit)+1))
 	_ = req.Body.Close()
-	if err != nil || len(bytesIn) > t.wireInputLimit {
-		return nil, ErrRequestTooLarge
+	if err != nil {
+		return nil, err
+	}
+	if len(bytesIn) > t.wireInputLimit {
+		return reject()
 	}
 	var body map[string]json.RawMessage
 	if json.Unmarshal(bytesIn, &body) != nil {
@@ -96,8 +105,11 @@ func (t initializerTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	}
 	body["max_tokens"] = json.RawMessage(fmt.Sprint(initializerOutputTokens))
 	encoded, err := json.Marshal(body)
-	if err != nil || len(encoded) > t.wireInputLimit {
-		return nil, ErrRequestTooLarge
+	if err != nil {
+		return nil, err
+	}
+	if len(encoded) > t.wireInputLimit {
+		return reject()
 	}
 	cloned := req.Clone(req.Context())
 	cloned.Body = io.NopCloser(bytes.NewReader(encoded))
@@ -229,6 +241,9 @@ func (a *StoryInitializer) produce(ctx context.Context, input, instructions stri
 		clean, stop := context.WithTimeout(context.Background(), 4*time.Second)
 		defer stop()
 		_, _ = handle.Wait(clean)
+		if diag := bounded.LastDiagnostic(); diag != nil && diag.Code == "context_too_large" {
+			return storydraft.Content{}, storydraft.ErrGenerationBudget
+		}
 		return storydraft.Content{}, err
 	}
 	// Use the isolated Store's reconciled terminal history, not model prose.
@@ -243,6 +258,12 @@ func (a *StoryInitializer) produce(ctx context.Context, input, instructions stri
 	}
 	if err = checkTerminalPublication(ref, snap, session); err != nil {
 		return storydraft.Content{}, err
+	}
+	if snap.Status != domain.RunStatusCompleted {
+		if diag := bounded.LastDiagnostic(); diag != nil && diag.Code == "context_too_large" {
+			return storydraft.Content{}, storydraft.ErrGenerationBudget
+		}
+		return storydraft.Content{}, errors.New("story draft model run did not complete")
 	}
 	result := lastInitialStage(snap.Transcript)
 	if result == nil || result.Failure != nil {

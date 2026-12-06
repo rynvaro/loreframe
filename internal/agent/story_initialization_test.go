@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -97,5 +98,94 @@ func TestStoryInitializerPreflightBudgetDoesNotCallProvider(t *testing.T) {
 	}
 	if _, err = init.Prepare(context.Background(), storydraft.Intent{Brief: strings.Repeat("<", 2000), ExpectedVersion: 1}); err == nil || calls.Load() != 0 {
 		t.Fatalf("expected budget rejection before provider: %d %v", calls.Load(), err)
+	}
+}
+
+func TestStoryInitializerActualWireBudgetWithEscapedUnicode(t *testing.T) {
+	var calls, largest atomic.Int32
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if int32(len(body)) > largest.Load() {
+			largest.Store(int32(len(body)))
+		}
+		var req struct {
+			Max      int `json:"max_tokens"`
+			Messages []struct{ Role, Content string }
+		}
+		if err := json.Unmarshal(body, &req); err != nil || req.Max != initializerOutputTokens {
+			t.Errorf("actual wire envelope: max_tokens=%d %v", req.Max, err)
+		}
+		if len(req.Messages) < 2 || !strings.Contains(req.Messages[1].Content, "海辺") ||
+			!strings.Contains(req.Messages[1].Content, "\\u003c") {
+			t.Error("escaped multibyte brief missing from outgoing request")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		if n == 1 {
+			fmt.Fprint(w, sseToolCallAnswer("one", ToolStageStoryDraft,
+				`{"title":"Tide","characterName":"Ava","characterPersona":"Guide","opening":"Hi"}`))
+		} else {
+			fmt.Fprint(w, sseTextAnswer("Ready"))
+		}
+	}))
+	defer fake.Close()
+	cfg := ProviderConfig{BaseURL: fake.URL, ModelRef: "dummy"}
+	intent := storydraft.Intent{Brief: strings.Repeat("海辺<\t", 320), ExpectedVersion: 1}
+	ctx := context.Background()
+	// Find the boundary of production preflight for this escaped brief,
+	// then send the full SDK request including the injected max_tokens.
+	lo, hi := initializerOutputTokens+1025, DefaultInitializerContextTokens
+	for lo < hi {
+		mid := (lo + hi) / 2
+		init, err := NewStoryInitializer(cfg, nil, mid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = init.Prepare(ctx, intent); err != nil {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	rejected, err := NewStoryInitializer(cfg, nil, lo-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = rejected.Prepare(ctx, intent); err == nil || calls.Load() != 0 {
+		t.Fatalf("preflight: %d %v", calls.Load(), err)
+	}
+	init, err := NewStoryInitializer(cfg, nil, lo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeDraft, err := init.Prepare(ctx, intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := makeDraft(ctx, nil)
+	if err != nil || got.Title != "Tide" || calls.Load() != 2 {
+		t.Fatalf("near-boundary SSE: %+v calls=%d %v", got, calls.Load(), err)
+	}
+	if remaining := lo - initializerOutputTokens - int(largest.Load()); remaining < 0 || remaining > 2048 {
+		t.Fatalf("fixture did not exercise actual near-limit provider request: slack=%d", remaining)
+	}
+
+	// Force a discrepancy between the first estimate and the fully serialized
+	// wire guard, retaining the real Axiom adapter and SDK request.
+	tighter, err := NewStoryInitializer(cfg, nil, initializerOutputTokens+1200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tighter.contextTokens = lo
+	makeDraft, err = tighter.Prepare(ctx, intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = makeDraft(ctx, nil); !errors.Is(err, storydraft.ErrGenerationBudget) || calls.Load() != 2 {
+		t.Fatalf("wire rejection was not reconciled as a certain pre-send budget failure: calls=%d %v", calls.Load(), err)
 	}
 }
