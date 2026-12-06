@@ -272,6 +272,9 @@ func (s *CreatorService) SendMessageRetained(ctx context.Context, req CreatorMes
 	}
 
 	staging := newCreatorStaging(rev.Definition, s.catalog)
+	if s.diagnostics != nil {
+		staging.proposalDiagnostics = &creatorProposalDiagnostics{}
+	}
 	registry, err := creatorRegistry(staging)
 	if err != nil {
 		return nil, nil, creatorError("execution_failed", "creator tools cannot be registered", domain.RunRef{}, "")
@@ -389,7 +392,7 @@ func (s *CreatorService) reconcile(ctx context.Context, req CreatorMessageReques
 	}
 	outcome, err := s.finalize(ctx, req, snap, staging, model)
 	if s.diagnostics != nil {
-		s.diagnostics(creatorDiagnosticLine(snap, outcome, err))
+		s.diagnostics(creatorDiagnosticLine(snap, outcome, err, staging.proposalDiagnostics.snapshot()))
 	}
 	return outcome, err
 }
