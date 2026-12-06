@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/rynvaro/loreframe/internal/storydraft"
+	"github.com/rynvaro/loreframe/internal/work"
 )
 
 func TestStoryDraftManualWireContract(t *testing.T) {
@@ -133,5 +134,76 @@ func TestStoryDraftAvatarAcceptsSharedNotStoryPrivate(t *testing.T) {
 	c := rev.Definition.Characters["character_1"]
 	if got := rev.Definition.Assets[c.AvatarAssetID].CatalogID; got != shared {
 		t.Fatalf("confirmed avatar %q want %q", got, shared)
+	}
+}
+
+func TestStoryDraftUTF8FieldLimitsAndInvalidAvatarOnWire(t *testing.T) {
+	env := newTestServer(t)
+	s := NewServerWithOptions(env.svc, env.catalog, env.store.DB(), []string{"localhost:8080"}, ServerOptions{Drafts: env.store})
+	handler := s.Handler()
+	call := func(method, path string, body any, status int, code string) *httptest.ResponseRecorder {
+		t.Helper()
+		var data []byte
+		if body != nil {
+			var err error
+			data, err = json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		res := assetCall(handler, method, path, "application/json", "", data)
+		expectAssetCode(t, res, status, code)
+		return res
+	}
+	var d storydraft.Draft
+	res := call("POST", storyDraftPath, map[string]string{"requestId": "create-fields"}, 201, "")
+	decodeJSON(t, res.Body.Bytes(), &d)
+	path := storyDraftPath + "/" + d.ID
+	exact := func(n int) string { return strings.Repeat("海", n/3) + strings.Repeat("a", n%3) }
+	for _, f := range []struct {
+		name string
+		max  int
+	}{
+		{"brief", storydraft.MaxBriefBytes}, {"title", work.MaxNameLength},
+		{"characterName", work.MaxNameLength}, {"characterPersona", work.MaxTextLength},
+		{"opening", work.MaxTextLength},
+	} {
+		t.Run(f.name, func(t *testing.T) {
+			version := d.Version
+			in := map[string]any{"requestId": "field-" + f.name, "expectedVersion": version}
+			in["content"] = map[string]string{f.name: exact(f.max + 1)}
+			call("PUT", path, in, 400, "invalid_input")
+			var current storydraft.Draft
+			res := call("GET", path, nil, 200, "")
+			decodeJSON(t, res.Body.Bytes(), &current)
+			if current != d {
+				t.Fatalf("rejected field changed the draft: version %d != %d", current.Version, version)
+			}
+			// The previously rejected operation did not claim this ID.
+			in["content"] = map[string]string{f.name: exact(f.max)}
+			res = call("PUT", path, in, 200, "")
+			decodeJSON(t, res.Body.Bytes(), &d)
+			if d.Version != version+1 || !strings.Contains(res.Body.String(), exact(f.max)) {
+				t.Fatalf("field at UTF-8 byte limit was not saved intact: version=%d", d.Version)
+			}
+		})
+	}
+	version := d.Version
+	in := map[string]any{"requestId": "avatar", "expectedVersion": version}
+	for _, avatar := range []string{"../invalid", "no_such_catalog_item"} {
+		in["content"] = map[string]string{"avatarCatalogId": avatar}
+		call("PUT", path, in, 400, "invalid_input")
+	}
+	in["content"] = map[string]string{}
+	res = call("PUT", path, in, 200, "")
+	decodeJSON(t, res.Body.Bytes(), &d)
+	if d.Version != version+1 || d.Content.AvatarCatalogID != "" {
+		t.Fatalf("rejected avatars changed version or content: %+v", d)
+	}
+	for table, want := range map[string]int{"story_draft_operations": 7, "works": 0, "work_revisions": 0, "change_proposals": 0} {
+		var n int
+		if err := env.store.DB().QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != want {
+			t.Fatalf("%s count=%d want=%d: %v", table, n, want, err)
+		}
 	}
 }

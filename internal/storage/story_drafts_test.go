@@ -3,8 +3,10 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/rynvaro/loreframe/internal/storydraft"
 	"github.com/rynvaro/loreframe/internal/work"
@@ -174,4 +176,172 @@ func assertDraftCounts(t *testing.T, s *Store, expected int) {
 			t.Fatalf("%s count=%d want=%d: %v", table, count, want, err)
 		}
 	}
+}
+
+func TestStoryDraftReceiptCapacityReservesTerminalTransitions(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "quota.db")
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	a, err := s.CreateDraft(ctx, "create-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.CreateDraft(ctx, "create-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := storydraft.Content{Title: "Seaside", CharacterName: "Ava", CharacterPersona: "Friendly", Opening: "Hello"}
+	saved, err := s.SaveDraft(ctx, a.ID, "saved", 1, content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectCapacity := func(err error) {
+		t.Helper()
+		var e *storydraft.Error
+		if !errors.As(err, &e) || e.Code != storydraft.CodeCapacity {
+			t.Fatalf("expected capacity error, got %v", err)
+		}
+	}
+	// Use supported equal saves to consume successful receipts while holding the
+	// saved version constant. Two create receipts and one save already exist.
+	for n := 3; n < storydraft.MaxOperations-3; n++ {
+		if _, err := s.SaveDraft(ctx, a.ID, fmt.Sprintf("filler-%d", n), saved.Version, content); err != nil {
+			t.Fatalf("fill ordinary receipts at %d: %v", n, err)
+		}
+	}
+	// With one free slot, create needs two but save can still use the last one.
+	_, err = s.CreateDraft(ctx, "too-late-create")
+	expectCapacity(err)
+	last, err := s.SaveDraft(ctx, a.ID, "last-ordinary", saved.Version, content)
+	if err != nil || last != saved {
+		t.Fatalf("last ordinary save: %+v %v", last, err)
+	}
+	_, err = s.SaveDraft(ctx, b.ID, "over-limit", b.Version, storydraft.Content{Title: "Cannot save"})
+	expectCapacity(err)
+	_, err = s.CreateDraft(ctx, "over-limit-create")
+	expectCapacity(err)
+
+	finished, err := s.ConfirmDraft(ctx, a.ID, "confirm", saved.Version)
+	if err != nil || finished.State != storydraft.Converted {
+		t.Fatalf("reserved confirm: %+v %v", finished, err)
+	}
+	dropped, err := s.DiscardDraft(ctx, b.ID, "discard", b.Version)
+	if err != nil || dropped.State != storydraft.Discarded {
+		t.Fatalf("reserved discard: %+v %v", dropped, err)
+	}
+	if n := draftReceiptCount(t, s); n != storydraft.MaxOperations {
+		t.Fatalf("receipt count=%d, limit=%d", n, storydraft.MaxOperations)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	replay := func(got storydraft.Draft, err error, want storydraft.Draft) {
+		t.Helper()
+		if err != nil || got != want {
+			t.Fatalf("capacity replay: %+v, want %+v; %v", got, want, err)
+		}
+	}
+	got, err := reopened.CreateDraft(ctx, "create-a")
+	replay(got, err, a)
+	got, err = reopened.SaveDraft(ctx, a.ID, "last-ordinary", saved.Version, content)
+	replay(got, err, last)
+	got, err = reopened.ConfirmDraft(ctx, a.ID, "confirm", saved.Version)
+	replay(got, err, finished)
+	got, err = reopened.DiscardDraft(ctx, b.ID, "discard", b.Version)
+	replay(got, err, dropped)
+	assertDraftCounts(t, reopened, 1)
+	_, err = reopened.CreateDraft(ctx, "still-full")
+	expectCapacity(err)
+}
+
+func TestStoryDraftSaveReplayConflictAndUnchangedOrder(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "save.db"), WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	a, err := s.CreateDraft(ctx, "create-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := storydraft.Content{Title: "First"}
+	now = now.Add(time.Second)
+	v2, err := s.SaveDraft(ctx, a.ID, "save-first", 1, first)
+	if err != nil || v2.Version != 2 {
+		t.Fatalf("first save: %+v %v", v2, err)
+	}
+	second := storydraft.Content{Title: "Second"}
+	now = now.Add(time.Second)
+	v3, err := s.SaveDraft(ctx, a.ID, "save-second", 2, second)
+	if err != nil || v3.Version != 3 {
+		t.Fatalf("newer save: %+v %v", v3, err)
+	}
+	now = now.Add(time.Second)
+	b, err := s.CreateDraft(ctx, "create-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	equal, err := s.SaveDraft(ctx, a.ID, "save-equal", 3, second)
+	if err != nil || equal != v3 {
+		t.Fatalf("equal save reordered or changed draft: %+v %v", equal, err)
+	}
+	list, err := s.ListDrafts(ctx)
+	if err != nil || len(list) != 2 || list[0].ID != b.ID || list[1] != v3 {
+		t.Fatalf("equal save changed list order: %+v %v", list, err)
+	}
+	checkOriginal := func() {
+		t.Helper()
+		got, err := s.SaveDraft(ctx, a.ID, "save-first", 1, first)
+		if err != nil || got != v2 {
+			t.Fatalf("save replay did not return original receipt: %+v %v", got, err)
+		}
+	}
+	before := draftReceiptCount(t, s)
+	checkOriginal()
+	if _, err := s.SaveDraft(ctx, a.ID, "save-first", 1, second); repositoryCode(err) != work.CodeIdempotencyConflict {
+		t.Fatalf("changed content under existing ID: %v", err)
+	}
+	if _, err := s.SaveDraft(ctx, a.ID, "save-first", 3, first); repositoryCode(err) != work.CodeIdempotencyConflict {
+		t.Fatalf("changed version under existing ID: %v", err)
+	}
+	if _, err := s.SaveDraft(ctx, a.ID, "stale-fresh-id", 2, first); err == nil {
+		t.Fatal("stale save unexpectedly succeeded")
+	} else {
+		var e *storydraft.Error
+		if !errors.As(err, &e) || e.Code != storydraft.CodeVersionConflict || e.CurrentVersion != 3 {
+			t.Fatalf("wrong stale-save response: %v", err)
+		}
+	}
+	if current, err := s.ReadDraft(ctx, a.ID); err != nil || current != v3 || draftReceiptCount(t, s) != before {
+		t.Fatalf("replay or rejected save changed saved state: %+v %v", current, err)
+	}
+	if _, err := s.DiscardDraft(ctx, a.ID, "discard-a", 3); err != nil {
+		t.Fatal(err)
+	}
+	checkOriginal()
+	if count := draftReceiptCount(t, s); count != before+1 {
+		t.Fatalf("unexpected receipt count after discard and replay: %d", count)
+	}
+	assertDraftCounts(t, s, 0)
+}
+
+func draftReceiptCount(t *testing.T, s *Store) int {
+	t.Helper()
+	var n int
+	if err := s.db.QueryRow("SELECT count(*) FROM story_draft_operations").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }

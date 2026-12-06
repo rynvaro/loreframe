@@ -126,12 +126,8 @@ func (s *Store) executeDraft(ctx context.Context, cmd draftCommand) (storydraft.
 		if !errors.Is(err, sql.ErrNoRows) {
 			return s.mapError(err)
 		}
-		var count int
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM story_draft_operations").Scan(&count); err != nil {
-			return s.mapError(err)
-		}
-		if count >= storydraft.MaxOperations {
-			return &storydraft.Error{Code: storydraft.CodeCapacity, Message: "story draft operation capacity is exhausted"}
+		if err := s.admitDraftReceipt(ctx, tx, cmd.kind); err != nil {
+			return err
 		}
 		if cmd.kind == "create" {
 			out, err = s.insertStoryDraft(ctx, tx)
@@ -153,6 +149,37 @@ func (s *Store) executeDraft(ctx context.Context, cmd draftCommand) (storydraft.
 		return storydraft.Draft{}, err
 	}
 	return out, nil
+}
+
+// admitDraftReceipt runs in the write transaction after exact replay lookup.
+// The invariant is successful receipts + active drafts <= MaxOperations.
+// Creating a draft needs two slots (creation and a future terminal receipt);
+// a save needs one. Confirming or discarding an active draft shifts its
+// reservation to a receipt in the same transaction.
+func (s *Store) admitDraftReceipt(ctx context.Context, tx *sql.Tx, kind string) error {
+	var receipts int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM story_draft_operations").Scan(&receipts); err != nil {
+		return s.mapError(err)
+	}
+	required := receipts + 1
+	if kind == "create" || kind == "save" {
+		var active int
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM story_drafts WHERE lifecycle='active'").Scan(&active); err != nil {
+			return s.mapError(err)
+		}
+		required += active
+		if kind == "create" {
+			required++
+		}
+	}
+	if required > storydraft.MaxOperations {
+		message := "story draft operation capacity is exhausted"
+		if kind == "create" || kind == "save" {
+			message += "; existing saved drafts can still be confirmed or discarded"
+		}
+		return &storydraft.Error{Code: storydraft.CodeCapacity, Message: message}
+	}
+	return nil
 }
 
 func (s *Store) insertStoryDraft(ctx context.Context, tx *sql.Tx) (storydraft.Draft, error) {

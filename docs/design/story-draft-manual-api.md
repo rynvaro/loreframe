@@ -46,9 +46,15 @@ creates a proposal or starts Play.
 
 SQLite migration 005 stores up to 128 draft records and 2,048 successful
 manual operation receipts per database, including terminal drafts and their
-replay records. A new write that exceeds a limit returns 503
-`capacity_exceeded`; successful replays and reads are still available.
-There is no silent eviction or terminal cleanup in this slice. Back up the
+replay records. One receipt slot is reserved for confirming or discarding each
+active draft. A new create requires slots for both the create receipt and its
+terminal transition. Each fresh save ID, including an equal save, needs one
+ordinary slot. A fresh create or save that would exceed the available capacity
+returns 503 `capacity_exceeded`; reads and exact successful replays are still
+available. The user can still confirm a valid saved version or explicitly
+discard any active draft, using its reserved slot in the same transaction.
+A terminal transition consumes its reserved slot; it does not free space for
+new drafts or saves. There is no silent eviction or terminal cleanup in this slice. Back up the
 SQLite database with the normal SQLite backup method (or after clean shutdown),
 not by copying a live database file without its WAL. Resetting to a new
 database is not a retention or replay-preserving cleanup procedure.
