@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: D1–D8 accepted in PR #1; D9/D10 merged in PR #46. T01–T13, T16 and T15.1–T15.3 are merged at b8549ca. T15 remains open after maintainer usability findings; D9 task-oriented follow-up proposed. T14 remains final real-provider acceptance and delivery. Optional T17 is a design gate, not a delivery dependency.
+Status: D1–D8 accepted in PR #1; D9/D10 merged in PR #46. T01–T13, T16 and T15.1–T15.3 are merged at b8549ca. T15 remains open; #62 is closed and #82 is the next design gate. T14 remains final real-provider acceptance and delivery. Optional T17 is a design gate, not a delivery dependency.
 
 ## Milestone 0 — design baseline
 
@@ -92,20 +92,22 @@ Gate: all children merged and verified, one owner per invariant; T15 may start o
 
 ## Product refinement gate — T15
 
-Related issue: [T15 / #45](https://github.com/rynvaro/loreframe/issues/45). See [D9 design and SVG concepts](design/product-ui.md).
+Related issue: [T15 / #45](https://github.com/rynvaro/loreframe/issues/45). See [D9](design/product-ui.md) and the [#82 product map and SVG review set](design/product-map.md). Current sequence follows #45.
 
 - [x] [T15.1 / #52](https://github.com/rynvaro/loreframe/issues/52) — Application shell, routes, gallery and localization foundation.
 - [x] [T15.2 / #53](https://github.com/rynvaro/loreframe/issues/53) — Creator Studio presentation and safe Markdown.
 - [x] [T15.3 / #54](https://github.com/rynvaro/loreframe/issues/54) — Immersive player, localization completion and integrated visual acceptance.
-- [ ] [T15.4 / #62](https://github.com/rynvaro/loreframe/issues/62) — Diagnose actual creator model/tool execution; prepare approved scene art, prove retrieval-grounded creation and same-action local edit in actual preview/play before Studio redesign.
-- [ ] [T15.4a / #68](https://github.com/rynvaro/loreframe/issues/68) — Extensible asset knowledge library: dynamic upload, safe vector generation, style retrieval and selection ([D11](design/asset-library.md)).
-- [ ] [T15.4b / #75](https://github.com/rynvaro/loreframe/issues/75) — [Durable story drafts and AI initialization backend](design/story-initialization.md).
-- [ ] [T15.5 / #63](https://github.com/rynvaro/loreframe/issues/63) — [AI-assisted story initialization](design/story-initialization.md), AI-first Studio, contextual editing and [shared visual system](design/visual-system.md) (Radix Primitives + Lucide + existing CSS tokens).
-- [ ] [T15.6 / #64](https://github.com/rynvaro/loreframe/issues/64) — Guided operations, image-first asset discovery, contextual preview and inline validation using shared visual primitives.
+- [x] [T15.4 / #62](https://github.com/rynvaro/loreframe/issues/62) — Actual Creator editing/early playable scene proof, including same-action mobile hotspot follow-up. Closed; retain Issue evidence.
+- [ ] [T15.8 / #82](https://github.com/rynvaro/loreframe/issues/82) — Review product map, light SVGs, presentation migration and scoped asset contract; design only.
+- [ ] [T15.9 / #83](https://github.com/rynvaro/loreframe/issues/83) — Implement the reviewed [shared visual system](design/visual-system.md) and application shell.
+- [ ] [T15.5 / #63](https://github.com/rynvaro/loreframe/issues/63) — Migrate AI-first existing-work workspace, contextual editing and versions; preserve lifecycle and guard ownership.
+- [ ] [T15.4a / #68](https://github.com/rynvaro/loreframe/issues/68) — Implement [D11](design/asset-library.md) scoped catalog, upload/generation, standalone library, contextual picker and grounded AI choices.
+- [ ] [T15.4b / #75](https://github.com/rynvaro/loreframe/issues/75) — Implement [durable story drafts and new/resume initialization](design/story-initialization.md), backend and UI.
+- [ ] [T15.6 / #64](https://github.com/rynvaro/loreframe/issues/64) — Guided operations, contextual preview and inline validation using the #68 picker and existing owners.
 - [ ] [T15.7 / #65](https://github.com/rynvaro/loreframe/issues/65) — Hands-on usability rehearsal from AI/manual story initialization, actual product visual-quality review and integrated acceptance.
 - [ ] Maintainer visual/usability acceptance and full regression before T14.
 
-PR #61 at reviewed 582c521 reports 256 Vitest, 33 Chromium, Go build/vet/test/race, lint/build and production startup; merged main b8549ca has the same tree. Tests were reported by the implementer, not independently rerun by the reviewer. Actual creator budget exhaustion and manual authoring friction remain unresolved. Review follow-up D9 before #62. First verify the actual rendered scene with approved artwork and actual tool retrieval/proposal evidence; distinguish generation of visual bytes from data-driven composition. #68 follows the early proof with the approved direction of bounded upload, safe vector generation and grounded style choice; no mandatory semantic RAG infrastructure or external image/vision provider. #68 is a chosen product gate prerequisite for T15/T14, not a separate original AC-01–07 mandate. D11 requires explicit host authorization and durable replay/cancellation at registration.
+Historical baseline: PR #61 reported 256 Vitest, 33 Chromium, Go/build/race and binary startup at reviewed `582c521` (same merged tree). #62 later closed the early real-provider scene gate; see that Issue and #81 for evidence rather than reinterpreting earlier budget symptoms. No application shell work before #82 design acceptance; retire obsolete presentation before #65. Dynamic media and style choice in #68 are chosen product refinements, not additional original assessment requirements. #23 still requires actual final configured-provider evidence.
 
 ## Optional session continuity — T17
 
@@ -129,7 +131,7 @@ Local verification through reproducible Makefile targets and PR evidence (no Git
 
 The T10 [PR #41](https://github.com/rynvaro/loreframe/pull/41) is merged at [3caffb3](https://github.com/rynvaro/loreframe/commit/3caffb3e7c9b6057bdcfb1ed83298ecaecd70840). Its Git tree was independently verified identical to reviewed head `61fffd7`. The PR reports 513 Go tests, scoped agent/admission/player/httpapi race checks, 95 Vitest tests, 9 Playwright tests, build/vet/lint and 22+9 actual-binary/SQLite/fake-provider startup and restart smoke checks passing. Separately, the maintainer reported on 2026-12-05 that the requested post-merge regression on main `3caffb3` completed without errors: Go build/vet, `go test ./... -count=3`, `go test -race ./...`, lint, production web build, Vitest and Playwright. This is maintainer-reported execution evidence; raw logs were not independently captured and the reviewer did not rerun the commands. Configured real-provider and integrated product acceptance remain T14.
 
-T12 [#43](https://github.com/rynvaro/loreframe/pull/43) and T13 [#44](https://github.com/rynvaro/loreframe/pull/44) are merged. The T13 reviewed and merged trees match; PR reports 213 Vitest and 17 Chromium cases, Go test/vet and build passing. The maintainer reported combined-main regression passed at b177a06; no independent logs or live-provider acceptance. Current remaining order: reviewed D9 follow-up → #62 → #68 → #75 → #63 → #64 → #65 → [T15/#45](https://github.com/rynvaro/loreframe/issues/45) acceptance → [T14/#23](https://github.com/rynvaro/loreframe/issues/23). T14 verifies AC-01–07 with real models and actual Creator Studio and Player Experience demo flows. No history compaction or additional infrastructure required.
+T12 [#43](https://github.com/rynvaro/loreframe/pull/43) and T13 [#44](https://github.com/rynvaro/loreframe/pull/44) are merged. The T13 reviewed and merged trees match; PR reports 213 Vitest and 17 Chromium cases, Go test/vet and build passing. The maintainer reported combined-main regression passed at b177a06; no independent logs or live-provider acceptance. Current remaining order: #82 → #83 → #63 → #68 → #75 → #64 → #65 → [T15/#45](https://github.com/rynvaro/loreframe/issues/45) acceptance → [T14/#23](https://github.com/rynvaro/loreframe/issues/23). T14 verifies AC-01–07 with real models and actual Creator Studio and Player Experience demo flows. No history compaction or additional infrastructure required.
 
 ## Deferred
 

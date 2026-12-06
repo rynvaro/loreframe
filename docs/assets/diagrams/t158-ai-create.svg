@@ -1,0 +1,209 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 922" width="1440" height="922" role="img" aria-labelledby="title desc" font-family="system-ui, -apple-system, Segoe UI, sans-serif"><title id="title">AI Create and proposals</title><desc id="desc">Ask, choose, inspect, approve. Each step has a distinct and visible effect. Editable light-theme desktop and phone wireframes with annotated product states.</desc>
+<rect x="0" y="0" width="1440" height="922" rx="0" fill="#F7F8FC"/>
+<text x="42" y="44" fill="#5546C5" font-size="12" font-weight="750" text-anchor="start">LOREFRAME  /  PRODUCT DESIGN  /  05</text>
+<text x="42" y="88" fill="#202536" font-size="34" font-weight="700" text-anchor="start">AI Create and proposals</text>
+<text x="42" y="116" fill="#596275" font-size="14" font-weight="400" text-anchor="start">Ask, choose, inspect, approve. Each step has a distinct and visible effect.</text>
+<text x="42" y="160" fill="#596275" font-size="11" font-weight="750" text-anchor="start">DESKTOP</text>
+<text x="1062" y="160" fill="#596275" font-size="11" font-weight="750" text-anchor="start">PHONE</text>
+<rect x="42" y="173" width="978" height="606" rx="14" fill="#FFFFFF" stroke="#DDE1EA"/>
+<rect x="1062" y="173" width="336" height="606" rx="18" fill="#FFFFFF" stroke="#DDE1EA"/>
+<path d="M42 221L1020 221" fill="none" stroke="#DDE1EA" stroke-width="1"/>
+<g transform="translate(63 188)">
+<path d="M0 1h6q2 0 3 2v12q-1-2-3-2H0zM18 1h-6q-2 0-3 2v12q1-2 3-2h6z" fill="none" stroke="#5546C5" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="90" y="202" fill="#202536" font-size="16" font-weight="700" text-anchor="start">Loreframe</text>
+<text x="213" y="201" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Play</text>
+<rect x="284" y="183" width="68" height="28" rx="7" fill="#EEEAFE"/>
+<text x="295" y="201" fill="#5546C5" font-size="13" font-weight="650" text-anchor="start">Studio</text>
+<text x="377" y="201" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Assets</text>
+<text x="910" y="202" fill="#596275" font-size="12" font-weight="600" text-anchor="start">Preferences</text>
+<path d="M1062 221L1398 221" fill="none" stroke="#DDE1EA" stroke-width="1"/>
+<g transform="translate(1076 188)">
+<path d="M0 1h6q2 0 3 2v12q-1-2-3-2H0zM18 1h-6q-2 0-3 2v12q1-2 3-2h6z" fill="none" stroke="#5546C5" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="1117" y="201" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Play</text>
+<rect x="1177" y="184" width="61" height="26" rx="7" fill="#EEEAFE"/>
+<text x="1185" y="201" fill="#5546C5" font-size="13" font-weight="650" text-anchor="start">Studio</text>
+<text x="1253" y="201" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Assets</text>
+<g transform="translate(1364 188)">
+<path d="M3 5h12M3 9h12M3 13h12" fill="none" stroke="#596275" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g transform="translate(63 245)">
+<path d="M15 9H3m0 0 5-5m-5 5 5 5" fill="none" stroke="#596275" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="90" y="258" fill="#202536" font-size="19" font-weight="720" text-anchor="start">The Lantern Room</text>
+<rect x="300" y="242" width="49.0" height="23" rx="7" fill="#E7F3EC"/>
+<text x="309" y="257.5" fill="#246B50" font-size="11" font-weight="600" text-anchor="start">Saved</text>
+<rect x="709" y="235" width="100" height="34" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="759.0" y="256.5" fill="#202536" font-size="12" font-weight="650" text-anchor="middle">Versions</text>
+<rect x="819" y="235" width="93" height="34" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="865.5" y="256.5" fill="#202536" font-size="12" font-weight="650" text-anchor="middle">Play saved</text>
+<rect x="922" y="235" width="76" height="34" rx="8" fill="#F0F1F6"/>
+<text x="960.0" y="256.5" fill="#596275" font-size="12" font-weight="650" text-anchor="middle">Save</text>
+<path d="M42 282L1020 282" fill="none" stroke="#DDE1EA" stroke-width="1"/>
+<rect x="56" y="302" width="167" height="32" rx="7" fill="#EEEAFE"/>
+<text x="69" y="322" fill="#5546C5" font-size="13" font-weight="650" text-anchor="start">AI Create</text>
+<text x="69" y="364" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Story settings</text>
+<text x="69" y="406" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Characters</text>
+<text x="69" y="448" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Pages &amp; scenes</text>
+<text x="69" y="490" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Worldbook</text>
+<text x="69" y="532" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Advanced</text>
+<path d="M235 282L235 779" fill="none" stroke="#DDE1EA" stroke-width="1"/>
+<text x="1078" y="250" fill="#202536" font-size="20" font-weight="720" text-anchor="start">The Lantern Room</text>
+<rect x="1078" y="264" width="49.0" height="23" rx="7" fill="#E7F3EC"/>
+<text x="1087" y="279.5" fill="#246B50" font-size="11" font-weight="600" text-anchor="start">Saved</text>
+<rect x="1236" y="260" width="145" height="32" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="1308.5" y="280.5" fill="#202536" font-size="12" font-weight="650" text-anchor="middle">Workspace ▾</text>
+<path d="M1062 305L1398 305" fill="none" stroke="#DDE1EA" stroke-width="1"/>
+<text x="255" y="323" fill="#202536" font-size="20" font-weight="720" text-anchor="start">AI Create</text>
+<text x="255" y="349" fill="#596275" font-size="12" font-weight="400" text-anchor="start">The conversation stays with this story.</text>
+<rect x="306" y="371" width="400" height="39" rx="8" fill="#EEEAFE"/>
+<text x="320" y="395" fill="#202536" font-size="13" font-weight="400" text-anchor="start">Add a living room where I can place supper.</text>
+<text x="255" y="441" fill="#202536" font-size="12" font-weight="400" text-anchor="start">I found two backgrounds that fit. Choose one to continue.</text>
+<rect x="255" y="458" width="214" height="113" rx="9" fill="#FFFFFF" stroke="#DDE1EA"/>
+<defs><clipPath id="art-63"><rect x="256" y="459" width="212" height="41"/></clipPath></defs><g clip-path="url(#art-63)">
+<svg x="256" y="459" width="212" height="41" viewBox="0 0 400 240" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+<rect x="0" y="0" width="400" height="240" rx="0" fill="#E4D5BB"/>
+<rect x="0" y="175" width="400" height="65" rx="0" fill="#A9664E"/>
+<rect x="33" y="16" width="124" height="119" rx="4" fill="#FBEDCE" stroke="#8D705B"/>
+<rect x="41" y="23" width="108" height="102" rx="0" fill="#B9CDD0"/>
+<path d="M41 103Q61 73 83 92Q107 62 149 100V125H41Z" fill="#809E93"/>
+<path d="M95 22L95 126" fill="none" stroke="#8D705B" stroke-width="3"/>
+<path d="M41 74L149 74" fill="none" stroke="#8D705B" stroke-width="3"/>
+<path d="M17 0H44L38 141H13Z" fill="#A67061"/>
+<path d="M145 0h24l11 140h-24z" fill="#A67061"/>
+<rect x="216" y="23" width="125" height="103" rx="6" fill="#916952"/>
+<rect x="225" y="31" width="108" height="87" rx="4" fill="#BD9679"/>
+<path d="M228 103L263 75 285 90 302 56 329 103Z" fill="#667D72"/>
+<circle cx="254" cy="52" r="9" fill="#F4CF84"/>
+<rect x="312" y="154" width="52" height="32" rx="3" fill="#D0A76D"/>
+<path d="M330 155q-26-40-39-37q8 28 39 36m-1 0q18-47 44-43q-15 40-44 43m0-1q-3-58 13-64q10 26-13 64" fill="#627E68"/>
+<path d="M119 174v64m147-64v64" fill="none" stroke="#684B44" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="90" y="155" width="210" height="32" rx="12" fill="#89604F"/>
+<rect x="95" y="149" width="194" height="22" rx="10" fill="#CB9972"/>
+<path d="M0 216Q135 202 400 221v19H0Z" fill="#C88B61"/>
+<path d="M125 177v53m135-53v51" fill="none" stroke="#674D45" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M156 156q33 15 69 0" fill="#F8E3B5"/>
+<rect x="174" y="152" width="34" height="6" rx="3" fill="#D8BA92"/>
+</svg></g>
+<text x="268" y="526" fill="#202536" font-size="14" font-weight="680" text-anchor="start">Warm living room</text>
+<text x="268" y="548" fill="#596275" font-size="11" font-weight="400" text-anchor="start">System • Use in next turn</text>
+<rect x="484" y="458" width="214" height="113" rx="9" fill="#FFFFFF" stroke="#DDE1EA"/>
+<defs><clipPath id="art-91"><rect x="485" y="459" width="212" height="41"/></clipPath></defs><g clip-path="url(#art-91)">
+<svg x="485" y="459" width="212" height="41" viewBox="0 0 400 240" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+<rect x="0" y="0" width="400" height="240" rx="0" fill="#EADBE4"/>
+<circle cx="277" cy="74" r="48" fill="#F4D29E"/>
+<path d="M0 189Q122 91 217 173Q312 113 400 160V240H0Z" fill="#9985A6"/>
+<path d="M0 199Q85 164 196 201Q301 157 400 201V240H0Z" fill="#675E82"/>
+<path d="M0 222q111-31 211 2q80-22 189-20v36H0Z" fill="#5C5972"/>
+<path d="M72 221v-99m0 38l-22-34m22 53 30-37m239 76v-80m0 30-22-22m22 17 22-31" fill="none" stroke="#4C4B66" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg></g>
+<text x="497" y="526" fill="#202536" font-size="14" font-weight="680" text-anchor="start">Evening parlor</text>
+<text x="497" y="548" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Shared • Use in next turn</text>
+<rect x="255" y="590" width="443" height="69" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<rect x="268" y="601" width="104.8" height="23" rx="7" fill="#EEEAFE"/>
+<text x="277" y="616.5" fill="#5546C5" font-size="11" font-weight="600" text-anchor="start">Proposal ready</text>
+<text x="268" y="645" fill="#202536" font-size="12" font-weight="620" text-anchor="start">Add a scene, entrance, action and return</text>
+<text x="607" y="645" fill="#5546C5" font-size="12" font-weight="680" text-anchor="start">Review →</text>
+<text x="255" y="685" fill="#202536" font-size="12" font-weight="650" text-anchor="start">Message</text>
+<rect x="255" y="693" width="344" height="36" rx="7" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="265" y="715" fill="#202536" font-size="12" font-weight="400" text-anchor="start">Ask for a change…</text>
+<rect x="610" y="693" width="88" height="36" rx="8" fill="#5546C5"/>
+<text x="654.0" y="715.5" fill="#FFFFFF" font-size="12" font-weight="650" text-anchor="middle">Send</text>
+<path d="M721 282L721 779" fill="none" stroke="#DDE1EA" stroke-width="1"/>
+<text x="740" y="324" fill="#202536" font-size="17" font-weight="700" text-anchor="start">Review proposal</text>
+<rect x="740" y="338" width="148.20000000000002" height="23" rx="7" fill="#EEEAFE"/>
+<text x="749" y="353.5" fill="#5546C5" font-size="11" font-weight="600" text-anchor="start">Candidate • Read only</text>
+<defs><clipPath id="art-116"><rect x="740" y="375" width="259" height="139"/></clipPath></defs><g clip-path="url(#art-116)">
+<svg x="740" y="375" width="259" height="139" viewBox="0 0 400 240" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+<rect x="0" y="0" width="400" height="240" rx="0" fill="#E4D5BB"/>
+<rect x="0" y="175" width="400" height="65" rx="0" fill="#A9664E"/>
+<rect x="33" y="16" width="124" height="119" rx="4" fill="#FBEDCE" stroke="#8D705B"/>
+<rect x="41" y="23" width="108" height="102" rx="0" fill="#B9CDD0"/>
+<path d="M41 103Q61 73 83 92Q107 62 149 100V125H41Z" fill="#809E93"/>
+<path d="M95 22L95 126" fill="none" stroke="#8D705B" stroke-width="3"/>
+<path d="M41 74L149 74" fill="none" stroke="#8D705B" stroke-width="3"/>
+<path d="M17 0H44L38 141H13Z" fill="#A67061"/>
+<path d="M145 0h24l11 140h-24z" fill="#A67061"/>
+<rect x="216" y="23" width="125" height="103" rx="6" fill="#916952"/>
+<rect x="225" y="31" width="108" height="87" rx="4" fill="#BD9679"/>
+<path d="M228 103L263 75 285 90 302 56 329 103Z" fill="#667D72"/>
+<circle cx="254" cy="52" r="9" fill="#F4CF84"/>
+<rect x="312" y="154" width="52" height="32" rx="3" fill="#D0A76D"/>
+<path d="M330 155q-26-40-39-37q8 28 39 36m-1 0q18-47 44-43q-15 40-44 43m0-1q-3-58 13-64q10 26-13 64" fill="#627E68"/>
+<path d="M119 174v64m147-64v64" fill="none" stroke="#684B44" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="90" y="155" width="210" height="32" rx="12" fill="#89604F"/>
+<rect x="95" y="149" width="194" height="22" rx="10" fill="#CB9972"/>
+<path d="M0 216Q135 202 400 221v19H0Z" fill="#C88B61"/>
+<path d="M125 177v53m135-53v51" fill="none" stroke="#674D45" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M156 156q33 15 69 0" fill="#F8E3B5"/>
+<rect x="174" y="152" width="34" height="6" rx="3" fill="#D8BA92"/>
+</svg></g>
+<text x="740" y="548" fill="#202536" font-size="13" font-weight="650" text-anchor="start">What changes</text>
+<text x="740" y="574" fill="#596275" font-size="13" font-weight="400" text-anchor="start">+ Living room and entrance</text>
+<text x="740" y="596" fill="#596275" font-size="13" font-weight="400" text-anchor="start">+ Place supper interaction</text>
+<text x="740" y="618" fill="#596275" font-size="13" font-weight="400" text-anchor="start">+ Return to Sophie</text>
+<rect x="740" y="664" width="98" height="36" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="789.0" y="686.5" fill="#9C3545" font-size="12" font-weight="650" text-anchor="middle">Reject</text>
+<rect x="850" y="664" width="149" height="36" rx="8" fill="#5546C5"/>
+<text x="924.5" y="686.5" fill="#FFFFFF" font-size="12" font-weight="650" text-anchor="middle">Approve proposal</text>
+<text x="1078" y="337" fill="#202536" font-size="19" font-weight="720" text-anchor="start">AI Create</text>
+<rect x="1078" y="354" width="304" height="66" rx="8" fill="#EEEAFE"/>
+<text x="1090" y="377" fill="#202536" font-size="13" font-weight="400" text-anchor="start">Add a living room where I can</text>
+<text x="1090" y="397" fill="#202536" font-size="13" font-weight="400" text-anchor="start">place supper.</text>
+<text x="1078" y="448" fill="#202536" font-size="14" font-weight="650" text-anchor="start">Proposal ready</text>
+<rect x="1078" y="459" width="148.20000000000002" height="23" rx="7" fill="#EEEAFE"/>
+<text x="1087" y="474.5" fill="#5546C5" font-size="11" font-weight="600" text-anchor="start">Candidate • Read only</text>
+<defs><clipPath id="art-156"><rect x="1078" y="503" width="304" height="151"/></clipPath></defs><g clip-path="url(#art-156)">
+<svg x="1078" y="503" width="304" height="151" viewBox="0 0 400 240" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+<rect x="0" y="0" width="400" height="240" rx="0" fill="#E4D5BB"/>
+<rect x="0" y="175" width="400" height="65" rx="0" fill="#A9664E"/>
+<rect x="33" y="16" width="124" height="119" rx="4" fill="#FBEDCE" stroke="#8D705B"/>
+<rect x="41" y="23" width="108" height="102" rx="0" fill="#B9CDD0"/>
+<path d="M41 103Q61 73 83 92Q107 62 149 100V125H41Z" fill="#809E93"/>
+<path d="M95 22L95 126" fill="none" stroke="#8D705B" stroke-width="3"/>
+<path d="M41 74L149 74" fill="none" stroke="#8D705B" stroke-width="3"/>
+<path d="M17 0H44L38 141H13Z" fill="#A67061"/>
+<path d="M145 0h24l11 140h-24z" fill="#A67061"/>
+<rect x="216" y="23" width="125" height="103" rx="6" fill="#916952"/>
+<rect x="225" y="31" width="108" height="87" rx="4" fill="#BD9679"/>
+<path d="M228 103L263 75 285 90 302 56 329 103Z" fill="#667D72"/>
+<circle cx="254" cy="52" r="9" fill="#F4CF84"/>
+<rect x="312" y="154" width="52" height="32" rx="3" fill="#D0A76D"/>
+<path d="M330 155q-26-40-39-37q8 28 39 36m-1 0q18-47 44-43q-15 40-44 43m0-1q-3-58 13-64q10 26-13 64" fill="#627E68"/>
+<path d="M119 174v64m147-64v64" fill="none" stroke="#684B44" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="90" y="155" width="210" height="32" rx="12" fill="#89604F"/>
+<rect x="95" y="149" width="194" height="22" rx="10" fill="#CB9972"/>
+<path d="M0 216Q135 202 400 221v19H0Z" fill="#C88B61"/>
+<path d="M125 177v53m135-53v51" fill="none" stroke="#674D45" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M156 156q33 15 69 0" fill="#F8E3B5"/>
+<rect x="174" y="152" width="34" height="6" rx="3" fill="#D8BA92"/>
+</svg></g>
+<rect x="1078" y="674" width="304" height="40" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="1230.0" y="698.5" fill="#202536" font-size="12" font-weight="650" text-anchor="middle">Review diff and preview</text>
+<rect x="1078" y="725" width="220" height="36" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="1188.0" y="747.5" fill="#202536" font-size="12" font-weight="650" text-anchor="middle">Write a message…</text>
+<rect x="1306" y="725" width="76" height="36" rx="8" fill="#5546C5"/>
+<text x="1344.0" y="747.5" fill="#FFFFFF" font-size="12" font-weight="650" text-anchor="middle">Send</text>
+<rect x="42" y="806" width="320" height="78" rx="10" fill="#FFFFFF" stroke="#DDE1EA"/>
+<rect x="54" y="815" width="61.4" height="23" rx="7" fill="#FFF2D9"/>
+<text x="63" y="830.5" fill="#75491D" font-size="11" font-weight="600" text-anchor="start">Waiting</text>
+<text x="54" y="856" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Show current operation, not fake</text>
+<text x="54" y="872" fill="#596275" font-size="11" font-weight="400" text-anchor="start">model steps or private reasoning.</text>
+<rect x="388" y="806" width="320" height="78" rx="10" fill="#FFFFFF" stroke="#DDE1EA"/>
+<rect x="400" y="815" width="111.0" height="23" rx="7" fill="#F0F1F6"/>
+<text x="409" y="830.5" fill="#596275" font-size="11" font-weight="600" text-anchor="start">No matching art</text>
+<text x="400" y="856" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Explain what is missing.</text>
+<text x="400" y="872" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Offer only real upload/generate.</text>
+<rect x="734" y="806" width="320" height="78" rx="10" fill="#FFFFFF" stroke="#DDE1EA"/>
+<rect x="746" y="815" width="92.4" height="23" rx="7" fill="#FCECEF"/>
+<text x="755" y="830.5" fill="#9C3545" font-size="11" font-weight="600" text-anchor="start">Head changed</text>
+<text x="746" y="856" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Re-read the saved revision.</text>
+<text x="746" y="872" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Approval must not silently rebase.</text>
+<rect x="1080" y="806" width="320" height="78" rx="10" fill="#FFFFFF" stroke="#DDE1EA"/>
+<rect x="1092" y="815" width="123.4" height="23" rx="7" fill="#E7F3EC"/>
+<text x="1101" y="830.5" fill="#246B50" font-size="11" font-weight="600" text-anchor="start">Explicit approval</text>
+<text x="1092" y="856" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Read-only preview has no effect.</text>
+<text x="1092" y="872" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Approve the actual server proposal.</text>
+<text x="42" y="908" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Design concept  •  Illustrative story and artwork  •  Not runtime evidence</text>
+</svg>

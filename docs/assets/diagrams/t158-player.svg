@@ -1,0 +1,173 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 922" width="1440" height="922" role="img" aria-labelledby="title desc" font-family="system-ui, -apple-system, Segoe UI, sans-serif"><title id="title">Saved entry and player</title><desc id="desc">Start is explicit. Chat and scene share one session and the existing renderer. Editable light-theme desktop and phone wireframes with annotated product states.</desc>
+<rect x="0" y="0" width="1440" height="922" rx="0" fill="#F7F8FC"/>
+<text x="42" y="44" fill="#5546C5" font-size="12" font-weight="750" text-anchor="start">LOREFRAME  /  PRODUCT DESIGN  /  02</text>
+<text x="42" y="88" fill="#202536" font-size="34" font-weight="700" text-anchor="start">Saved entry and player</text>
+<text x="42" y="116" fill="#596275" font-size="14" font-weight="400" text-anchor="start">Start is explicit. Chat and scene share one session and the existing renderer.</text>
+<text x="42" y="160" fill="#596275" font-size="11" font-weight="750" text-anchor="start">DESKTOP</text>
+<text x="1062" y="160" fill="#596275" font-size="11" font-weight="750" text-anchor="start">PHONE</text>
+<rect x="42" y="173" width="978" height="606" rx="14" fill="#FFFFFF" stroke="#DDE1EA"/>
+<rect x="1062" y="173" width="336" height="606" rx="18" fill="#FFFFFF" stroke="#DDE1EA"/>
+<path d="M42 221L1020 221" fill="none" stroke="#DDE1EA" stroke-width="1"/>
+<g transform="translate(63 188)">
+<path d="M0 1h6q2 0 3 2v12q-1-2-3-2H0zM18 1h-6q-2 0-3 2v12q1-2 3-2h6z" fill="none" stroke="#5546C5" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="90" y="202" fill="#202536" font-size="16" font-weight="700" text-anchor="start">Loreframe</text>
+<rect x="202" y="183" width="68" height="28" rx="7" fill="#EEEAFE"/>
+<text x="213" y="201" fill="#5546C5" font-size="13" font-weight="650" text-anchor="start">Play</text>
+<text x="295" y="201" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Studio</text>
+<text x="377" y="201" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Assets</text>
+<text x="910" y="202" fill="#596275" font-size="12" font-weight="600" text-anchor="start">Preferences</text>
+<path d="M1062 221L1398 221" fill="none" stroke="#DDE1EA" stroke-width="1"/>
+<g transform="translate(1078 188)">
+<path d="M15 9H3m0 0 5-5m-5 5 5 5" fill="none" stroke="#596275" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="1105" y="201" fill="#202536" font-size="13" font-weight="650" text-anchor="start">Play</text>
+<g transform="translate(1364 188)">
+<path d="M3 9h1m4 0h1m4 0h1" fill="none" stroke="#596275" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<rect x="63" y="245" width="295" height="493" rx="10" fill="#F7F8FC" stroke="#DDE1EA"/>
+<rect x="370" y="245" width="302" height="493" rx="10" fill="#F7F8FC" stroke="#DDE1EA"/>
+<rect x="684" y="245" width="313" height="493" rx="10" fill="#F7F8FC" stroke="#DDE1EA"/>
+<text x="78" y="272" fill="#5546C5" font-size="11" font-weight="750" text-anchor="start">01  /  SAVED ENTRY</text>
+<defs><clipPath id="art-31"><rect x="78" y="290" width="265" height="157"/></clipPath></defs><g clip-path="url(#art-31)">
+<svg x="78" y="290" width="265" height="157" viewBox="0 0 400 240" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+<rect x="0" y="0" width="400" height="240" rx="0" fill="#E4D5BB"/>
+<rect x="0" y="175" width="400" height="65" rx="0" fill="#A9664E"/>
+<rect x="33" y="16" width="124" height="119" rx="4" fill="#FBEDCE" stroke="#8D705B"/>
+<rect x="41" y="23" width="108" height="102" rx="0" fill="#B9CDD0"/>
+<path d="M41 103Q61 73 83 92Q107 62 149 100V125H41Z" fill="#809E93"/>
+<path d="M95 22L95 126" fill="none" stroke="#8D705B" stroke-width="3"/>
+<path d="M41 74L149 74" fill="none" stroke="#8D705B" stroke-width="3"/>
+<path d="M17 0H44L38 141H13Z" fill="#A67061"/>
+<path d="M145 0h24l11 140h-24z" fill="#A67061"/>
+<rect x="216" y="23" width="125" height="103" rx="6" fill="#916952"/>
+<rect x="225" y="31" width="108" height="87" rx="4" fill="#BD9679"/>
+<path d="M228 103L263 75 285 90 302 56 329 103Z" fill="#667D72"/>
+<circle cx="254" cy="52" r="9" fill="#F4CF84"/>
+<rect x="312" y="154" width="52" height="32" rx="3" fill="#D0A76D"/>
+<path d="M330 155q-26-40-39-37q8 28 39 36m-1 0q18-47 44-43q-15 40-44 43m0-1q-3-58 13-64q10 26-13 64" fill="#627E68"/>
+<path d="M119 174v64m147-64v64" fill="none" stroke="#684B44" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="90" y="155" width="210" height="32" rx="12" fill="#89604F"/>
+<rect x="95" y="149" width="194" height="22" rx="10" fill="#CB9972"/>
+<path d="M0 216Q135 202 400 221v19H0Z" fill="#C88B61"/>
+<path d="M125 177v53m135-53v51" fill="none" stroke="#674D45" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M156 156q33 15 69 0" fill="#F8E3B5"/>
+<rect x="174" y="152" width="34" height="6" rx="3" fill="#D8BA92"/>
+</svg></g>
+<text x="78" y="484" fill="#202536" font-size="22" font-weight="720" text-anchor="start">The Lantern Room</text>
+<text x="78" y="509" fill="#596275" font-size="13" font-weight="400" text-anchor="start">A saved story.</text>
+<text x="78" y="531" fill="#596275" font-size="13" font-weight="400" text-anchor="start">Start begins a new play session.</text>
+<rect x="78" y="558" width="265" height="36" rx="8" fill="#5546C5"/>
+<text x="210.5" y="580.5" fill="#FFFFFF" font-size="12" font-weight="650" text-anchor="middle">Start</text>
+<rect x="78" y="606" width="265" height="36" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="210.5" y="628.5" fill="#202536" font-size="12" font-weight="650" text-anchor="middle">Back to Play</text>
+<text x="385" y="272" fill="#5546C5" font-size="11" font-weight="750" text-anchor="start">02  /  CHAT</text>
+<circle cx="402" cy="313" r="15" fill="#EEEAFE"/>
+<text x="401" y="317" fill="#5546C5" font-size="12" font-weight="650" text-anchor="middle">S</text>
+<text x="425" y="317" fill="#202536" font-size="15" font-weight="680" text-anchor="start">Sophie</text>
+<path d="M384 341L657 341" fill="none" stroke="#DDE1EA" stroke-width="1"/>
+<rect x="385" y="360" width="256" height="66" rx="9" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="397" y="383" fill="#202536" font-size="12" font-weight="400" text-anchor="start">The light is still on in the</text>
+<text x="397" y="402" fill="#202536" font-size="12" font-weight="400" text-anchor="start">living room.</text>
+<rect x="425" y="445" width="216" height="37" rx="9" fill="#EEEAFE"/>
+<text x="438" y="468" fill="#202536" font-size="12" font-weight="400" text-anchor="start">I will set supper on the table.</text>
+<rect x="385" y="507" width="255" height="36" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="512.5" y="529.5" fill="#202536" font-size="12" font-weight="650" text-anchor="middle">Go to the living room</text>
+<text x="385" y="635" fill="#202536" font-size="12" font-weight="650" text-anchor="start">Message</text>
+<rect x="385" y="643" width="175" height="36" rx="7" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="395" y="665" fill="#202536" font-size="12" font-weight="400" text-anchor="start">Write a reply…</text>
+<rect x="570" y="643" width="83" height="36" rx="8" fill="#5546C5"/>
+<text x="611.5" y="665.5" fill="#FFFFFF" font-size="12" font-weight="650" text-anchor="middle">Send</text>
+<text x="699" y="272" fill="#5546C5" font-size="11" font-weight="750" text-anchor="start">03  /  SCENE</text>
+<text x="699" y="313" fill="#202536" font-size="20" font-weight="720" text-anchor="start">Living room</text>
+<defs><clipPath id="art-82"><rect x="699" y="334" width="283" height="170"/></clipPath></defs><g clip-path="url(#art-82)">
+<svg x="699" y="334" width="283" height="170" viewBox="0 0 400 240" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+<rect x="0" y="0" width="400" height="240" rx="0" fill="#E4D5BB"/>
+<rect x="0" y="175" width="400" height="65" rx="0" fill="#A9664E"/>
+<rect x="33" y="16" width="124" height="119" rx="4" fill="#FBEDCE" stroke="#8D705B"/>
+<rect x="41" y="23" width="108" height="102" rx="0" fill="#B9CDD0"/>
+<path d="M41 103Q61 73 83 92Q107 62 149 100V125H41Z" fill="#809E93"/>
+<path d="M95 22L95 126" fill="none" stroke="#8D705B" stroke-width="3"/>
+<path d="M41 74L149 74" fill="none" stroke="#8D705B" stroke-width="3"/>
+<path d="M17 0H44L38 141H13Z" fill="#A67061"/>
+<path d="M145 0h24l11 140h-24z" fill="#A67061"/>
+<rect x="216" y="23" width="125" height="103" rx="6" fill="#916952"/>
+<rect x="225" y="31" width="108" height="87" rx="4" fill="#BD9679"/>
+<path d="M228 103L263 75 285 90 302 56 329 103Z" fill="#667D72"/>
+<circle cx="254" cy="52" r="9" fill="#F4CF84"/>
+<rect x="312" y="154" width="52" height="32" rx="3" fill="#D0A76D"/>
+<path d="M330 155q-26-40-39-37q8 28 39 36m-1 0q18-47 44-43q-15 40-44 43m0-1q-3-58 13-64q10 26-13 64" fill="#627E68"/>
+<path d="M119 174v64m147-64v64" fill="none" stroke="#684B44" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="90" y="155" width="210" height="32" rx="12" fill="#89604F"/>
+<rect x="95" y="149" width="194" height="22" rx="10" fill="#CB9972"/>
+<path d="M0 216Q135 202 400 221v19H0Z" fill="#C88B61"/>
+<path d="M125 177v53m135-53v51" fill="none" stroke="#674D45" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M156 156q33 15 69 0" fill="#F8E3B5"/>
+<rect x="174" y="152" width="34" height="6" rx="3" fill="#D8BA92"/>
+</svg></g>
+<rect x="795" y="440" width="83" height="26" rx="7" fill="#FFFFFF" stroke="#5546C5"/>
+<text x="836" y="457" fill="#5546C5" font-size="10" font-weight="720" text-anchor="middle">Place supper</text>
+<rect x="699" y="527" width="98.60000000000001" height="23" rx="7" fill="#E7F3EC"/>
+<text x="708" y="542.5" fill="#246B50" font-size="11" font-weight="600" text-anchor="start">Supper placed</text>
+<rect x="699" y="592" width="283" height="36" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="840.5" y="614.5" fill="#202536" font-size="12" font-weight="650" text-anchor="middle">Return to Sophie</text>
+<text x="699" y="684" fill="#596275" font-size="12" font-weight="400" text-anchor="start">Session details ▸</text>
+<text x="1078" y="261" fill="#202536" font-size="24" font-weight="720" text-anchor="start">Living room</text>
+<defs><clipPath id="art-115"><rect x="1078" y="290" width="304" height="182"/></clipPath></defs><g clip-path="url(#art-115)">
+<svg x="1078" y="290" width="304" height="182" viewBox="0 0 400 240" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+<rect x="0" y="0" width="400" height="240" rx="0" fill="#E4D5BB"/>
+<rect x="0" y="175" width="400" height="65" rx="0" fill="#A9664E"/>
+<rect x="33" y="16" width="124" height="119" rx="4" fill="#FBEDCE" stroke="#8D705B"/>
+<rect x="41" y="23" width="108" height="102" rx="0" fill="#B9CDD0"/>
+<path d="M41 103Q61 73 83 92Q107 62 149 100V125H41Z" fill="#809E93"/>
+<path d="M95 22L95 126" fill="none" stroke="#8D705B" stroke-width="3"/>
+<path d="M41 74L149 74" fill="none" stroke="#8D705B" stroke-width="3"/>
+<path d="M17 0H44L38 141H13Z" fill="#A67061"/>
+<path d="M145 0h24l11 140h-24z" fill="#A67061"/>
+<rect x="216" y="23" width="125" height="103" rx="6" fill="#916952"/>
+<rect x="225" y="31" width="108" height="87" rx="4" fill="#BD9679"/>
+<path d="M228 103L263 75 285 90 302 56 329 103Z" fill="#667D72"/>
+<circle cx="254" cy="52" r="9" fill="#F4CF84"/>
+<rect x="312" y="154" width="52" height="32" rx="3" fill="#D0A76D"/>
+<path d="M330 155q-26-40-39-37q8 28 39 36m-1 0q18-47 44-43q-15 40-44 43m0-1q-3-58 13-64q10 26-13 64" fill="#627E68"/>
+<path d="M119 174v64m147-64v64" fill="none" stroke="#684B44" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="90" y="155" width="210" height="32" rx="12" fill="#89604F"/>
+<rect x="95" y="149" width="194" height="22" rx="10" fill="#CB9972"/>
+<path d="M0 216Q135 202 400 221v19H0Z" fill="#C88B61"/>
+<path d="M125 177v53m135-53v51" fill="none" stroke="#674D45" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M156 156q33 15 69 0" fill="#F8E3B5"/>
+<rect x="174" y="152" width="34" height="6" rx="3" fill="#D8BA92"/>
+</svg></g>
+<rect x="1178" y="405" width="101" height="28" rx="7" fill="#FFFFFF" stroke="#5546C5"/>
+<text x="1229" y="423" fill="#5546C5" font-size="11" font-weight="680" text-anchor="middle">Place supper</text>
+<rect x="1078" y="490" width="98.60000000000001" height="23" rx="7" fill="#E7F3EC"/>
+<text x="1087" y="505.5" fill="#246B50" font-size="11" font-weight="600" text-anchor="start">Supper placed</text>
+<rect x="1078" y="535" width="304" height="44" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="1230.0" y="561.5" fill="#202536" font-size="12" font-weight="650" text-anchor="middle">Return to Sophie</text>
+<text x="1078" y="608" fill="#596275" font-size="13" font-weight="650" text-anchor="start">Restart…</text>
+<text x="1078" y="642" fill="#596275" font-size="12" font-weight="400" text-anchor="start">Session details ▸</text>
+<rect x="1078" y="675" width="304" height="63" rx="8" fill="#F0F1F6"/>
+<text x="1090" y="700" fill="#202536" font-size="12" font-weight="650" text-anchor="start">Chat uses this same session</text>
+<text x="1090" y="720" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Return keeps the feed and composer.</text>
+<rect x="42" y="806" width="320" height="78" rx="10" fill="#FFFFFF" stroke="#DDE1EA"/>
+<rect x="54" y="815" width="73.80000000000001" height="23" rx="7" fill="#EEEAFE"/>
+<text x="63" y="830.5" fill="#5546C5" font-size="11" font-weight="600" text-anchor="start">Read only</text>
+<text x="54" y="856" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Direct load finds saved entry.</text>
+<text x="54" y="872" fill="#596275" font-size="11" font-weight="400" text-anchor="start">No session until Start.</text>
+<rect x="388" y="806" width="320" height="78" rx="10" fill="#FFFFFF" stroke="#DDE1EA"/>
+<rect x="400" y="815" width="67.6" height="23" rx="7" fill="#FFF2D9"/>
+<text x="409" y="830.5" fill="#75491D" font-size="11" font-weight="600" text-anchor="start">Starting</text>
+<text x="400" y="856" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Show real pending entry.</text>
+<text x="400" y="872" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Do not submit a second Start.</text>
+<rect x="734" y="806" width="320" height="78" rx="10" fill="#FFFFFF" stroke="#DDE1EA"/>
+<rect x="746" y="815" width="111.0" height="23" rx="7" fill="#FCECEF"/>
+<text x="755" y="830.5" fill="#9C3545" font-size="11" font-weight="600" text-anchor="start">Unavailable art</text>
+<text x="746" y="856" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Show the controlled scene error;</text>
+<text x="746" y="872" fill="#596275" font-size="11" font-weight="400" text-anchor="start">no invisible scene controls.</text>
+<rect x="1080" y="806" width="320" height="78" rx="10" fill="#FFFFFF" stroke="#DDE1EA"/>
+<rect x="1092" y="815" width="104.8" height="23" rx="7" fill="#E7F3EC"/>
+<text x="1101" y="830.5" fill="#246B50" font-size="11" font-weight="600" text-anchor="start">Responsive hit</text>
+<text x="1092" y="856" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Keep scene ratio and action ID.</text>
+<text x="1092" y="872" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Fallback only when needed.</text>
+<text x="42" y="908" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Design concept  •  Illustrative story and artwork  •  Not runtime evidence</text>
+</svg>

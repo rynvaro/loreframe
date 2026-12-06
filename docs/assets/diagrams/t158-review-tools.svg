@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 922" width="1440" height="922" role="img" aria-labelledby="title desc" font-family="system-ui, -apple-system, Segoe UI, sans-serif"><title id="title">Versions and advanced tools</title><desc id="desc">Keep recovery and low-level editing available without putting them in every workflow. Editable light-theme desktop and phone wireframes with annotated product states.</desc>
+<rect x="0" y="0" width="1440" height="922" rx="0" fill="#F7F8FC"/>
+<text x="42" y="44" fill="#5546C5" font-size="12" font-weight="750" text-anchor="start">LOREFRAME  /  PRODUCT DESIGN  /  07</text>
+<text x="42" y="88" fill="#202536" font-size="34" font-weight="700" text-anchor="start">Versions and advanced tools</text>
+<text x="42" y="116" fill="#596275" font-size="14" font-weight="400" text-anchor="start">Keep recovery and low-level editing available without putting them in every workflow.</text>
+<text x="42" y="160" fill="#596275" font-size="11" font-weight="750" text-anchor="start">DESKTOP</text>
+<text x="1062" y="160" fill="#596275" font-size="11" font-weight="750" text-anchor="start">PHONE</text>
+<rect x="42" y="173" width="978" height="606" rx="14" fill="#FFFFFF" stroke="#DDE1EA"/>
+<rect x="1062" y="173" width="336" height="606" rx="18" fill="#FFFFFF" stroke="#DDE1EA"/>
+<path d="M42 221L1020 221" fill="none" stroke="#DDE1EA" stroke-width="1"/>
+<g transform="translate(63 188)">
+<path d="M0 1h6q2 0 3 2v12q-1-2-3-2H0zM18 1h-6q-2 0-3 2v12q1-2 3-2h6z" fill="none" stroke="#5546C5" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="90" y="202" fill="#202536" font-size="16" font-weight="700" text-anchor="start">Loreframe</text>
+<text x="213" y="201" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Play</text>
+<rect x="284" y="183" width="68" height="28" rx="7" fill="#EEEAFE"/>
+<text x="295" y="201" fill="#5546C5" font-size="13" font-weight="650" text-anchor="start">Studio</text>
+<text x="377" y="201" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Assets</text>
+<text x="910" y="202" fill="#596275" font-size="12" font-weight="600" text-anchor="start">Preferences</text>
+<path d="M1062 221L1398 221" fill="none" stroke="#DDE1EA" stroke-width="1"/>
+<g transform="translate(1076 188)">
+<path d="M0 1h6q2 0 3 2v12q-1-2-3-2H0zM18 1h-6q-2 0-3 2v12q1-2 3-2h6z" fill="none" stroke="#5546C5" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="1117" y="201" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Play</text>
+<rect x="1177" y="184" width="61" height="26" rx="7" fill="#EEEAFE"/>
+<text x="1185" y="201" fill="#5546C5" font-size="13" font-weight="650" text-anchor="start">Studio</text>
+<text x="1253" y="201" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Assets</text>
+<g transform="translate(1364 188)">
+<path d="M3 5h12M3 9h12M3 13h12" fill="none" stroke="#596275" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g transform="translate(63 245)">
+<path d="M15 9H3m0 0 5-5m-5 5 5 5" fill="none" stroke="#596275" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="90" y="258" fill="#202536" font-size="19" font-weight="720" text-anchor="start">The Lantern Room</text>
+<rect x="300" y="242" width="49.0" height="23" rx="7" fill="#E7F3EC"/>
+<text x="309" y="257.5" fill="#246B50" font-size="11" font-weight="600" text-anchor="start">Saved</text>
+<rect x="709" y="235" width="100" height="34" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="759.0" y="256.5" fill="#202536" font-size="12" font-weight="650" text-anchor="middle">Versions</text>
+<rect x="819" y="235" width="93" height="34" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="865.5" y="256.5" fill="#202536" font-size="12" font-weight="650" text-anchor="middle">Play saved</text>
+<rect x="922" y="235" width="76" height="34" rx="8" fill="#F0F1F6"/>
+<text x="960.0" y="256.5" fill="#596275" font-size="12" font-weight="650" text-anchor="middle">Save</text>
+<path d="M42 282L1020 282" fill="none" stroke="#DDE1EA" stroke-width="1"/>
+<text x="69" y="322" fill="#596275" font-size="13" font-weight="500" text-anchor="start">AI Create</text>
+<text x="69" y="364" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Story settings</text>
+<text x="69" y="406" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Characters</text>
+<text x="69" y="448" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Pages &amp; scenes</text>
+<text x="69" y="490" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Worldbook</text>
+<text x="69" y="532" fill="#596275" font-size="13" font-weight="500" text-anchor="start">Advanced</text>
+<path d="M235 282L235 779" fill="none" stroke="#DDE1EA" stroke-width="1"/>
+<text x="1078" y="250" fill="#202536" font-size="20" font-weight="720" text-anchor="start">The Lantern Room</text>
+<rect x="1078" y="264" width="49.0" height="23" rx="7" fill="#E7F3EC"/>
+<text x="1087" y="279.5" fill="#246B50" font-size="11" font-weight="600" text-anchor="start">Saved</text>
+<rect x="1236" y="260" width="145" height="32" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="1308.5" y="280.5" fill="#202536" font-size="12" font-weight="650" text-anchor="middle">Workspace ▾</text>
+<path d="M1062 305L1398 305" fill="none" stroke="#DDE1EA" stroke-width="1"/>
+<text x="255" y="325" fill="#202536" font-size="19" font-weight="720" text-anchor="start">Versions</text>
+<text x="255" y="351" fill="#596275" font-size="12" font-weight="400" text-anchor="start">Inspect saved revisions without changing the story.</text>
+<rect x="255" y="376" width="421" height="59" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="268" y="400" fill="#202536" font-size="13" font-weight="690" text-anchor="start">Version 4</text>
+<text x="268" y="420" fill="#596275" font-size="12" font-weight="400" text-anchor="start">Current saved • Added a living room</text>
+<rect x="255" y="450" width="421" height="59" rx="8" fill="#EEEAFE" stroke="#DDE1EA"/>
+<text x="268" y="474" fill="#202536" font-size="13" font-weight="690" text-anchor="start">Version 3</text>
+<text x="268" y="494" fill="#596275" font-size="12" font-weight="400" text-anchor="start">Historical • First interaction</text>
+<rect x="255" y="524" width="421" height="59" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="268" y="548" fill="#202536" font-size="13" font-weight="690" text-anchor="start">Version 2</text>
+<text x="268" y="568" fill="#596275" font-size="12" font-weight="400" text-anchor="start">Historical • Opening revised</text>
+<rect x="255" y="611" width="154.4" height="23" rx="7" fill="#EEEAFE"/>
+<text x="264" y="626.5" fill="#5546C5" font-size="11" font-weight="600" text-anchor="start">Historical • Read only</text>
+<rect x="255" y="654" width="185" height="36" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="347.5" y="676.5" fill="#202536" font-size="12" font-weight="650" text-anchor="middle">Play this version</text>
+<rect x="450" y="654" width="226" height="36" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="563.0" y="676.5" fill="#9C3545" font-size="12" font-weight="650" text-anchor="middle">Restore this version…</text>
+<path d="M699 282L699 779" fill="none" stroke="#DDE1EA" stroke-width="1"/>
+<text x="716" y="326" fill="#202536" font-size="17" font-weight="700" text-anchor="start">Advanced · alternate view</text>
+<rect x="716" y="355" width="280" height="67" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="729" y="380" fill="#202536" font-size="13" font-weight="660" text-anchor="start">Asset references</text>
+<text x="729" y="402" fill="#596275" font-size="12" font-weight="400" text-anchor="start">Catalog links used by this work</text>
+<rect x="716" y="437" width="280" height="67" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="729" y="462" fill="#202536" font-size="13" font-weight="660" text-anchor="start">Actions</text>
+<text x="729" y="484" fill="#596275" font-size="12" font-weight="400" text-anchor="start">Navigation, feedback and effects</text>
+<rect x="716" y="519" width="280" height="67" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="729" y="544" fill="#202536" font-size="13" font-weight="660" text-anchor="start">Variables</text>
+<text x="729" y="566" fill="#596275" font-size="12" font-weight="400" text-anchor="start">Typed defaults and state</text>
+<text x="716" y="643" fill="#596275" font-size="12" font-weight="400" text-anchor="start">Open a section to edit its actual form.</text>
+<text x="716" y="662" fill="#596275" font-size="12" font-weight="400" text-anchor="start">Diagnostics stay secondary.</text>
+<text x="1078" y="338" fill="#202536" font-size="20" font-weight="720" text-anchor="start">Versions</text>
+<rect x="1078" y="356" width="304" height="96" rx="8" fill="#F0F1F6"/>
+<text x="1090" y="382" fill="#202536" font-size="14" font-weight="690" text-anchor="start">Version 4</text>
+<rect x="1090" y="397" width="98.60000000000001" height="23" rx="7" fill="#E7F3EC"/>
+<text x="1099" y="412.5" fill="#246B50" font-size="11" font-weight="600" text-anchor="start">Current saved</text>
+<rect x="1078" y="466" width="304" height="123" rx="8" fill="#EEEAFE"/>
+<text x="1090" y="493" fill="#202536" font-size="14" font-weight="690" text-anchor="start">Version 3</text>
+<text x="1090" y="517" fill="#596275" font-size="12" font-weight="400" text-anchor="start">Historical • Read only</text>
+<rect x="1090" y="535" width="280" height="40" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="1230.0" y="559.5" fill="#202536" font-size="12" font-weight="650" text-anchor="middle">Play this version</text>
+<rect x="1078" y="610" width="304" height="42" rx="8" fill="#FFFFFF" stroke="#DDE1EA"/>
+<text x="1230.0" y="635.5" fill="#9C3545" font-size="12" font-weight="650" text-anchor="middle">Restore this version…</text>
+<text x="1078" y="698" fill="#5546C5" font-size="13" font-weight="650" text-anchor="start">Workspace → Advanced</text>
+<rect x="42" y="806" width="320" height="78" rx="10" fill="#FFFFFF" stroke="#DDE1EA"/>
+<rect x="54" y="815" width="80.0" height="23" rx="7" fill="#F0F1F6"/>
+<text x="63" y="830.5" fill="#596275" font-size="11" font-weight="600" text-anchor="start">No changes</text>
+<text x="54" y="856" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Inspecting revisions never writes.</text>
+<text x="54" y="872" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Restore must be explicit.</text>
+<rect x="388" y="806" width="320" height="78" rx="10" fill="#FFFFFF" stroke="#DDE1EA"/>
+<rect x="400" y="815" width="111.0" height="23" rx="7" fill="#FFF2D9"/>
+<text x="409" y="830.5" fill="#75491D" font-size="11" font-weight="600" text-anchor="start">Restore pending</text>
+<text x="400" y="856" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Protect the saved head and draft.</text>
+<text x="400" y="872" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Resolve uncertainty before retry.</text>
+<rect x="734" y="806" width="320" height="78" rx="10" fill="#FFFFFF" stroke="#DDE1EA"/>
+<rect x="746" y="815" width="104.8" height="23" rx="7" fill="#FCECEF"/>
+<text x="755" y="830.5" fill="#9C3545" font-size="11" font-weight="600" text-anchor="start">Cannot restore</text>
+<text x="746" y="856" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Explain the conflict or blocker.</text>
+<text x="746" y="872" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Preserve the current work.</text>
+<rect x="1080" y="806" width="320" height="78" rx="10" fill="#FFFFFF" stroke="#DDE1EA"/>
+<rect x="1092" y="815" width="67.6" height="23" rx="7" fill="#E7F3EC"/>
+<text x="1101" y="830.5" fill="#246B50" font-size="11" font-weight="600" text-anchor="start">Advanced</text>
+<text x="1092" y="856" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Existing forms still available.</text>
+<text x="1092" y="872" fill="#596275" font-size="11" font-weight="400" text-anchor="start">No duplicate catalog or state store.</text>
+<text x="42" y="908" fill="#596275" font-size="11" font-weight="400" text-anchor="start">Design concept  •  Illustrative story and artwork  •  Not runtime evidence</text>
+</svg>
