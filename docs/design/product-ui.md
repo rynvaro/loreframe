@@ -1,6 +1,6 @@
 # D9 — Product UI/UX refinement and localization (T15)
 
-Status: proposed after maintainer inspection of the T13 product. [T16 / #47](https://github.com/rynvaro/loreframe/issues/47) and its four behavior-preserving refactoring children must merge and pass regression first (see [D10](frontend-architecture.md)). [T15 / #45](https://github.com/rynvaro/loreframe/issues/45) then precedes [T14 / #23](https://github.com/rynvaro/loreframe/issues/23). T01–T13 are merged; the maintainer reported combined-main regression passed at `b177a06`. This is an additive presentation/navigation refinement, not a replacement of D1–D8.
+Status: original D9 reviewed and merged in PR #46; T15.1–T15.3 merged; follow-up proposed after hands-on inspection. See the follow-up below for current scope. [T16 / #47](https://github.com/rynvaro/loreframe/issues/47) and its four behavior-preserving refactoring children must merge and pass regression first (see [D10](frontend-architecture.md)). [T15 / #45](https://github.com/rynvaro/loreframe/issues/45) then precedes [T14 / #23](https://github.com/rynvaro/loreframe/issues/23). T01–T13 are merged; the maintainer reported combined-main regression passed at `b177a06`. This is an additive presentation/navigation refinement, not a replacement of D1–D8.
 
 ## Product entry points
 
@@ -53,7 +53,7 @@ These editable SVG wireframes are high-fidelity layout references recreated from
 
 ## Ordered implementation
 
-T15 is a tracking gate. After T16 acceptance, implement [T15.1 / #52](https://github.com/rynvaro/loreframe/issues/52) (application shell/routes/gallery/localization foundation), [T15.2 / #53](https://github.com/rynvaro/loreframe/issues/53) (Studio presentation and safe Markdown), then [T15.3 / #54](https://github.com/rynvaro/loreframe/issues/54) (immersive player, localization completion, integrated visual acceptance). Each child merges and passes regression before the next; no domain refactor or backend contract expansion in this phase.
+T15 is a tracking gate. After T16 acceptance, implement [T15.1 / #52](https://github.com/rynvaro/loreframe/issues/52) (application shell/routes/gallery/localization foundation), [T15.2 / #53](https://github.com/rynvaro/loreframe/issues/53) (Studio presentation and safe Markdown), then [T15.3 / #54](https://github.com/rynvaro/loreframe/issues/54) (immersive player, localization completion, integrated visual acceptance). The first three children are merged. The ordered follow-up below extends T15 before acceptance; preserve original contracts except any explicitly reviewed, evidence-backed creator diagnostic/fix.
 
 ## Verification and delivery
 
@@ -71,3 +71,58 @@ is no guarantee of a DELETE, a retry handle surviving document destruction, or
 recovery of an unreturned session ID. Server expiry remains the fallback. A
 fresh or restored document on `/play/:workId` loads saved work without creating a
 session; only an explicit Start or Restart can create one.
+
+## D9 follow-up — task-oriented authoring after hands-on inspection
+
+Status: proposed follow-up; implementation requires review. At main `b8549ca`, T16 and T15.1–T15.3 are merged, but #45 remains open. Maintainer inspection found (1) selecting Entry page leaves the editor below unrelated preview sections; (2) adding an image requires manually creating an asset reference first; (3) choosing a background with ratio 1.2 leaves the default 1.5 ratio and save is rejected; (4) creator add-character instruction exhausts its 16-step budget while actual character dialogue returns model replies; (5) closing play and starting again loses the previous dialogue, as designed in D7. These are reported observations, not a diagnosis of the creator failure. Passing fake-provider tests does not establish usability or real tool compatibility.
+
+### Product task journey
+
+The primary product is an AI-assisted editor, not a general game-engine inspector. Keep the existing gallery, independent Studio and player routes. The core journey is create chat-first work → converse → ask AI to add a scene with entry, action and return → inspect exact proposal and candidate → approve → play within one session → ask AI to change the interaction entry to a hotspot retaining the action → repeat at phone width → ask AI to add conditional worldbook knowledge → inspect actual match/miss context → recover from an invalid/stale modification → reopen and edit the saved work and play earlier revisions. All modifications are to the same work. The final reference work and recording remain T14. T15.7 is a usability rehearsal, not a substitute for T14 evidence.
+
+### Workspace and modes
+
+![AI-first authoring concept](../assets/studio-ai-first.svg)
+
+![Contextual page editor concept](../assets/studio-context-editor.svg)
+
+These English SVG concepts supersede the earlier Studio editor composition, not the player/library concepts or domain contracts. Example text and art are schematic; they do not demonstrate real provider success or imply image generation/upload. Use responsive React/CSS and existing renderer.
+
+- Open a work in **AI Create**. Left navigation exposes story settings (title, opening, entry page), characters, pages/scenes, worldbook and advanced resources. Top bar exposes work identity, dirty/save state, save/discard as applicable, saved play, versions, and return. Center is the conversation, real proposal summary, validation and approve/reject/detail actions; right is contextual read-only preview. A proposal with affected pages can default to a deterministic affected page (prefer current target if present, then first affected valid page). Non-page edits show their actual diff without pretending there is a scene preview. Approving a validated proposal is an explicit server operation; preview never applies it.
+- Selecting a resource switches to **Edit** with its actual editor visible immediately, not another scrolling section. For pages/elements, show canvas, selected page content, selection-linked inspector and quick-create controls. For title/opening/entry/character/worldbook, show relevant fields without unrelated preview. Entry page selection uses meaningful page names/types. Versions and advanced resources have their own focused surfaces; no loss of capabilities. At narrow widths use explicit tabs or stacked focused panels with accessible navigation, not a hidden editor far below unrelated content.
+- View choice is presentation state, not work/session identity. Keep one existing coordinator and creator conversation owner per work generation; retain the same play-entry ownership and approval identity. Do not unmount the conversation owner when switching view. Preserve invalid local field text/form validity and dirty buffer through mode changes; retain the form identity where necessary or require the existing explicit discard/repair path, never silently reset. Preserve exact request/recovery, session cleanup and dirty-navigation guards, including browser traversal. Appearance/language changes retain identity. Use existing shared locale/theme with en-US and zh-CN.
+- Primary navigation uses meaningful names instead of generated IDs. Advanced references, literal formats, geometry and raw diagnostics remain available on demand. No new global state framework.
+
+### Guided operations and preview
+
+Use the existing typed operations and validation path. A guided create dialog collects a complete intent and commits one guarded draft batch (not a save). Compose against current working definition; reject if generation/target/admission changed or form invalid; cancellation leaves draft untouched. A batch must not partially enter the buffer, duplicate an existing reference unnecessarily or introduce a second mutable head. Preserve typed raw numeric literals and server-authoritative validation.
+
+| Intent | Guided input | Existing data operations |
+| --- | --- | --- |
+| Add chat page | Name, character | Valid chat page; no missing character |
+| Add scene / change background | Choose actual approved image | Reuse or create work asset reference, derive aspect ratio from catalog, upsert page/layout |
+| Add image | Choose catalog thumbnail, optional alt text and position | Reuse/create work asset, upsert image element |
+| Add text | Content and optional supported scene position | Upsert text element |
+| Add interaction | Label, button/hotspot, navigate/notify/typed state effect or existing action | Create action and element together or bind existing action; preserve action identity when changing entry |
+| Edit worldbook | Content, keywords, optional state predicates | Existing typed worldbook operation |
+
+No new gameplay effects or asset upload/generation. Catalog selection shows actual approved art, dimensions and human-readable descriptions, not arbitrary URLs or paths. Use existing local catalog and stable asset IDs/digests; prepare reference art as data, never overwrite bytes used by old revisions. Derive scene ratio from approved metadata on selection (both 1.5 and 1.2 are valid when matched); backend geometry validation stays mandatory. Existing anchors or supported numeric positioning suffice; no full drag/drop engine required. Keep shared actions explicit: modifying a shared effect is a distinct operation from changing one element's interaction entry.
+
+Manual preview follows selected page/element and the current valid draft, or current saved head when clean. Preserve explicit proposal and historical source views as read-only, pinned selections. Never silently show a saved snapshot as if an invalid draft were valid. Indicate source and validation/loading status; handle stale asynchronous replies using existing request/scope fences, debounce when useful. If a selected page disappears, explain and select a deterministic valid fallback. Map validation paths to the relevant field/resource with actionable local guidance and retained raw detail. Never discard invalid input or bypass the head guard just to render a preview. Actual play remains an explicit saved-revision operation, not candidate play.
+
+### Creator reliability before cosmetic work
+
+T15.4 investigates the actual exhausted-budget Run. Inspect Axiom's existing Run snapshots/events and terminal reason first, with bounded, opt-in, local, credential-safe tool/validation diagnostics correlated to Run and step IDs. Capture tool names, safe outcome categories, counts, limits and final candidate status; do not capture secrets, unrestricted provider payloads or hidden reasoning. Distinguish repeated reads, tool schema/argument failures, candidate rejection, adapter behavior and missing termination. Do not blindly increase MaxSteps. If the root cause is a kernel defect, review a focused upstream Axiom fix and pin the verified version; otherwise fix Loreframe's prompt/tool/adapter boundary. Keep existing terminal reconciliation and exact staged-candidate/approval semantics. Real configured provider must demonstrate add character, scene+interaction, same-action hotspot, conditional lore and failure recovery; unavailable access remains an explicit blocker. UI pending/result/error status must be factual. Live granular progress is optional unless actual event support is established; never invent it.
+
+### Optional persistence boundary
+
+See [T17 design scope](session-continuity.md) and #66. The accepted D7 process-local contract remains in force unless T17 is separately approved and implemented. Closing play ends the session and starting again creates a new one; same-session scene navigation preserves committed history/state. Reopening Studio does not restore the prior conversation. Do not advertise Continue or recovered context without implementation. T17 is not required by AC-01–07; decide after usability rehearsal. No duplicate canonical history or durable in-flight Run recovery is assumed.
+
+### Follow-up ordering and evidence
+
+- [T15.4 / #62](https://github.com/rynvaro/loreframe/issues/62): real-provider creator diagnosis and reliability.
+- [T15.5 / #63](https://github.com/rynvaro/loreframe/issues/63): AI-first/contextual workspace, lifecycle-preserving composition.
+- [T15.6 / #64](https://github.com/rynvaro/loreframe/issues/64): guided operations, selection/draft preview and actionable validation.
+- [T15.7 / #65](https://github.com/rynvaro/loreframe/issues/65): hands-on task rehearsal, integrated regression and maintainer usability acceptance.
+
+All depend on this reviewed design and previous child acceptance. No general domain rewrite. Keep T15 #45 open through real usability acceptance, then T14 #23. Use actual browser screenshots at desktop/phone width in both locales/themes, preserve existing behavior assertions and exercise pending/unknown/invalid state through modes/navigation. A maintainer must be able to create a page/image/action and approve an AI change without learning reference IDs or navigating unrelated sections. Record actual obstacles and bounded fixes. For serial development run full applicable verification on the exact final reviewed PR head, verify main base and merged tree equality, and reuse evidence only if build inputs and tree are identical. Rerun when tree/build inputs or commit-sensitive artifacts differ, and at T15/T14 acceptance gates. Source review is not test execution. No live-provider proof from fake fixtures.
