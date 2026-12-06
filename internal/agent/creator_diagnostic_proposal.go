@@ -113,6 +113,7 @@ func (d *creatorProposalDiagnostic) addKind(value string) {
 }
 
 var (
+	creatorWorldbookPath = regexp.MustCompile(`^worldbook\.[^.]+\.(keywords|content)$`)
 	creatorOperationPath = regexp.MustCompile(`^operations\[([0-9]{1,2})\](?:\.([a-zA-Z][a-zA-Z.]*))?$`)
 	creatorLayoutPath    = regexp.MustCompile(`^pages\.[^.]+\.layout(?:\.(characterId|backgroundAssetId|aspectRatio|kind))?$`)
 	creatorElementPath   = regexp.MustCompile(`^pages\.[^.]+\.elements(?:\[[0-9]+\])?(?:\.(actionId|assetId|id|kind|label|rect|text))?(?:\.[a-zA-Z]+)?$`)
@@ -155,6 +156,21 @@ func classifyCreatorValidation(detail work.FieldError) creatorValidationDiagnost
 		}
 		if field != "" && field != "none" {
 			row.field = field
+		}
+	case row.code == work.CodeInvalidInput && creatorWorldbookPath.MatchString(path):
+		// Empty and oversized values share the same path and validation code.
+		// Match only fixed validator messages; emit neither the path nor message.
+		switch creatorWorldbookPath.FindStringSubmatch(path)[1] {
+		case "keywords":
+			row.field = "worldbook_keywords"
+			if detail.Message == "keywords must be a nonempty list" {
+				row.reason = "empty_list"
+			}
+		case "content":
+			row.field = "worldbook_content"
+			if detail.Message == "content must not be empty" {
+				row.reason = "empty"
+			}
 		}
 	case creatorLayoutPath.MatchString(path):
 		row.field = "page_layout"
