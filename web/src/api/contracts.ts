@@ -452,7 +452,10 @@ export type LibraryCard = {
   hasAnchors: boolean; imageUrl: string;
 };
 export type LibraryAsset = LibraryCard & { digest: string; anchors: Record<string, AssetRegion> };
-export type LibraryQuery = { collection?: LibraryCollection; workId?: string; q?: string; role?: AssetRole; category?: string; style?: string; cursor?: string };
+type LibraryFilters = { q?: string; role?: AssetRole; category?: string; style?: string; cursor?: string };
+export type GlobalLibraryQuery = LibraryFilters & { workId?: undefined; collection?: Exclude<LibraryCollection, "story"> };
+export type WorkLibraryQuery = LibraryFilters & { workId: string; collection?: LibraryCollection | "available" };
+export type LibraryQuery = GlobalLibraryQuery | WorkLibraryQuery;
 export type LibraryPage = {
   items: LibraryCard[];
   facets: Record<"roles" | "categories" | "styles", { value: string; count: number }[]>;

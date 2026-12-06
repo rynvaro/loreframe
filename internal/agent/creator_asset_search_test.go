@@ -120,8 +120,10 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 						{"op":"upsert_asset","id":"chosen_art","asset":{"kind":"image","catalogId":%q}},
 						{"op":"upsert_page","id":"room","page":{"title":"Sitting room","layout":{"kind":"scene","backgroundAssetId":"chosen_art","aspectRatio":2}}},
 						{"op":"upsert_action","id":"leave","action":{"effects":[{"kind":"navigate","pageId":"chat"}]}},
-						{"op":"upsert_element","pageId":"room","element":{"id":"door","kind":"hotspot","label":"Return","actionId":"leave","rect":{"x":0.1,"y":0.1,"width":0.3,"height":0.6}}}
-					]}`, proposedID))
+						{"op":"upsert_element","pageId":"room","element":{"id":"door","kind":"hotspot","label":"Return","actionId":"leave","rect":{"x":0.1,"y":0.1,"width":0.3,"height":0.6}}},
+						{"op":"upsert_asset","id":"independent_art","asset":{"kind":"image","catalogId":%q}},
+						{"op":"upsert_page","id":"second_room","page":{"title":"Warm room","layout":{"kind":"scene","backgroundAssetId":"independent_art","aspectRatio":2}}}
+					]}`, proposedID, warm.CatalogID))
 			default:
 				reply = sseTextAnswer("Proposed the pixel room using its door mark.")
 			}
@@ -225,7 +227,7 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 
 	follow := query
 	follow.RequestID = "choose-pixel"
-	follow.Input = "Use the pixel room and let the player leave through the marked door."
+	follow.Input = "Use the pixel room with its marked door, and add a separate room with warm art."
 	follow.Selection = &work.CreatorSelection{Kind: "catalog_asset", ID: pixel.CatalogID, AnswerRunID: answerRunID}
 	wrong := follow
 	wrong.RequestID = "fixture-substitution"
@@ -245,6 +247,10 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 	if def.Assets[room.Layout.BackgroundAssetID].CatalogID != pixel.CatalogID ||
 		len(room.Elements) != 1 || room.Elements[0].Rect == nil || *room.Elements[0].Rect != pixel.Anchors["door"] {
 		t.Fatalf("proposal did not use the chosen asset and verified door: %+v", room)
+	}
+
+	if def.Assets[def.Pages["second_room"].Layout.BackgroundAssetID].CatalogID != warm.CatalogID {
+		t.Fatal("the explicit choice must not prevent an independent background edit")
 	}
 
 	missing := query

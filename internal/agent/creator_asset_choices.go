@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 
 	"github.com/rynvaro/axiom/domain"
 	"github.com/rynvaro/loreframe/internal/work"
@@ -92,41 +93,91 @@ func (s *creatorSession) offeredAsset(baseRevision string, selection *work.Creat
 	return false
 }
 
-type assetSlot struct {
-	role, catalogID string
-}
-
-func visualAssetSlots(def *work.WorkDefinition) map[string]assetSlot {
-	slots := make(map[string]assetSlot)
-	for id, c := range def.Characters {
-		if art := def.Assets[c.AvatarAssetID].CatalogID; art != "" {
-			slots["character/"+id] = assetSlot{"avatar", art}
-		}
-	}
-	for id, page := range def.Pages {
-		if art := def.Assets[page.Layout.BackgroundAssetID].CatalogID; art != "" {
-			slots["background/"+id] = assetSlot{"background", art}
-		}
-		for _, el := range page.Elements {
-			if art := def.Assets[el.AssetID].CatalogID; el.Kind == work.ElementImage && art != "" {
-				slots["object/"+id+"/"+el.ID] = assetSlot{"object", art}
+// A choice must participate in the edit. Other resources may independently
+// use other images; preview and approval still judge the proposal's intent.
+func usesChosenAsset(base, candidate *work.WorkDefinition, id, role string) bool {
+	if role == "" || role == "avatar" {
+		for key, character := range candidate.Characters {
+			prior := base.Characters[key]
+			if candidate.Assets[character.AvatarAssetID].CatalogID == id &&
+				(base.Assets[prior.AvatarAssetID].CatalogID != id || !reflect.DeepEqual(prior, character)) {
+				return true
 			}
 		}
 	}
-	return slots
-}
+	if role == "" || role == "object" {
+		for key, page := range candidate.Pages {
+			prior := elementsByID(base.Pages[key])
+			for _, element := range page.Elements {
+				old := prior[element.ID]
+				if element.Kind == work.ElementImage && candidate.Assets[element.AssetID].CatalogID == id &&
+					(base.Assets[old.AssetID].CatalogID != id || !reflect.DeepEqual(old, element)) {
+					return true
+				}
+			}
+		}
+	}
+	if role != "" && role != "background" {
+		return false
+	}
 
-func usesChosenAsset(base, candidate *work.WorkDefinition, id, role string) bool {
-	prior := visualAssetSlots(base)
-	found := false
-	for slot, next := range visualAssetSlots(candidate) {
-		if next == prior[slot] || (role != "" && next.role != role) {
+	chosenPages := make(map[string]bool)
+	for key, page := range candidate.Pages {
+		if candidate.Assets[page.Layout.BackgroundAssetID].CatalogID != id {
 			continue
 		}
-		if next.catalogID != id {
-			return false
+		prior := base.Pages[key]
+		if base.Assets[prior.Layout.BackgroundAssetID].CatalogID != id || !reflect.DeepEqual(prior, page) ||
+			(candidate.EntryPageID == key && base.EntryPageID != key) {
+			return true
 		}
-		found = true
+		chosenPages[key] = true
 	}
-	return found
+	if len(chosenPages) == 0 {
+		return false
+	}
+
+	// An attached action can affect its source scene or introduce a route
+	// into a scene that already uses the chosen image. Unbound actions and
+	// existing, unchanged routes are not evidence that the choice was used.
+	for key, page := range candidate.Pages {
+		prior := elementsByID(base.Pages[key])
+		for _, element := range page.Elements {
+			action, ok := candidate.Actions[element.ActionID]
+			if !ok {
+				continue
+			}
+			old := base.Actions[prior[element.ID].ActionID]
+			if reflect.DeepEqual(old, action) {
+				continue
+			}
+			if chosenPages[key] {
+				return true
+			}
+			for _, effect := range action.Effects {
+				if effect.Kind != work.EffectNavigate || !chosenPages[effect.PageID] {
+					continue
+				}
+				existed := false
+				for _, previous := range old.Effects {
+					if previous.Kind == work.EffectNavigate && previous.PageID == effect.PageID {
+						existed = true
+						break
+					}
+				}
+				if !existed {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func elementsByID(page work.Page) map[string]work.Element {
+	byID := make(map[string]work.Element, len(page.Elements))
+	for _, element := range page.Elements {
+		byID[element.ID] = element
+	}
+	return byID
 }

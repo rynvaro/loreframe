@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ApiError, workAssetImageURL, type AssetRole, type CreatorMessageResponse, type LibraryAsset, type LibraryQuery, type LibraryPage, type LoreFrameClient } from "../../api";
+import { ApiError, workAssetImageURL, type AssetRole, type CreatorMessageResponse, type LibraryAsset, type LibraryQuery, type WorkLibraryQuery, type LibraryPage, type LoreFrameClient } from "../../api";
 import { AssetCard } from "./card";
 import { MarkedImage } from "./annotation";
 import { useAssetCopy } from "./copy";
@@ -20,7 +20,10 @@ export function WorkAssetPicker(props: WorkAssetPickerProps) {
 
 function Picker({ client, workId, role, disabled, onSelect }: WorkAssetPickerProps) {
   const copy = useAssetCopy();
-  const [query, setQuery] = useState<LibraryQuery>({ workId, role, collection: workId ? undefined : "system" });
+  const collections = workId ? (["available", "story", "shared", "system"] as const) : (["system", "shared"] as const);
+  const [filters, setFilters] = useState<Omit<WorkLibraryQuery, "workId">>({
+    role, collection: workId ? "available" : "system",
+  });
   const [page, setPage] = useState<LibraryPage | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "failed" | "stale">("loading");
   const [refresh, setRefresh] = useState(0);
@@ -28,6 +31,9 @@ function Picker({ client, workId, role, disabled, onSelect }: WorkAssetPickerPro
 
   useEffect(() => {
     let current = true;
+    const query: LibraryQuery = workId
+      ? { ...filters, workId }
+      : { ...filters, collection: filters.collection === "shared" ? "shared" : "system" };
     void client.searchLibrary(query).then(result => {
       if (!current) return;
       setPage(old => (query.cursor && old ? { ...result, items: [...old.items, ...result.items] } : result));
@@ -36,29 +42,29 @@ function Picker({ client, workId, role, disabled, onSelect }: WorkAssetPickerPro
       if (current) setStatus(error instanceof ApiError && error.code === "asset_cursor_invalid" ? "stale" : "failed");
     });
     return () => { current = false; };
-  }, [client, query, refresh]);
+  }, [client, filters, refresh, workId]);
 
-  function change(patch: Partial<LibraryQuery>) {
+  function change(patch: Partial<typeof filters>) {
     setStatus("loading");
     setPage(null);
     setCandidate(null);
-    setQuery(now => ({ ...now, ...patch, cursor: undefined }));
+    setFilters(now => ({ ...now, ...patch, cursor: undefined }));
   }
 
   return <section aria-label={copy.picker} className="lf-shelf lf-dynamic-library">
     <h3>{copy.picker}</h3>
-    {!workId && <div className="lf-library-actions">
-      {(["system", "shared"] as const).map(collection => <button type="button" key={collection}
-        className="lf-product-button" aria-pressed={query.collection === collection} disabled={disabled}
-        onClick={() => change({ collection, category: undefined, style: undefined })}>{copy[collection]}</button>)}
-    </div>}
+    <div className="lf-library-actions">
+      {collections.map(collection => <button type="button" key={collection}
+        className="lf-product-button" aria-pressed={filters.collection === collection} disabled={disabled}
+        onClick={() => { if (collection !== filters.collection) change({ collection, q: undefined, category: undefined, style: undefined }); }}>{copy[collection]}</button>)}
+    </div>
     <p>{copy.pickerPrompt}</p>
     <div className="lf-library-fields">
-      <label>{copy.search}<input type="search" maxLength={160} value={query.q ?? ""} disabled={disabled}
+      <label>{copy.search}<input type="search" maxLength={160} value={filters.q ?? ""} disabled={disabled}
         onChange={e => change({ q: e.target.value })} /></label>
       {(["category", "style"] as const).map(key => {
         const options = page?.facets[key === "category" ? "categories" : "styles"] ?? [];
-        const selected = query[key];
+        const selected = filters[key];
         return <label key={key}>{copy[key]}<select value={selected ?? ""} disabled={disabled}
           onChange={e => change({ [key]: e.target.value || undefined })}>
           <option value="">{copy.all}</option>
@@ -81,7 +87,7 @@ function Picker({ client, workId, role, disabled, onSelect }: WorkAssetPickerPro
         onSelect={() => setCandidate(item.catalogId)} />)}
     </ul>}
     {page?.nextCursor && <button type="button" className="lf-product-button" disabled={disabled || status !== "ready"}
-      onClick={() => { setStatus("loading"); setQuery(now => ({ ...now, cursor: page.nextCursor })); }}>{copy.loadMore}</button>}
+      onClick={() => { setStatus("loading"); setFilters(now => ({ ...now, cursor: page.nextCursor })); }}>{copy.loadMore}</button>}
     {candidate && <PickerPreview key={candidate} client={client} workId={workId} catalogId={candidate}
       role={role} disabled={disabled} onSelect={onSelect} />}
   </section>;

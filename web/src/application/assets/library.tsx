@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiError, type AssetRole, type LibraryAsset, type LibraryCollection, type LibraryPage, type LibraryQuery, type LoreFrameClient } from "../../api";
+import { ApiError, type AssetRole, type LibraryAsset, type GlobalLibraryQuery, type LibraryCollection, type LibraryPage, type LoreFrameClient } from "../../api";
 import type { Navigation } from "../navigation";
 import { useLocale } from "../locale";
 import { AssetCard } from "./card";
@@ -72,7 +72,7 @@ export function AssetLibrary({ client, navigation }: { client: LoreFrameClient; 
   const copy = useAssetCopy();
   const generationCopy = useGenerationCopy();
   const { copy: appCopy } = useLocale();
-  const [query, setQuery] = useState<LibraryQuery>({ collection: "system" });
+  const [query, setQuery] = useState<Omit<GlobalLibraryQuery, "collection" | "workId"> & { collection: LibraryCollection; workId?: string }>({ collection: "system" });
   const [page, setPage] = useState<LibraryPage | null>(null);
   const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
   const [refresh, setRefresh] = useState(0);
@@ -90,9 +90,11 @@ export function AssetLibrary({ client, navigation }: { client: LoreFrameClient; 
   const collectionTrigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (!hasCollection) return;
+    if (query.collection === "story" && !workId) return;
     let active = true;
-    void client.searchLibrary(query).then(next => {
+    void client.searchLibrary(workId
+      ? { ...query, collection: "story", workId }
+      : { ...query, collection: query.collection === "shared" ? "shared" : "system", workId: undefined }).then(next => {
       if (!active) return;
       setPage(prev => query.cursor && prev ? { ...next, items: [...prev.items, ...next.items] } : next);
       setPhase("ready");
@@ -105,9 +107,9 @@ export function AssetLibrary({ client, navigation }: { client: LoreFrameClient; 
       } else setPhase("error");
     });
     return () => { active = false; };
-  }, [client, query, refresh, hasCollection]);
+  }, [client, query, refresh, workId]);
 
-  function change(fields: Partial<LibraryQuery>) {
+  function change(fields: Partial<typeof query>) {
     setPage(null);
     setPhase("loading");
     setQuery(prev => ({ ...prev, ...fields, cursor: undefined }));
