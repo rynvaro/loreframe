@@ -48,7 +48,8 @@ type Metadata struct {
 }
 
 type Scope struct {
-	Kind string `json:"kind"`
+	Kind   string `json:"kind"`
+	WorkID string `json:"workId,omitempty"`
 }
 
 type Summary struct {
@@ -82,7 +83,7 @@ type libraryRecord struct {
 }
 
 // Library is the unified view of the immutable bundled manifest and
-// SQLite-backed uploads. This first slice admits only Shared uploads.
+// SQLite-backed Shared and work-owned assets.
 type Library struct {
 	db      *sql.DB
 	bundled *Catalog
@@ -119,35 +120,67 @@ func (f catalogLookup) Lookup(id string) (work.AssetInfo, bool) { return f(id) }
 
 // CatalogInTransaction uses the caller's SQLite connection, rather
 // than trying to reserve the pool's only connection a second time.
-func (c *Catalog) CatalogInTransaction(ctx context.Context, tx *sql.Tx) work.Catalog {
+func (c *Catalog) CatalogInTransaction(ctx context.Context, tx *sql.Tx, workID string) work.Catalog {
 	if c.library == nil {
 		return c
 	}
-	return catalogLookup(func(id string) (work.AssetInfo, bool) { return c.library.lookup(ctx, tx, id) })
+	return catalogLookup(func(id string) (work.AssetInfo, bool) { return c.library.lookup(ctx, tx, workID, id) })
 }
 
-func (l *Library) lookup(ctx context.Context, q libraryQuerier, id string) (work.AssetInfo, bool) {
+func (c *Catalog) ForWork(workID string) work.Catalog {
+	if c == nil || c.library == nil || workID == "" {
+		return c
+	}
+	return catalogLookup(func(id string) (work.AssetInfo, bool) {
+		return c.library.lookup(context.Background(), c.library.db, workID, id)
+	})
+}
+
+func (l *Library) lookup(ctx context.Context, q libraryQuerier, workID, id string) (work.AssetInfo, bool) {
 	if v, ok := l.bundled.lookupBundled(id); ok {
 		return v, true
 	}
-	rec, err := loadRecord(ctx, q, id)
-	if err != nil || rec.Scope.Kind != "shared" {
+	rec, err := loadRecord(ctx, q, workID, id)
+	if err != nil {
 		return work.AssetInfo{}, false
 	}
 	return work.AssetInfo{CatalogID: id, Kind: rec.Kind, Width: rec.Width, Height: rec.Height, AspectRatio: rec.AspectRatio}, true
 }
 
-func loadRecord(ctx context.Context, q libraryQuerier, id string) (libraryRecord, error) {
+const visibleOwner = "(owner_work_id IS NULL OR owner_work_id = ?)"
+
+func scopedImageURL(workID, id string) string {
+	return "/api/works/" + workID + "/asset-library/items/" + id + "/image"
+}
+
+func decodeRecord(data []byte, id, owner string) (libraryRecord, error) {
 	var rec libraryRecord
-	var data []byte
-	err := q.QueryRowContext(ctx, `SELECT metadata_json FROM library_assets WHERE catalog_id=?`, id).Scan(&data)
-	if errors.Is(err, sql.ErrNoRows) {
-		return rec, libraryError("asset_not_found")
-	}
-	if err != nil || json.Unmarshal(data, &rec) != nil || rec.CatalogID != id {
+	if json.Unmarshal(data, &rec) != nil || rec.CatalogID != id {
 		return rec, libraryError("storage_failed")
 	}
+	// Scope and transport URL are always derived from the same SQL
+	// ownership snapshot, never from the historical registration JSON.
+	rec.Scope = Scope{Kind: "shared"}
+	rec.ImageURL = "/api/assets/" + id
+	if owner != "" {
+		rec.Scope = Scope{Kind: "story", WorkID: owner}
+		rec.ImageURL = scopedImageURL(owner, id)
+	}
 	return rec, nil
+}
+
+func loadRecord(ctx context.Context, q libraryQuerier, workID, id string) (libraryRecord, error) {
+	var data []byte
+	var owner sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT metadata_json,owner_work_id FROM library_assets
+		WHERE catalog_id=? AND `+visibleOwner, id, workID).Scan(&data, &owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return libraryRecord{}, libraryError("asset_not_found")
+	}
+	if err != nil {
+		return libraryRecord{}, libraryError("storage_failed")
+	}
+	return decodeRecord(data, id, owner.String)
 }
 
 func (l *Library) systemDetail(id string) (Detail, bool) {
@@ -165,31 +198,52 @@ func (l *Library) systemDetail(id string) (Detail, bool) {
 	}, Digest: e.Digest, Anchors: e.Anchors}, true
 }
 
-func (l *Library) Detail(ctx context.Context, id string) (Detail, error) {
+func (l *Library) Detail(ctx context.Context, workID, id string) (Detail, error) {
 	if d, ok := l.systemDetail(id); ok {
 		return d, nil
 	}
-	rec, err := loadRecord(ctx, l.db, id)
-	if err == nil && rec.Scope.Kind != "shared" {
-		err = libraryError("asset_not_found")
-	}
+	rec, err := loadRecord(ctx, l.db, workID, id)
 	return rec.Detail, err
 }
 
-func (l *Library) ReadShared(ctx context.Context, id string) (Detail, []byte, error) {
-	rec, err := loadRecord(ctx, l.db, id)
-	if err != nil {
-		return Detail{}, nil, err
+// AuthoringEntry resolves verified metadata for a pinned work. It
+// keeps filesystem paths and bytes out of Creator tool results.
+func (c *Catalog) AuthoringEntry(ctx context.Context, workID, id string) (Entry, bool) {
+	if bundled, ok := c.Entry(id); ok {
+		return bundled, true
 	}
-	if rec.Scope.Kind != "shared" {
+	if c.library == nil {
+		return Entry{}, false
+	}
+	d, err := c.library.Detail(ctx, workID, id)
+	if err != nil {
+		return Entry{}, false
+	}
+	return Entry{Kind: d.Kind, Digest: d.Digest, Width: d.Width, Height: d.Height,
+		AspectRatio: d.AspectRatio, Description: d.Description, Anchors: d.Anchors}, true
+}
+
+func (l *Library) Read(ctx context.Context, workID, id string) (Detail, []byte, error) {
+	if detail, ok := l.systemDetail(id); ok {
+		data, err := l.bundled.Read(id)
+		if err != nil {
+			return Detail{}, nil, libraryError("storage_failed")
+		}
+		return detail, data, nil
+	}
+	var meta, data []byte
+	var owner sql.NullString
+	err := l.db.QueryRowContext(ctx, `SELECT metadata_json, owner_work_id, image FROM library_assets
+		WHERE catalog_id=? AND `+visibleOwner, id, workID).Scan(&meta, &owner, &data)
+	if errors.Is(err, sql.ErrNoRows) {
 		return Detail{}, nil, libraryError("asset_not_found")
 	}
-	var data []byte
-	if err := l.db.QueryRowContext(ctx, `SELECT image FROM library_assets WHERE catalog_id=?`, id).Scan(&data); err != nil ||
-		len(data) > MaxStoredBytes || digest(data) != rec.Digest {
+	if err != nil {
 		return Detail{}, nil, libraryError("storage_failed")
 	}
-	if rec.MediaType != "image/png" && rec.MediaType != "image/jpeg" {
+	rec, err := decodeRecord(meta, id, owner.String)
+	if err != nil || len(data) > MaxStoredBytes || digest(data) != rec.Digest ||
+		(rec.MediaType != "image/png" && rec.MediaType != "image/jpeg") {
 		return Detail{}, nil, libraryError("storage_failed")
 	}
 	return rec.Detail, data, nil
@@ -299,10 +353,10 @@ func animatedPNG(data []byte) bool {
 	return false
 }
 
-// RegisterShared canonicalizes content outside the transaction and
+// RegisterUpload canonicalizes content outside the transaction and
 // publishes metadata, bytes and the replay result together.
-func (l *Library) RegisterShared(ctx context.Context, requestID string, m Metadata, upload []byte) (Detail, error) {
-	if !work.ValidID(requestID) || !m.clean() {
+func (l *Library) RegisterUpload(ctx context.Context, workID, requestID string, m Metadata, upload []byte) (Detail, error) {
+	if !work.ValidID(requestID) || (workID != "" && !work.ValidID(workID)) || !m.clean() {
 		return Detail{}, libraryError("invalid_input")
 	}
 	select {
@@ -316,12 +370,18 @@ func (l *Library) RegisterShared(ctx context.Context, requestID string, m Metada
 		return Detail{}, err
 	}
 	sum := digest(data)
+	scopeKey := "shared"
+	var owner sql.NullString
+	if workID != "" {
+		scopeKey = "story:" + workID
+		owner = sql.NullString{String: workID, Valid: true}
+	}
 	intent, err := json.Marshal(struct {
 		Scope    string
 		Kind     string
 		Metadata Metadata
 		Digest   string
-	}{"shared", "upload", m, sum})
+	}{scopeKey, "upload", m, sum})
 	if err != nil {
 		return Detail{}, libraryError("invalid_input")
 	}
@@ -337,7 +397,7 @@ func (l *Library) RegisterShared(ctx context.Context, requestID string, m Metada
 		if kind != "upload" || oldHash != fingerprint {
 			return Detail{}, libraryError("asset_operation_conflict")
 		}
-		rec, err := loadRecord(ctx, tx, existing)
+		rec, err := loadRecord(ctx, tx, workID, existing)
 		return rec.Detail, err
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -363,7 +423,7 @@ func (l *Library) RegisterShared(ctx context.Context, requestID string, m Metada
 	if err != nil {
 		return Detail{}, libraryError("storage_failed")
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO library_assets(catalog_id,metadata_json,image) VALUES(?,?,?)`, id, string(meta), data); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO library_assets(catalog_id,metadata_json,image,owner_work_id,origin_work_id) VALUES(?,?,?,?,?)`, id, string(meta), data, owner, owner); err != nil {
 		return Detail{}, libraryError("storage_failed")
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO library_operations(request_id,kind,fingerprint,catalog_id) VALUES(?,'upload',?,?)`, requestID, fingerprint, id); err != nil {
@@ -372,7 +432,8 @@ func (l *Library) RegisterShared(ctx context.Context, requestID string, m Metada
 	if err := tx.Commit(); err != nil {
 		return Detail{}, libraryError("storage_failed")
 	}
-	return rec.Detail, nil
+	detail, err := decodeRecord(meta, id, workID)
+	return detail.Detail, err
 }
 
 func newCatalogID(c *Catalog) (string, error) {

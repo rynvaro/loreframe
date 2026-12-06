@@ -395,7 +395,7 @@ func (c *Catalog) resolvePath(rel string) (string, error) {
 // It implements the work.Catalog port.
 func (c *Catalog) Lookup(catalogID string) (work.AssetInfo, bool) {
 	if c.library != nil {
-		return c.library.lookup(context.Background(), c.library.db, catalogID)
+		return c.library.lookup(context.Background(), c.library.db, "", catalogID)
 	}
 	return c.lookupBundled(catalogID)
 }

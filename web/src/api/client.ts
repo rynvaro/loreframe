@@ -90,11 +90,21 @@ function isPlayStartResult(value: unknown): boolean {
   return isRecord(value) && hasString(value, "sessionId");
 }
 
-function isSharedUploadReceipt(value: unknown, requestId: string): boolean {
+function isAssetReceipt(value: unknown, requestId: string, workId?: string, expectedCatalogId?: string): boolean {
   if (!isRecord(value) || value.requestId !== requestId || !isRecord(value.asset)) return false;
   const { catalogId, scope } = value.asset;
   return typeof catalogId === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(catalogId) &&
-    isRecord(scope) && scope.kind === "shared";
+    (!expectedCatalogId || catalogId === expectedCatalogId) && isRecord(scope) &&
+    (scope.kind === "shared" || (!!workId && scope.kind === "story" && scope.workId === workId));
+}
+
+export function assetLibraryBase(workId?: string): string {
+  return workId ? `/api/works/${encodeURIComponent(workId)}/asset-library` : "/api/asset-library";
+}
+
+/** Work views use scoped image URLs without changing the PageView or renderer contracts. */
+export function workAssetImageURL(workId: string, catalogId: string): string {
+  return `${assetLibraryBase(workId)}/items/${encodeURIComponent(catalogId)}/image`;
 }
 
 export class LoreFrameClient {
@@ -365,16 +375,16 @@ export class LoreFrameClient {
   }
 
   searchLibrary(query: LibraryQuery): Promise<LibraryPage> {
-    const { collection, q, role, category, style, cursor } = query;
-    const params = new URLSearchParams({ collection });
-    for (const [key, value] of Object.entries({ q, role, category, style, cursor })) {
+    const { workId, collection, q, role, category, style, cursor } = query;
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries({ collection, q, role, category, style, cursor })) {
       if (value) params.set(key, value);
     }
-    return this.transport.get<LibraryPage>(`/api/asset-library/search?${params}`);
+    return this.transport.get<LibraryPage>(`${assetLibraryBase(workId)}/search?${params}`);
   }
 
-  libraryAsset(catalogId: string): Promise<LibraryAsset> {
-    return this.transport.get<LibraryAsset>(`/api/asset-library/items/${encodeURIComponent(catalogId)}`);
+  libraryAsset(catalogId: string, workId?: string): Promise<LibraryAsset> {
+    return this.transport.get<LibraryAsset>(`${assetLibraryBase(workId)}/items/${encodeURIComponent(catalogId)}`);
   }
 
   uploadAsset(upload: FrozenAssetUpload): Promise<{ requestId: string; asset: LibraryAsset }> {
@@ -382,8 +392,14 @@ export class LoreFrameClient {
     data.set("requestId", upload.requestId);
     data.set("metadata", upload.metadata);
     data.set("image", upload.file);
-    return this.transport.send(null, "POST", "/api/asset-library/uploads", data, {
-      validate: value => isSharedUploadReceipt(value, upload.requestId),
+    return this.transport.send(null, "POST", `${assetLibraryBase(upload.workId)}/uploads`, data, {
+      validate: value => isAssetReceipt(value, upload.requestId, upload.workId),
+    });
+  }
+
+  shareAsset(request: FrozenRequest, catalogId: string): Promise<{ requestId: string; asset: LibraryAsset }> {
+    return this.transport.send(request, request.method, request.url, request.body, {
+      validate: value => isAssetReceipt(value, request.requestId, undefined, catalogId),
     });
   }
 

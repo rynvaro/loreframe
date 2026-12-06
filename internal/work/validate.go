@@ -119,6 +119,15 @@ type Catalog interface {
 	Lookup(catalogID string) (AssetInfo, bool)
 }
 
+// CatalogForWork binds asset resolution to a work already checked by
+// the caller. A plain catalog (including offline fixtures) stays usable.
+func CatalogForWork(catalog Catalog, workID string) Catalog {
+	if scoped, ok := catalog.(interface{ ForWork(string) Catalog }); ok {
+		return scoped.ForWork(workID)
+	}
+	return catalog
+}
+
 // Validate checks a decoded WorkDefinition completely: schema
 // version, required fields, IDs, counts, typed values, layout and
 // element contracts, conditions, effects, worldbook entries and all

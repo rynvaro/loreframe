@@ -36,6 +36,7 @@ import {
   describeApiError,
   LoreFrameClient,
   type PreviewResponse,
+  workAssetImageURL,
   type PreviewSource,
   type WorkDefinition,
 } from "../api";
@@ -321,7 +322,7 @@ export function PreviewPane({
   const assetResolver = view
     ? createViewAssetResolver(
         view,
-        (catalogId) => `/api/assets/${catalogId}`,
+        (catalogId) => workAssetImageURL(workId, catalogId),
       )
     : undefined;
 

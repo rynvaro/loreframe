@@ -6,8 +6,8 @@ import { roles, useAssetCopy } from "./copy";
 
 type Failure = "invalidBox" | "rejected" | "size" | "quota" | "conflict" | "unsupported";
 
-export function AssetUpload({ client, navigation, onUploaded, onLocked }: {
-  client: LoreFrameClient; navigation: Navigation;
+export function AssetUpload({ client, navigation, workId, onUploaded, onLocked }: {
+  client: LoreFrameClient; navigation: Navigation; workId?: string;
   onUploaded: (asset: LibraryAsset) => void; onLocked: (locked: boolean) => void;
 }) {
   const copy = useAssetCopy();
@@ -83,7 +83,7 @@ export function AssetUpload({ client, navigation, onUploaded, onLocked }: {
       style: text("style"), description: text("description"), tags: words("tags"), aliases: words("aliases"),
       anchors: Object.fromEntries(entries),
     });
-    void submit(Object.freeze({ requestId: newRequestId(), metadata, file }));
+    void submit(Object.freeze({ requestId: newRequestId(), metadata, file, workId }));
   }
 
   return <form className="ed-panel lf-asset-form" onSubmit={prepare}>

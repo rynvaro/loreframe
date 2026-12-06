@@ -5,9 +5,11 @@ import { useLocale } from "../locale";
 import { MarkedImage } from "./annotation";
 import { roles, useAssetCopy } from "./copy";
 import { AssetUpload } from "./upload";
+import { ShareStoryAsset, StoryCollection } from "./story";
 
-function AssetDetails({ client, catalogId, onClose }: {
-  client: LoreFrameClient; catalogId: string; onClose: () => void;
+function AssetDetails({ client, navigation, catalogId, workId, locked, onLocked, onClose, onShared }: {
+  client: LoreFrameClient; navigation: Navigation; catalogId: string; workId?: string; locked: boolean;
+  onLocked: (locked: boolean) => void; onClose: () => void; onShared: (item: LibraryAsset) => void;
 }) {
   const copy = useAssetCopy();
   const [detail, setDetail] = useState<LibraryAsset | null>(null);
@@ -18,16 +20,16 @@ function AssetDetails({ client, catalogId, onClose }: {
   useEffect(() => { heading.current?.focus(); }, []);
   useEffect(() => {
     let active = true;
-    void client.libraryAsset(catalogId).then(
+    void client.libraryAsset(catalogId, workId).then(
       item => { if (active) setDetail(item); },
       () => { if (active) setFailed(true); },
     );
     return () => { active = false; };
-  }, [client, catalogId, retry]);
+  }, [client, catalogId, workId, retry]);
   return <section className="ed-panel lf-asset-detail" aria-labelledby="lf-asset-detail-title">
     <div className="lf-library-actions">
       <h2 id="lf-asset-detail-title" tabIndex={-1} ref={heading}>{detail?.name || catalogId}</h2>
-      <button className="lf-product-button" onClick={onClose}>{copy.close}</button>
+      <button className="lf-product-button" disabled={locked} onClick={onClose}>{copy.close}</button>
     </div>
     {failed ? <div role="alert">
       <p>{copy.failed}</p>
@@ -49,6 +51,9 @@ function AssetDetails({ client, catalogId, onClose }: {
         }}>{copy.copyId}</button>
       </div>
       {copied !== null && <p role="status">{copied ? copy.copied : copy.copyFailed}</p>}
+      {workId && detail.scope.kind === "story" && detail.scope.workId === workId &&
+        <ShareStoryAsset client={client} navigation={navigation} workId={workId} asset={detail}
+          onLocked={onLocked} onShared={onShared} />}
     </>}
   </section>;
 }
@@ -63,11 +68,15 @@ export function AssetLibrary({ client, navigation }: { client: LoreFrameClient; 
   const [upload, setUpload] = useState(false);
   const [locked, setLocked] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [uploaded, setUploaded] = useState(false);
+  const [notice, setNotice] = useState<"uploaded" | "uploadedStory" | "sharedDone" | null>(null);
+  const story = query.collection === "story";
+  const workId = story ? query.workId : undefined;
+  const hasCollection = !story || !!workId;
   const detailTrigger = useRef<HTMLElement | null>(null);
   const collectionTrigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
+    if (!hasCollection) return;
     let active = true;
     void client.searchLibrary(query).then(next => {
       if (!active) return;
@@ -82,7 +91,7 @@ export function AssetLibrary({ client, navigation }: { client: LoreFrameClient; 
       } else setPhase("error");
     });
     return () => { active = false; };
-  }, [client, query, refresh]);
+  }, [client, query, refresh, hasCollection]);
 
   function change(fields: Partial<LibraryQuery>) {
     setPage(null);
@@ -92,34 +101,48 @@ export function AssetLibrary({ client, navigation }: { client: LoreFrameClient; 
   function selectCollection(collection: LibraryCollection) {
     setActiveId(null);
     setUpload(false);
-    setUploaded(false);
-    change({ collection, q: "", role: undefined, category: undefined, style: undefined });
+    setNotice(null);
+    change({ collection, workId: undefined, q: "", role: undefined, category: undefined, style: undefined });
   }
 
   return <section className="lf-shelf lf-dynamic-library">
     <h1>{appCopy.assets}</h1>
     <div className="lf-library-actions">
-      {(["system", "shared"] as const).map(collection => <button key={collection} type="button"
-        ref={collection === "shared" ? collectionTrigger : undefined}
+      {(["system", "shared", "story"] as const).map(collection => <button key={collection} type="button"
+        ref={collection === query.collection ? collectionTrigger : undefined}
         disabled={locked} className="lf-product-button" aria-pressed={collection === query.collection}
         onClick={() => { if (collection !== query.collection) selectCollection(collection); }}>{copy[collection]}</button>)}
-      {query.collection === "shared" && <button type="button" className="lf-product-button lf-product-primary"
-        disabled={locked} aria-expanded={upload} onClick={() => { setUpload(x => !x); setUploaded(false); }}>
+      {(query.collection === "shared" || workId) && <button type="button" className="lf-product-button lf-product-primary"
+        disabled={locked} aria-expanded={upload} onClick={() => { setActiveId(null); setUpload(x => !x); setNotice(null); }}>
         {upload ? copy.hideUpload : copy.upload}
       </button>}
     </div>
-    <h2>{copy[query.collection]}</h2>
-    <p>{query.collection === "system" ? copy.systemHelp : copy.sharedHelp}</p>
-    {upload && <AssetUpload client={client} navigation={navigation} onLocked={setLocked} onUploaded={asset => {
+    <h2>{copy[query.collection ?? "system"]}</h2>
+    <p>{story ? copy.storyHelp : query.collection === "system" ? copy.systemHelp : copy.sharedHelp}</p>
+    {story && <StoryCollection client={client} disabled={locked} value={workId ?? ""} onSelect={id => {
+      setActiveId(null);
+      setNotice(null);
       setUpload(false);
-      change({ collection: "shared", q: "", role: undefined, category: undefined, style: undefined });
+      change({ workId: id || undefined, q: "", role: undefined, category: undefined, style: undefined });
+    }} />}
+    {upload && <AssetUpload client={client} navigation={navigation} workId={workId} onLocked={setLocked} onUploaded={asset => {
+      setUpload(false);
+      const owningStory = asset.scope.kind === "story" ? asset.scope.workId : undefined;
+      change({ collection: owningStory ? "story" : "shared", workId: owningStory, q: "", role: undefined, category: undefined, style: undefined });
       detailTrigger.current = collectionTrigger.current;
       setActiveId(asset.catalogId);
-      setUploaded(true);
+      setNotice(owningStory ? "uploadedStory" : "uploaded");
     }} />}
-    {uploaded && <p role="status">{copy.uploaded}</p>}
-    {activeId && <AssetDetails key={activeId} client={client} catalogId={activeId}
-      onClose={() => { setActiveId(null); (detailTrigger.current?.isConnected ? detailTrigger.current : collectionTrigger.current)?.focus(); }} />}
+    {notice && <p role="status">{copy[notice]}</p>}
+    {activeId && <AssetDetails key={`${workId ?? "global"}:${activeId}`} client={client} navigation={navigation}
+      catalogId={activeId} workId={workId} locked={locked} onLocked={setLocked}
+      onClose={() => { setActiveId(null); (detailTrigger.current?.isConnected ? detailTrigger.current : collectionTrigger.current)?.focus(); }}
+      onShared={asset => {
+        change({ collection: "shared", workId: undefined, q: "", role: undefined, category: undefined, style: undefined });
+        setActiveId(asset.catalogId);
+        setNotice("sharedDone");
+      }} />}
+    {!hasCollection ? <p>{copy.chooseStoryFirst}</p> : <>
     <div className="lf-library-fields">
       <label>{copy.search}<input type="search" value={query.q ?? ""} maxLength={160}
         onChange={event => change({ q: event.target.value })} /></label>
@@ -145,23 +168,24 @@ export function AssetLibrary({ client, navigation }: { client: LoreFrameClient; 
     </div>}
     {phase === "ready" && page?.items.length === 0 && <p>{copy.empty}</p>}
     {page && page.items.length > 0 && <ul className="lf-story-grid">{page.items.map(item =>
-      <AssetCard key={item.catalogId} item={item} onSelect={trigger => {
+      <AssetCard key={item.catalogId} item={item} disabled={locked || upload} onSelect={trigger => {
         detailTrigger.current = trigger;
         setActiveId(item.catalogId);
       }} />
     )}</ul>}
     {page?.nextCursor && <button className="lf-product-button" disabled={phase !== "ready"}
       onClick={() => { setPhase("loading"); setQuery(prev => ({ ...prev, cursor: page.nextCursor })); }}>{copy.loadMore}</button>}
+    </>}
   </section>;
 }
 
-export function AssetCard({ item, onSelect }: { item: LibraryCard; onSelect: (trigger: HTMLButtonElement) => void }) {
+export function AssetCard({ item, disabled = false, onSelect }: { item: LibraryCard; disabled?: boolean; onSelect: (trigger: HTMLButtonElement) => void }) {
   return <li className="lf-shelf-card">
     <div className="lf-catalog-preview">
       <img src={item.imageUrl} alt={item.description || ""} loading="lazy" />
     </div>
     <div className="lf-shelf-card-body">
-      <h3><button type="button" className="lf-product-button" onClick={event => onSelect(event.currentTarget)}>
+      <h3><button type="button" className="lf-product-button" disabled={disabled} onClick={event => onSelect(event.currentTarget)}>
         {item.name || item.catalogId}
       </button></h3>
       <p>{[item.category, item.style, `${item.width} × ${item.height}`].filter(Boolean).join(" · ")}</p>

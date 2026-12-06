@@ -253,7 +253,7 @@ func (s *WorkService) SaveManual(ctx context.Context, in SaveManualInput) (*Revi
 	if err != nil {
 		return nil, err
 	}
-	cand, err := ApplyBatch(base.Definition, in.Operations, s.catalog)
+	cand, err := ApplyBatch(base.Definition, in.Operations, CatalogForWork(s.catalog, in.WorkID))
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +293,7 @@ func (s *WorkService) Restore(ctx context.Context, in RestoreInput) (*Revision, 
 	if err != nil {
 		return nil, err
 	}
-	if err := Validate(source.Definition, s.catalog); err != nil {
+	if err := Validate(source.Definition, CatalogForWork(s.catalog, in.WorkID)); err != nil {
 		return nil, err
 	}
 	return s.repo.CommitRevision(ctx, CommitRevisionRequest{
@@ -357,11 +357,11 @@ func (s *WorkService) SaveProposal(ctx context.Context, in SaveProposalInput) (*
 	if err != nil {
 		return nil, err
 	}
-	applied, err := ApplyBatch(base.Definition, in.Operations, s.catalog)
+	applied, err := ApplyBatch(base.Definition, in.Operations, CatalogForWork(s.catalog, in.WorkID))
 	if err != nil {
 		return nil, err
 	}
-	if err := Validate(in.Candidate, s.catalog); err != nil {
+	if err := Validate(in.Candidate, CatalogForWork(s.catalog, in.WorkID)); err != nil {
 		return nil, err
 	}
 	if !sameDefinition(applied, in.Candidate) {

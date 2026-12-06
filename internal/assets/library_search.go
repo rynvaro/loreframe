@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -15,6 +16,10 @@ import (
 )
 
 type Search struct {
+	// These fields are set from the resolved work and pinned revision.
+	WorkID     string
+	RevisionID string
+	Referenced map[string]bool
 	Collection string
 	Query      string
 	Role       string
@@ -62,7 +67,12 @@ func (l *Library) Search(ctx context.Context, in Search) (SearchPage, error) {
 	if in.Limit == 0 {
 		in.Limit = 12
 	}
-	if (in.Collection != "shared" && in.Collection != "system") ||
+	if in.Collection == "" && in.WorkID != "" {
+		in.Collection = "available"
+	}
+	knownCollection := in.Collection == "shared" || in.Collection == "system" ||
+		(in.WorkID != "" && (in.Collection == "story" || in.Collection == "available"))
+	if !knownCollection ||
 		(in.Role != "" && !allowedRole(in.Role)) || !validText(in.Query, 160) ||
 		!validFacetText(in.Category) || !validFacetText(in.Style) || in.Limit < 1 || in.Limit > 24 || len(in.Cursor) > 512 {
 		return SearchPage{}, libraryError("invalid_input")
@@ -72,7 +82,7 @@ func (l *Library) Search(ctx context.Context, in Search) (SearchPage, error) {
 	// its metadata, without loading any images, in one SQL snapshot.
 	// Ranking and facets use the same Unicode lexical matcher for all
 	// records. No query input is interpolated into SQL.
-	records, err := l.searchRecords(ctx, in.Collection)
+	records, err := l.searchRecords(ctx, in.WorkID, in.Collection)
 	if err != nil {
 		return SearchPage{}, err
 	}
@@ -80,7 +90,7 @@ func (l *Library) Search(ctx context.Context, in Search) (SearchPage, error) {
 	if err != nil {
 		return SearchPage{}, libraryError("storage_failed")
 	}
-	binding := digest(fmt.Appendf(nil, "%q|%q|%q|%q|%q|%s", in.Collection, in.Query, in.Role, in.Category, in.Style, digest(list)))
+	binding := digest(fmt.Appendf(nil, "%q|%q|%q|%q|%q|%q|%q|%s", in.WorkID, in.RevisionID, in.Collection, in.Query, in.Role, in.Category, in.Style, digest(list)))
 	type hit struct {
 		item Summary
 		key  cursorKey
@@ -108,6 +118,13 @@ func (l *Library) Search(ctx context.Context, in Search) (SearchPage, error) {
 		name := normalized(rec.Name)
 		if name == "" {
 			name = rec.CatalogID
+		}
+		// Preference only breaks lexical relevance ties.
+		score *= 3
+		if in.Referenced[rec.CatalogID] {
+			score += 2
+		} else if rec.Scope.Kind == "story" {
+			score++
 		}
 		hits = append(hits, hit{rec.Summary, cursorKey{binding, score, name, rec.CatalogID}})
 	}
@@ -142,27 +159,43 @@ func (l *Library) Search(ctx context.Context, in Search) (SearchPage, error) {
 	return out, nil
 }
 
-func (l *Library) searchRecords(ctx context.Context, collection string) ([]libraryRecord, error) {
+func (l *Library) searchRecords(ctx context.Context, workID, collection string) ([]libraryRecord, error) {
 	var out []libraryRecord
-	if collection == "system" {
+	if collection == "system" || collection == "available" {
 		for _, id := range l.bundled.IDs() {
 			detail, _ := l.systemDetail(id)
 			out = append(out, libraryRecord{Detail: detail})
 		}
+	}
+	if collection == "system" {
 		return out, nil
 	}
-	rows, err := l.db.QueryContext(ctx, `SELECT catalog_id,metadata_json FROM library_assets ORDER BY catalog_id LIMIT ?`, MaxLibraryRows+1)
+	where := "owner_work_id IS NULL"
+	var args []any
+	switch collection {
+	case "available":
+		where, args = visibleOwner, []any{workID}
+	case "story":
+		where, args = "owner_work_id = ?", []any{workID}
+	}
+	args = append(args, MaxLibraryRows+1)
+	rows, err := l.db.QueryContext(ctx, `SELECT catalog_id,metadata_json,owner_work_id FROM library_assets WHERE `+where+` ORDER BY catalog_id LIMIT ?`, args...)
 	if err != nil {
 		return nil, libraryError("storage_failed")
 	}
 	defer rows.Close()
+	dynamic := 0
 	for rows.Next() {
 		var id string
 		var data []byte
-		var rec libraryRecord
-		if rows.Scan(&id, &data) != nil || json.Unmarshal(data, &rec) != nil || rec.CatalogID != id ||
-			len(out) >= MaxLibraryRows || rec.Scope.Kind != "shared" {
+		var owner sql.NullString
+		dynamic++
+		if rows.Scan(&id, &data, &owner) != nil || dynamic > MaxLibraryRows {
 			return nil, libraryError("storage_failed")
+		}
+		rec, err := decodeRecord(data, id, owner.String)
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, rec)
 	}
