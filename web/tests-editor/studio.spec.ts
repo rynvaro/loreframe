@@ -150,6 +150,7 @@ test("Studio localizes invalid numeric and JSON input without changing the draft
   expect(edited.ok(), await edited.text()).toBeTruthy();
   await page.goto("/studio");
   await openStudioWork(page, workId);
+  await page.locator("summary").filter({ hasText: "Advanced" }).click();
   await page.getByRole("button", { name: "counter (integer)", exact: true }).click();
   await page.getByRole("textbox", { name: "Default (JSON literal)", exact: true }).fill("1.25");
   await expect(page.getByText("expected a safe integer, got 1.25", { exact: true })).toBeVisible();
