@@ -97,13 +97,13 @@ Related issue: [T15 / #45](https://github.com/rynvaro/loreframe/issues/45). See 
 - [x] [T15.1 / #52](https://github.com/rynvaro/loreframe/issues/52) — Application shell, routes, gallery and localization foundation.
 - [x] [T15.2 / #53](https://github.com/rynvaro/loreframe/issues/53) — Creator Studio presentation and safe Markdown.
 - [x] [T15.3 / #54](https://github.com/rynvaro/loreframe/issues/54) — Immersive player, localization completion and integrated visual acceptance.
-- [ ] [T15.4 / #62](https://github.com/rynvaro/loreframe/issues/62) — Diagnose and stabilize actual creator model/tool execution.
+- [ ] [T15.4 / #62](https://github.com/rynvaro/loreframe/issues/62) — Diagnose actual creator model/tool execution; prepare approved scene art, prove retrieval-grounded creation and same-action local edit in actual preview/play before Studio redesign.
 - [ ] [T15.5 / #63](https://github.com/rynvaro/loreframe/issues/63) — AI-first Studio and contextual editing.
 - [ ] [T15.6 / #64](https://github.com/rynvaro/loreframe/issues/64) — Guided operations, contextual preview and inline validation.
 - [ ] [T15.7 / #65](https://github.com/rynvaro/loreframe/issues/65) — Hands-on usability rehearsal and integrated acceptance.
 - [ ] Maintainer visual/usability acceptance and full regression before T14.
 
-PR #61 at reviewed 582c521 reports 256 Vitest, 33 Chromium, Go build/vet/test/race, lint/build and production startup; merged main b8549ca has the same tree. Tests were reported by the implementer, not independently rerun by the reviewer. Actual creator budget exhaustion and manual authoring friction remain unresolved. Review follow-up D9 before #62.
+PR #61 at reviewed 582c521 reports 256 Vitest, 33 Chromium, Go build/vet/test/race, lint/build and production startup; merged main b8549ca has the same tree. Tests were reported by the implementer, not independently rerun by the reviewer. Actual creator budget exhaustion and manual authoring friction remain unresolved. Review follow-up D9 before #62. First verify the actual rendered scene with approved artwork and actual tool retrieval/proposal evidence; distinguish generation of visual bytes from data-driven composition. No semantic RAG infrastructure or new asset-generation path without observed need and separate review.
 
 ## Optional session continuity — T17
 
