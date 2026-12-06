@@ -86,6 +86,8 @@ The primary product is an AI-assisted editor, not a general game-engine inspecto
 
 ### Workspace and modes
 
+Before entering the workspace, offer AI-assisted or manual initialization with editable review and explicit creation. See [story initialization](story-initialization.md) and its separate English SVG. The following two workspace concepts remain unchanged.
+
 ![AI-first authoring concept](../assets/studio-ai-first.svg)
 
 ![Contextual page editor concept](../assets/studio-context-editor.svg)
