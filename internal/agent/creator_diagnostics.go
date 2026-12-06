@@ -112,7 +112,7 @@ func creatorProposalRejection(failure *domain.RunError) string {
 	case strings.HasPrefix(msg, "proposal rejected (request):"):
 		return "malformed_operations"
 	case strings.HasPrefix(msg, "proposal rejected (operation):"):
-		return "invalid_operation"
+		return "invalid_operation" + operationDiagnosticSuffix(msg)
 	case strings.HasPrefix(msg, "proposal rejected (candidate):"):
 		switch {
 		case strings.Contains(msg, " invalid_reference at "):

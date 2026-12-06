@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -55,4 +56,43 @@ func TestCreatorDiagnosticsRedactsUnknownToolAndRepeatedLookup(t *testing.T) {
 	if !strings.HasSuffix(line, want) || strings.Contains(line, "secret") || strings.Contains(line, "private-step") {
 		t.Fatalf("unexpected diagnostic line: %q", line)
 	}
+}
+
+func TestCreatorDiagnosticPinpointsMalformedAction(t *testing.T) {
+	env := newCreatorTestEnv(t)
+	var summary string
+	svc, err := NewCreatorService(env.rt, env.works, env.store, testCreatorCatalog(t),
+		WithCreatorDiagnostics(func(line string) { summary = line }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.svc = svc
+	out := env.send(t, "diagnostic-session", "diagnostic-request", "creator add interaction with malformed action")
+	if out.Kind != CreatorOutcomeProposalSaved || out.Proposal == nil {
+		t.Fatalf("outcome=%s, want pending proposal", out.Kind)
+	}
+	want := "2:propose_changes:failed:tool_error:invalid_operation:op0.unknown_field.action"
+	if !strings.Contains(summary, want) || !strings.Contains(summary, "4:propose_changes:succeeded") {
+		t.Fatalf("diagnostic = %q, want %q and successful correction", summary, want)
+	}
+	wire := string(env.fixture.body(1))
+	// The assistant tool-call history still contains the malformed input
+	// by design. Inspect only the correlated tool result, not that history.
+	var request wireRequest
+	if err := json.Unmarshal([]byte(wire), &request); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range request.Messages {
+		if m.Role != "tool" {
+			continue
+		}
+		if strings.Contains(m.Content, "secretExampleField") || strings.Contains(m.Content, "private value") ||
+			strings.Contains(summary, "secretExampleField") || strings.Contains(summary, "private value") {
+			t.Fatal("the diagnostic or tool feedback exposed raw content")
+		}
+		if strings.Contains(m.Content, "reason=unknown_field,field=action") {
+			return
+		}
+	}
+	t.Fatal("the provider did not receive the bounded operation guidance")
 }

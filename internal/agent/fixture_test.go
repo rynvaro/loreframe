@@ -341,6 +341,14 @@ func answerRequest(raw []byte, n int) string {
 			return sseToolCallAnswer(fmt.Sprintf("call_character_fixed_%d", n), "propose_changes", `{"operations":[{"op":"upsert_character","id":"brook","character":{"name":"Brook","persona":"A bookseller."}}]}`)
 		}
 		return sseToolCallAnswer(fmt.Sprintf("call_character_missing_%d", n), "propose_changes", `{"operations":[{"op":"upsert_character","character":{"name":"Brook","persona":"A bookseller."}}]}`)
+	case "creator add interaction with malformed action":
+		if req.hasToolResultSinceLastUser("candidateId") {
+			return sseTextAnswer("Proposed a button and action.")
+		}
+		if req.hasToolResultSinceLastUser("reason=unknown_field,field=action") {
+			return sseToolCallAnswer(fmt.Sprintf("call_action_fixed_%d", n), "propose_changes", `{"operations":[{"op":"upsert_action","id":"greet","action":{"effects":[{"kind":"notify","text":"Hello!"}]}},{"op":"upsert_element","pageId":"chat","element":{"id":"greet-button","kind":"button","label":"Say hello","actionId":"greet"}}]}`)
+		}
+		return sseToolCallAnswer(fmt.Sprintf("call_action_invalid_%d", n), "propose_changes", `{"operations":[{"op":"upsert_action","id":"greet","action":{"secretExampleField":"private value","effects":[{"kind":"notify","text":"Hello!"}]}}]}`)
 	case "creator propose bad then chat":
 		if req.hasToolResultSinceLastUser("proposal rejected") {
 			return sseTextAnswer("That did not work.")

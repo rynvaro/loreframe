@@ -274,6 +274,12 @@ func publicRejection(err error) error {
 				fmt.Fprintf(&b, " %s at %s (required field missing);", d.Code, d.Path)
 				continue
 			}
+			if verr.Phase == work.PhaseOperation {
+				if hint := safeOperationHint(d); hint.reason != "" {
+					fmt.Fprintf(&b, " %s at %s (reason=%s,field=%s);", d.Code, d.Path, hint.reason, hint.field)
+					continue
+				}
+			}
 			fmt.Fprintf(&b, " %s at %s;", d.Code, d.Path)
 		}
 		if len(verr.Details) > MaxCreatorDiagnosticDetails {
