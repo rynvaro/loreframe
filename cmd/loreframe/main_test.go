@@ -65,22 +65,23 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if cfg.LLMModel != "" || cfg.LLMAPIKey != "" {
 		t.Errorf("model/key should default to empty, got %q/%q", cfg.LLMModel, cfg.LLMAPIKey)
 	}
-	if cfg.CreatorDiagnostics || cfg.SVGDiagnostics {
+	if cfg.CreatorDiagnostics || cfg.CreatorQueryDiagnostics || cfg.SVGDiagnostics {
 		t.Error("diagnostics should default to false")
 	}
 }
 
 func TestLoadConfigFromEnv(t *testing.T) {
 	env := map[string]string{
-		"LOREFRAME_ADDR":                "127.0.0.1:9000",
-		"LOREFRAME_DB_PATH":             "/tmp/test.db",
-		"LOREFRAME_WEB_DIR":             "/tmp/web",
-		"LOREFRAME_DEBUG_TRACE":         "true",
-		"LOREFRAME_CREATOR_DIAGNOSTICS": "1",
-		"LOREFRAME_SVG_DIAGNOSTICS":     "1",
-		"LLM_BASE_URL":                  "http://localhost:8081/v1",
-		"LLM_MODEL":                     "test-model",
-		"LLM_API_KEY":                   "test-key",
+		"LOREFRAME_ADDR":                      "127.0.0.1:9000",
+		"LOREFRAME_DB_PATH":                   "/tmp/test.db",
+		"LOREFRAME_WEB_DIR":                   "/tmp/web",
+		"LOREFRAME_DEBUG_TRACE":               "true",
+		"LOREFRAME_CREATOR_DIAGNOSTICS":       "1",
+		"LOREFRAME_CREATOR_DIAGNOSTICS_QUERY": "1",
+		"LOREFRAME_SVG_DIAGNOSTICS":           "1",
+		"LLM_BASE_URL":                        "http://localhost:8081/v1",
+		"LLM_MODEL":                           "test-model",
+		"LLM_API_KEY":                         "test-key",
 	}
 	cfg := LoadConfig(func(key string) string { return env[key] })
 	if cfg.Addr != "127.0.0.1:9000" {
@@ -95,7 +96,7 @@ func TestLoadConfigFromEnv(t *testing.T) {
 	if !cfg.DebugTrace {
 		t.Error("DebugTrace = false, want true")
 	}
-	if !cfg.CreatorDiagnostics || !cfg.SVGDiagnostics {
+	if !cfg.CreatorDiagnostics || !cfg.CreatorQueryDiagnostics || !cfg.SVGDiagnostics {
 		t.Error("diagnostics were not enabled by the environment")
 	}
 	if cfg.LLMBaseURL != "http://localhost:8081/v1" {
@@ -103,6 +104,18 @@ func TestLoadConfigFromEnv(t *testing.T) {
 	}
 	if cfg.LLMModel != "test-model" || cfg.LLMAPIKey != "test-key" {
 		t.Errorf("model/key = %q/%q, want %q/%q", cfg.LLMModel, cfg.LLMAPIKey, "test-model", "test-key")
+	}
+}
+
+func TestCreatorQueryDiagnosticsRequiresStepDiagnostics(t *testing.T) {
+	cfg := LoadConfig(func(key string) string {
+		if key == "LOREFRAME_CREATOR_DIAGNOSTICS_QUERY" {
+			return "1"
+		}
+		return ""
+	})
+	if cfg.CreatorQueryDiagnostics || cfg.CreatorDiagnostics {
+		t.Fatal("enabling query output alone must not enable diagnostic logging")
 	}
 }
 

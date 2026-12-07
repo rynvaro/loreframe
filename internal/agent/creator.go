@@ -61,11 +61,13 @@ import (
 //   - Creator traces are never captured (the creator model is built
 //     without a trace store) until T10 redaction safety lands.
 type CreatorService struct {
-	runtime     *Runtime
-	works       *work.WorkService
-	repo        work.Repository
-	catalog     *assets.Catalog
-	diagnostics func(string)
+	runtime                *Runtime
+	works                  *work.WorkService
+	repo                   work.Repository
+	catalog                *assets.Catalog
+	diagnostics            func(string)
+	stepDiagnostics        func(string)
+	searchQueryDiagnostics bool
 }
 
 // NewCreatorService builds a creator service. All dependencies are
@@ -288,7 +290,7 @@ func (s *CreatorService) SendMessageRetained(ctx context.Context, req CreatorMes
 		}
 		staging.choiceID, staging.choiceRole = chosen.CatalogID, chosen.Role
 	}
-	if s.diagnostics != nil {
+	if s.diagnostics != nil || s.stepDiagnostics != nil {
 		staging.proposalDiagnostics = &creatorProposalDiagnostics{}
 	}
 	registry, err := creatorRegistry(staging)
@@ -410,8 +412,16 @@ func (s *CreatorService) reconcile(ctx context.Context, req CreatorMessageReques
 		return nil, creatorError("outcome_unavailable", "creator run outcome cannot be reconciled", ref, snap.Status)
 	}
 	outcome, err := s.finalize(ctx, req, snap, staging, model)
-	if s.diagnostics != nil {
-		s.diagnostics(creatorDiagnosticLine(snap, outcome, err, staging.proposalDiagnostics.snapshot()))
+	if s.diagnostics != nil || s.stepDiagnostics != nil {
+		report := buildCreatorDiagnostics(snap, outcome, err, staging.proposalDiagnostics.snapshot(), s.stepDiagnostics != nil, s.searchQueryDiagnostics)
+		if s.diagnostics != nil {
+			s.diagnostics(report.summary)
+		}
+		if s.stepDiagnostics != nil {
+			for _, line := range report.steps {
+				s.stepDiagnostics(line)
+			}
+		}
 	}
 	return outcome, err
 }
