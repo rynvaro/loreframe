@@ -1,6 +1,7 @@
 import { createPortal } from "react-dom";
 import type { ProposalSummary } from "../api";
 import { CreatorAssetChoiceCards } from "../application/assets";
+import { CreatorActivity } from "./CreatorActivity";
 import { AssistantReply } from "./AssistantReply";
 import { ProposalCardMetadata } from "./presentation/ProposalCardMetadata";
 import { studioStatus, useStudioText } from "./studio-copy";
@@ -23,7 +24,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
   const t = useStudioText();
   const [conversation] = useState(() => createCreatorConversation(props));
   useSessionAttachment(conversation.attach);
-  const { sessionId, messages, input, pending, error, lostFrozen, creationLost, sessionGone, offline } =
+  const { sessionId, messages, input, pending, error, lostFrozen, creationLost, sessionGone, offline, activity } =
     useSyncExternalStore(conversation.subscribe, conversation.getSnapshot);
   const { setInput, submit, chooseAsset, discardLost, closeSession, startNewConversation } = conversation;
   const { onSessionReader } = props;
@@ -219,6 +220,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
         </p>}
       </div>
       </div>
+      {!offline && <CreatorActivity target={activity} pending={pending} />}
     </div>
   );
 }

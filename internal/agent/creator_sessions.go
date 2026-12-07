@@ -205,6 +205,7 @@ func newCreatorRequestOutcome(fingerprint string, outcome *CreatorOutcome, err e
 // (finding 1); cleanupFailed fences admission after a cleanup
 // failure, admitting only a close retry (finding 2).
 type creatorSession struct {
+	activity      creatorActivitySlot
 	gate          sync.Mutex
 	id            string
 	workID        string
@@ -661,7 +662,9 @@ func (m *CreatorSessions) SendMessage(ctx context.Context, sessionID string, in 
 		release()
 		return nil, creatorError("capacity_exceeded", "retained byte capacity reached", domain.RunRef{}, "")
 	}
+	req.activity = &sess.activity
 	outcome, pending, err := m.creator.SendMessageRetained(ctx, req)
+	sess.activity.finish(in.RequestID, outcome, pending != nil, err)
 	if pending != nil {
 		// Uncertain: the Run was admitted and may still commit.
 		// Retain the pending outcome with its slot and
@@ -915,9 +918,11 @@ func (m *CreatorSessions) closeLocked(ctx context.Context, sess *creatorSession)
 			return creatorError("session_busy", "creator session has an active run", domain.RunRef{}, "")
 		}
 		sess.cleanupFailed = true
+		sess.activity.close()
 		return creatorError("cleanup_failed", "creator session cleanup failed", domain.RunRef{}, "")
 	}
 	sess.closed = true
+	sess.activity.close()
 	sess.cleanupFailed = false
 	m.mu.Lock()
 	delete(m.sessions, sess.id)

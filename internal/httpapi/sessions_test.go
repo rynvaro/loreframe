@@ -44,6 +44,8 @@ type fakeProviderServer struct {
 	mu       sync.Mutex
 	requests int
 	server   *httptest.Server
+	pause    chan struct{}
+	release  chan struct{}
 }
 
 func newFakeProviderServer(t *testing.T) *fakeProviderServer {
@@ -58,9 +60,17 @@ func (f *fakeProviderServer) handle(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
 	f.requests++
+	pause, release := f.pause, f.release
 	f.mu.Unlock()
 	w.Header().Set("Content-Type", "text/event-stream")
 	switch {
+	case pause != nil && strings.Contains(string(raw), "pause activity fixture"):
+		close(pause)
+		select {
+		case <-release:
+			_, _ = w.Write([]byte(sseText("Finished responding.")))
+		case <-r.Context().Done():
+		}
 	case strings.Contains(string(raw), "proposal rejected"):
 		_, _ = w.Write([]byte(sseText("That did not work.")))
 	case strings.Contains(string(raw), "creator propose bad"):
