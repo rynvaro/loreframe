@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ChangeEvent } from "react";
 import { ApiError, assetLibraryBase, freezeJson, newRequestId, type FrozenRequest, type GenerationFailure, type GenerationStatus,
   type LibraryAsset, type LoreFrameClient } from "../../api";
 import type { Navigation } from "../navigation";
 import { roles, useAssetCopy } from "./copy";
 import { useGenerationCopy } from "./generation-copy";
+import { generationDefaults, type GenerationDefaults } from "./generation-defaults";
 
 type Draft = {
   brief: string;
@@ -48,6 +49,13 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
 }) {
   const copy = useGenerationCopy();
   const fields = useAssetCopy();
+  const [brief, setBrief] = useState("");
+  const [overrides, setOverrides] = useState<Partial<GenerationDefaults>>({});
+  const defaults = generationDefaults(brief, copy.untitled);
+  const effective = { ...defaults, ...overrides };
+  const advanced = useRef<HTMLDetailsElement>(null);
+  const briefing = useRef<HTMLTextAreaElement>(null);
+  const reviewRegion = useRef<HTMLDivElement>(null);
   const [review, setReview] = useState<Draft | null>(null);
   const [operation, setOperation] = useState<Operation | null>(null);
   const [view, setView] = useState<View | null>(null);
@@ -66,6 +74,8 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
   const operationLocked = useRef(false);
   const blocked = useRef(false);
   const generations = `${assetLibraryBase(workId)}/generations`;
+
+  useEffect(() => { if (review) reviewRegion.current?.focus(); }, [review]);
 
   useEffect(() => manageDeparture ? navigation.register({
     warnOnUnload: () => blocked.current,
@@ -99,6 +109,7 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     const height = Number(raw("height"));
     const validSide = (side: number) => Number.isInteger(side) && side >= 1 && side <= 1600;
     const problems: FormProblem[] = [];
+    if (!brief.trim()) problems.push({ field: "brief", code: "empty" });
     if (!text("name")) problems.push({ field: "name", code: "empty" });
     if (!validSide(width)) problems.push({ field: "width", code: "dimension" });
     if (!validSide(height)) problems.push({ field: "height", code: "dimension" });
@@ -107,8 +118,8 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     if (anchorNames.length > 16) problems.push({ field: "marks", code: "limit" });
     else if (invalidMark) problems.push({ field: "marks", code: "invalid", name: invalidMark });
     else if (duplicateMark) problems.push({ field: "marks", code: "duplicate", name: duplicateMark });
-    if (!brief.trim()) problems.push({ field: "brief", code: "empty" });
     setFormProblems(problems);
+    if (problems.some(problem => problem.field !== "brief") && advanced.current) advanced.current.open = true;
     const first = problems[0];
     if (first) {
       const control = event.currentTarget.elements.namedItem(first.field);
@@ -237,6 +248,26 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     }
   }
 
+  function editReview(openSettings: boolean) {
+    setReview(null);
+    lock(false);
+    if (openSettings && advanced.current) advanced.current.open = true;
+    requestAnimationFrame(() => {
+      if (openSettings) advanced.current?.querySelector("summary")?.focus();
+      else briefing.current?.focus();
+    });
+  }
+
+  function suggestedInput(key: keyof GenerationDefaults) {
+    return {
+      value: effective[key],
+      onChange: (event: ChangeEvent<HTMLInputElement>) => {
+        const value = event.currentTarget.value;
+        setOverrides(previous => ({ ...previous, [key]: value }));
+      },
+    };
+  }
+
   function problemText(problem: FormProblem) {
     switch (problem.code) {
       case "empty": return problem.field === "name" ? copy.nameRequired : copy.briefRequired;
@@ -266,37 +297,49 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
       if (edited) setFormProblems(previous => previous.filter(problem => problem.field !== edited.field));
     }}>
       <p>{copy.destination}: <strong>{target}</strong></p>
-      <p>{copy.limits}</p>
-      <div className="lf-library-fields">
-        <div><label>{fields.name}<input name="name" maxLength={80} required {...inputStatus("name")} /></label>{errorFor("name")}</div>
-        <label>{fields.role}<select name="role">{roles.map(role => <option value={role} key={role}>{fields[role]}</option>)}</select></label>
-        <div><label>{copy.width}<input name="width" type="number" min={1} max={1600} step={1} defaultValue={640} required {...inputStatus("width")} /></label>{errorFor("width")}</div>
-        <div><label>{copy.height}<input name="height" type="number" min={1} max={1600} step={1} defaultValue={400} required {...inputStatus("height")} /></label>{errorFor("height")}</div>
-        <label>{fields.category}<input name="category" maxLength={64} /></label>
-        <label>{fields.style}<input name="style" maxLength={64} /></label>
-        <div><label>{fields.tags}<input name="tags" maxLength={780} {...inputStatus("tags")} /></label>{errorFor("tags")}</div>
-        <div><label>{fields.aliases}<input name="aliases" maxLength={780} {...inputStatus("aliases")} /></label>{errorFor("aliases")}</div>
-      </div>
-      <label>{fields.description}<textarea name="description" maxLength={400} /></label>
-      <div>
-        <label>{copy.marks}<input name="marks" maxLength={1040} {...inputStatus("marks", `${inputId}-marks-help`)} /></label>
-        <small id={`${inputId}-marks-help`}>{copy.labels}</small>
-        {errorFor("marks")}
-      </div>
-      <div><label>{copy.brief}<textarea name="brief" maxLength={2000} required rows={4} {...inputStatus("brief")} /></label>{errorFor("brief")}</div>
+      <p>{copy.quickHelp}</p>
+      <div><label>{copy.brief}<textarea ref={briefing} name="brief" maxLength={2000} required rows={4}
+        value={brief} onChange={event => setBrief(event.currentTarget.value)} {...inputStatus("brief")} /></label>{errorFor("brief")}</div>
+      <details ref={advanced} className="lf-generation-advanced">
+        <summary>{copy.advanced}</summary>
+        <p>{copy.limits}</p>
+        <div className="lf-library-fields">
+          <div><label>{fields.name}<input name="name" maxLength={80} required {...suggestedInput("name")} {...inputStatus("name")} /></label>{errorFor("name")}</div>
+          <label>{fields.role}<select name="role" defaultValue="background">{roles.map(role => <option value={role} key={role}>{fields[role]}</option>)}</select></label>
+          <div><label>{copy.width}<input name="width" type="number" min={1} max={1600} step={1} required {...suggestedInput("width")} {...inputStatus("width")} /></label>{errorFor("width")}</div>
+          <div><label>{copy.height}<input name="height" type="number" min={1} max={1600} step={1} required {...suggestedInput("height")} {...inputStatus("height")} /></label>{errorFor("height")}</div>
+          <label>{fields.category}<input name="category" maxLength={64} /></label>
+          <label>{fields.style}<input name="style" maxLength={64} /></label>
+          <div><label>{fields.tags}<input name="tags" maxLength={780} {...inputStatus("tags")} /></label>{errorFor("tags")}</div>
+          <div><label>{fields.aliases}<input name="aliases" maxLength={780} {...inputStatus("aliases")} /></label>{errorFor("aliases")}</div>
+        </div>
+        <label>{fields.description}<textarea name="description" maxLength={400} /></label>
+        <div>
+          <label>{copy.marks}<input name="marks" maxLength={1040} {...suggestedInput("marks")} {...inputStatus("marks", `${inputId}-marks-help`)} /></label>
+          <small id={`${inputId}-marks-help`}>{copy.labels}</small>
+          {errorFor("marks")}
+        </div>
+        {Object.keys(overrides).length > 0 && <button className="lf-product-button" type="button" onClick={() => {
+          setOverrides({});
+          setFormProblems(previous => previous.filter(p => !Object.hasOwn(overrides, p.field)));
+        }}>{copy.resetSuggestions}</button>}
+      </details>
       {refusal && <p role="alert">{copy[refusal]}</p>}
       <button className="lf-product-button lf-product-primary" type="submit">{copy.review}</button>
     </form>}
-    {review && <div>
+    {review && <div ref={reviewRegion} tabIndex={-1} className="lf-generation-review">
       <h3>{review.constraints.metadata.name} · {review.constraints.width} × {review.constraints.height}</h3>
       <p>{copy.destination}: <strong>{target}</strong></p>
       <p>{fields[review.constraints.metadata.role as keyof typeof fields]}</p>
       <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{review.brief}</p>
-      {review.constraints.anchorNames.length > 0 && <p>{review.constraints.anchorNames.join(", ")}</p>}
+      {review.constraints.anchorNames.length > 0
+        ? <p><strong>{copy.reviewMarks}:</strong> <span>{review.constraints.anchorNames.join(", ")}</span></p>
+        : <p className="ed-status">{copy.noMarks}</p>}
       <p>{copy.consent}</p>
       <div className="lf-library-actions">
         <button type="button" className="lf-product-button lf-product-primary" onClick={() => begin(review)}>{copy.confirm}</button>
-        <button type="button" className="lf-product-button" onClick={() => { setReview(null); lock(false); }}>{copy.back}</button>
+        <button type="button" className="lf-product-button" onClick={() => editReview(false)}>{copy.back}</button>
+        <button type="button" className="lf-product-button" onClick={() => editReview(true)}>{copy.editSettings}</button>
       </div>
     </div>}
     {operation && <div>
@@ -317,21 +360,25 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
               onClick={() => void start(operation)}>{copy.retry}</button>}
         </>}
         {canReset && <button type="button" className="lf-product-button" onClick={() => {
-          current.current = null; setOperation(null); setView(null); setRefusal(null); setRetryExhausted(false); setFailure(null); lock(false);
+          current.current = null; setOperation(null); setView(null); setRefusal(null); setRetryExhausted(false); setFailure(null);
+          setBrief(""); setOverrides({}); setFormProblems([]); lock(false);
         }}>{copy.other}</button>}
       </div>
     </div>}
-    {!operation && !review && <form onSubmit={event => {
-      event.preventDefault();
-      if (!safeId.test(recoverId) || canStart?.() === false) return;
-      const op = { id: recoverId };
-      current.current = op;
-      setOperation(op);
-      setRefusal(null);
-      void recover(op, false);
-    }}>
-      <label>{copy.reference}<input value={recoverId} onChange={event => setRecoverId(event.target.value.trim())} maxLength={64} /></label>
-      <button type="submit" className="lf-product-button" disabled={!safeId.test(recoverId)}>{copy.recover}</button>
-    </form>}
+    {!operation && !review && <details className="lf-generation-advanced">
+      <summary>{copy.recoverySettings}</summary>
+      <form onSubmit={event => {
+        event.preventDefault();
+        if (!safeId.test(recoverId) || canStart?.() === false) return;
+        const op = { id: recoverId };
+        current.current = op;
+        setOperation(op);
+        setRefusal(null);
+        void recover(op, false);
+      }}>
+        <label>{copy.reference}<input value={recoverId} onChange={event => setRecoverId(event.target.value.trim())} maxLength={64} /></label>
+        <button type="submit" className="lf-product-button" disabled={!safeId.test(recoverId)}>{copy.recover}</button>
+      </form>
+    </details>}
   </section>;
 }

@@ -2,6 +2,9 @@ import { useLocale } from "../locale";
 
 const en = {
   generate: "Generate SVG", hide: "Hide generator", brief: "Drawing brief", review: "Review generation",
+  quickHelp: "Describe what to draw. Review the suggested name and canvas before making a model request. Add a line such as Object marks: door, table only if those objects need marks.",
+  untitled: "Untitled illustration", advanced: "Advanced settings", editSettings: "Edit settings",
+  resetSuggestions: "Use suggested name, canvas and marks", reviewMarks: "Object marks", noMarks: "No object marks requested.",
   confirm: "Confirm and generate", back: "Edit brief", destination: "Destination",
   local: "Shared library on this computer", story: "Private to this story",
   width: "Canvas width", height: "Canvas height", marks: "Named object marks (optional)",
@@ -32,11 +35,15 @@ const en = {
   tooLong: "The combined drawing request is too long. Shorten the brief or object names.",
   conflict: "This request ID has already been used for another action.",
   status: "Check status", retry: "Retry same generation", cancel: "Cancel generation",
+  recoverySettings: "Recover a previous generation",
   reference: "Generation ID", recover: "Recover by generation ID", recovered: "Generated image saved to the library.",
   other: "Start another", pending: "Generation still running. Check its status when ready.",
 };
 const zh: typeof en = {
   generate: "生成 SVG", hide: "收起生成表单", brief: "绘图需求", review: "检查生成请求",
+  quickHelp: "描述你想画什么。调用模型前可以检查建议的名称和画布。只有需要物体标记时，才另写一行，比如「物体标记：门、餐桌」。",
+  untitled: "未命名插图", advanced: "高级设置", editSettings: "修改设置",
+  resetSuggestions: "恢复建议的名称、画布和标记", reviewMarks: "物体标记", noMarks: "未请求物体标记。",
   confirm: "确认并生成", back: "返回编辑", destination: "保存位置",
   local: "本机共享素材库", story: "仅此故事可用",
   width: "画布宽度", height: "画布高度", marks: "物体标记名称（可选）",
@@ -67,6 +74,7 @@ const zh: typeof en = {
   tooLong: "绘图请求合计太长，请缩短需求或物体名称。",
   conflict: "这次请求的 ID 已被其他操作使用。",
   status: "查询状态", retry: "重试同一次生成", cancel: "取消生成",
+  recoverySettings: "恢复之前的生成",
   reference: "生成 ID", recover: "按生成 ID 恢复", recovered: "生成的图片已保存到素材库。",
   other: "开始新的生成", pending: "生成仍在进行，可以稍后查询状态。",
 };

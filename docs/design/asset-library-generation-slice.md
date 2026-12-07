@@ -2,6 +2,10 @@
 
 Generate SVG is available in the global Shared and selected Story collections in Assets. Review shows the brief, canvas, destination and accepted object names before a separate confirmation. The form strips one sentence-ending period from the pasted object-name list, rejects punctuation inside a name, and points to the invalid field before issuing any request. A Story request may optionally correlate with a live owning Creator session, checked again at publication; manual generation and global Shared generation need none. This slice does not mount generation or picker controls in the old Studio. Existing ordinary Creator turns cannot call the drawing tool.
 
+## Brief-first form
+
+The only input needed to reach review is a nonblank brief. The form suggests an editable title and a 640 × 400 background, with no object marks by default. Explicit portrait/square/ratio cues or labeled pixel dimensions can select a canvas size. A named-object line can opt in to marks; ordinary scene descriptions do not. Suggestions run locally, retain the exact brief, and never invoke the provider. Advanced settings include the title, role, dimensions, metadata, and marks; explicit edits take precedence over suggestions. Confirming the reviewed settings is the only action that starts generation. No additional model pass or storage contract is added.
+
 ## Drawing grammar and limits
 
 The configured text model makes an isolated, record-free Axiom attempt with at most six steps and only the `generate_asset` tool. Success is an actual library registration, not a model claiming to have drawn something. The vector input is JSON, maximum 24 KiB: 1–20 unique named ordered groups and at most 80 shapes total, with a literal RGB hex color per shape. All geometry is finite, inside the canvas; sides are 1–1600 px.

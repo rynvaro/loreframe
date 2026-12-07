@@ -2,6 +2,74 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { choosePreference } from "./shell-helpers";
 
+test("a brief alone previews defaults and saves only after explicit confirmation", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/assets");
+  await choosePreference(page, "Language", "zh-CN");
+  await page.getByRole("button", { name: "共享素材库", exact: true }).click();
+  await page.getByRole("button", { name: "生成 SVG", exact: true }).click();
+  const panel = page.getByRole("region", { name: "生成 SVG", exact: true });
+  const brief = "画一片傍晚的森林，有野花和石板路";
+  let posts = 0;
+  page.on("request", req => {
+    if (req.method() === "POST" && req.url().endsWith("/generations")) posts++;
+  });
+  await expect(panel.getByLabel("图片名称")).toBeHidden();
+  await expect(panel.getByLabel("画布宽度")).toBeHidden();
+  await expect(panel.getByLabel("生成 ID")).toBeHidden();
+  await panel.getByLabel("绘图需求").fill(brief);
+  await panel.getByRole("button", { name: "检查生成请求", exact: true }).click();
+  await expect(panel.getByRole("heading", { name: "傍晚的森林 · 640 × 400", exact: true })).toBeVisible();
+  await expect(panel.getByText("场景背景", { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(panel.getByText("未请求物体标记。")).toBeVisible();
+  expect(posts).toBe(0);
+
+  const committed = page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith("/generations"));
+  await panel.getByRole("button", { name: "确认并生成", exact: true }).click();
+  const response = await committed;
+  expect(response.ok(), await response.text()).toBeTruthy();
+  expect(response.request().postDataJSON()).toMatchObject({
+    brief, constraints: { width: 640, height: 400, anchorNames: [], metadata: { name: "傍晚的森林", role: "background" } },
+  });
+  expect((await response.json()).outcome.state).toBe("committed");
+  expect(posts).toBe(1);
+});
+
+test("reviewed suggestions can be overridden without changing the brief or starting a request", async ({ page }) => {
+  await page.goto("/assets");
+  await page.getByRole("button", { name: "Shared library", exact: true }).click();
+  await page.getByRole("button", { name: "Generate SVG", exact: true }).click();
+  const panel = page.getByRole("region", { name: "Generate SVG", exact: true });
+  const prose = "Draw a lantern room in portrait orientation.\nObject marks: table.";
+  const review = panel.getByRole("button", { name: "Review generation", exact: true });
+  const brief = panel.getByLabel("Drawing brief");
+  let posts = 0;
+  page.on("request", req => {
+    if (req.method() === "POST" && req.url().endsWith("/generations")) posts++;
+  });
+  await brief.fill(prose);
+  await review.click();
+  await expect(panel.getByRole("heading", { name: "lantern room · 400 × 640" })).toBeVisible();
+  await expect(panel.getByText("table", { exact: true }).filter({ visible: true })).toBeVisible();
+  await panel.getByRole("button", { name: "Edit settings", exact: true }).click();
+  await expect(brief).toHaveValue(prose);
+  await expect(panel.getByLabel("Canvas width")).toHaveValue("400");
+  await panel.getByLabel("Image name").fill("Author title");
+  await panel.getByLabel("Canvas width").fill("512");
+  await panel.getByLabel("Named object marks (optional)").fill("");
+  await review.click();
+  await expect(panel.getByRole("heading", { name: "Author title · 512 × 640" })).toBeVisible();
+  await expect(panel.getByText("No object marks requested.")).toBeVisible();
+
+  await panel.getByRole("button", { name: "Edit brief", exact: true }).click();
+  await expect(brief).toBeFocused();
+  await expect(panel.getByLabel("Image name")).toHaveValue("Author title");
+  await panel.getByRole("button", { name: "Use suggested name, canvas and marks" }).click();
+  await expect(panel.getByLabel("Canvas width")).toHaveValue("400");
+  await expect(panel.getByLabel("Named object marks (optional)")).toHaveValue("table.");
+  expect(posts).toBe(0);
+});
+
 test("explicit generation keeps one SVG and recovers a lost response by operation ID", async ({ page, request }) => {
   const name = `Vector illustration ${randomUUID()}`;
   let posted = 0;
@@ -16,6 +84,7 @@ test("explicit generation keeps one SVG and recovers a lost response by operatio
   await page.getByRole("button", { name: "Shared library", exact: true }).click();
   await page.getByRole("button", { name: "Generate SVG", exact: true }).click();
   const panel = page.getByRole("region", { name: "Generate SVG" });
+  await panel.getByText("Advanced settings", { exact: true }).click();
   await panel.getByLabel("Image name").fill(name);
   await panel.getByLabel("Drawing brief").fill("A simple warm room with a tall wooden door.");
   await panel.getByLabel(/Named object marks/).fill("door");
@@ -79,6 +148,7 @@ test("the Chinese forest request reviews and saves without including sentence pu
   await choosePreference(page, "Language", "zh-CN");
   const panel = page.getByRole("region", { name: "生成 SVG", exact: true });
   const marks = panel.getByLabel("物体标记名称（可选）");
+  await panel.getByText("高级设置", { exact: true }).click();
   await panel.getByLabel("图片名称").fill("森林");
   await panel.getByLabel("类别").fill("森林");
   await panel.getByLabel("风格").fill("唯美");
@@ -143,6 +213,7 @@ test("changing the interface language leaves the same Chinese drawing request un
     const generate = zh ? "生成 SVG" : "Generate SVG";
     await page.getByRole("button", { name: generate, exact: true }).click();
     const panel = page.getByRole("region", { name: generate, exact: true });
+    await panel.getByText(zh ? "高级设置" : "Advanced settings", { exact: true }).click();
     await panel.getByLabel(zh ? "图片名称" : "Image name").fill(title);
     await panel.getByLabel(zh ? "绘图需求" : "Drawing brief").fill("绘制一个森林");
     await panel.getByLabel(zh ? "物体标记名称（可选）" : "Named object marks (optional)").fill("树木，花朵，石板路。");
@@ -165,6 +236,7 @@ test("generation distinguishes a failed drawing and exhausted attempts without l
   await page.getByRole("button", { name: "Shared library", exact: true }).click();
   await page.getByRole("button", { name: "Generate SVG", exact: true }).click();
   const panel = page.getByRole("region", { name: "Generate SVG", exact: true });
+  await panel.getByText("Advanced settings", { exact: true }).click();
   await panel.getByLabel("Image name").fill("Exhausted generation test");
   await panel.getByLabel("Drawing brief").fill("Fixture: do not draw.");
   const payloads: string[] = [];
@@ -210,6 +282,7 @@ test("a typed refusal of an inactive retry keeps the original operation recovera
   await page.getByRole("button", { name: "Shared library", exact: true }).click();
   await page.getByRole("button", { name: "Generate SVG", exact: true }).click();
   const panel = page.getByRole("region", { name: "Generate SVG" });
+  await panel.getByText("Advanced settings", { exact: true }).click();
   await panel.getByLabel("Image name").fill(`Pending illustration ${randomUUID()}`);
   await panel.getByLabel("Drawing brief").fill("Fixture: do not draw.");
   await panel.getByRole("button", { name: "Review generation" }).click();
@@ -258,6 +331,7 @@ test("Studio retains the generation recovery owner from the first held status re
   await expect(page.getByRole("alertdialog")).toBeVisible();
   await page.getByRole("button", { name: "Generate SVG", exact: true }).click();
   const owner = page.getByRole("region", { name: "Generate SVG" });
+  await owner.getByText("Recover a previous generation", { exact: true }).click();
   await owner.getByLabel("Generation ID").fill(id);
 
   let release!: () => void;
@@ -303,6 +377,7 @@ test("a generated image can be selected as a guided scene background and explici
   const guide = page.getByRole("region", { name: "Add scene", exact: true });
   await guide.getByRole("button", { name: "Generate SVG", exact: true }).click();
   const generator = guide.getByRole("region", { name: "Generate SVG" });
+  await generator.getByText("Advanced settings", { exact: true }).click();
   await generator.getByLabel("Image name").fill("Guided vector");
   await generator.getByLabel("Drawing brief").fill("A quiet room.");
   await generator.getByRole("button", { name: "Review generation", exact: true }).click();
