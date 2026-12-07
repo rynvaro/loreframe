@@ -8,6 +8,7 @@ import (
 
 	"github.com/rynvaro/axiom"
 	"github.com/rynvaro/axiom/domain"
+	"github.com/rynvaro/axiom/model"
 	"github.com/rynvaro/axiom/store/memory"
 	"github.com/rynvaro/axiom/tool"
 	"github.com/rynvaro/loreframe/internal/assets"
@@ -15,6 +16,8 @@ import (
 
 // Only the isolated generation Run receives this capability.
 const ToolGenerateAsset = "generate_asset"
+
+const vectorMaxSteps = 6
 
 var generateAssetSchema = []byte(`{
   "type":"object",
@@ -68,7 +71,14 @@ func (r *Runtime) GenerateVector(ctx context.Context, intent assets.GenerationIn
 	}
 	// An attempt owns its own Store, not an application Creator or
 	// player session. There is no retained history after generation.
-	kernel, err := axiom.NewKernel(r.CreatorModel(nil), registry, memory.New())
+	var provider model.Model = r.CreatorModel(nil)
+	observe := assets.SVGRunObserver(ctx)
+	var output *vectorModelMetrics
+	if observe != nil {
+		output = &vectorModelMetrics{Model: provider}
+		provider = output
+	}
+	kernel, err := axiom.NewKernel(provider, registry, memory.New())
 	if err != nil {
 		return err
 	}
@@ -88,7 +98,7 @@ func (r *Runtime) GenerateVector(ctx context.Context, intent assets.GenerationIn
 		ID: "loreframe-vector-generation", Instructions: instructions, ModelRef: r.cfg.ModelRef,
 		AllowedTools: []string{ToolGenerateAsset}, FailureHistoryPolicy: domain.FailureHistoryIsolate,
 		// Leave room for the drawing tool and the final model turn.
-		DefaultLimits: domain.RunLimits{MaxSteps: 6, Timeout: 70 * time.Second, InvocationTimeout: 60 * time.Second},
+		DefaultLimits: domain.RunLimits{MaxSteps: vectorMaxSteps, Timeout: 70 * time.Second, InvocationTimeout: 60 * time.Second},
 	}
 	if err := ValidateInput(input); err != nil {
 		return err
@@ -97,14 +107,17 @@ func (r *Runtime) GenerateVector(ctx context.Context, intent assets.GenerationIn
 	if err != nil {
 		return err
 	}
-	if observe := assets.SVGRunObserver(ctx); observe != nil {
+	if observe != nil {
 		defer func() {
 			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
 			defer cancel()
 			snapshot, err := kernel.GetRun(readCtx, handle.Ref())
+			var metrics assets.SVGRunMetrics
 			if err == nil {
-				observe(vectorRunMetrics(snapshot.Steps))
+				metrics = vectorRunMetrics(snapshot.Steps)
 			}
+			metrics.ModelOutput = output.snapshot()
+			observe(metrics)
 		}()
 	}
 	result, err := WaitTerminal(ctx, handle)

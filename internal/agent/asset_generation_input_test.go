@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -181,6 +182,11 @@ func TestSVGDiagnosticsSeparateModelValidationAndRegistration(t *testing.T) {
 					reply = sseToolCallAnswer("private-tool-id", ToolGenerateAsset,
 						`{"groups":[{"name":"private-group","shapes":[{"kind":"rect","color":"#112233","values":`+tc.geometry+`}]}]}`)
 				}
+				if tc.name == "saved" && !request.hasToolMessage() {
+					// Usage arrives after the tool finish frame.
+					usage := `data: {"choices":[],"usage":{"prompt_tokens":500,"completion_tokens":321,"total_tokens":821}}` + "\n\n"
+					reply = strings.TrimSuffix(reply, sseDoneFrame) + usage + sseDoneFrame
+				}
 				_, _ = w.Write([]byte(reply))
 			}))
 			t.Cleanup(provider.Close)
@@ -227,6 +233,14 @@ func TestSVGDiagnosticsSeparateModelValidationAndRegistration(t *testing.T) {
 			if !strings.Contains(line, "steps=1:model:succeeded:") ||
 				!strings.Contains(line, ",2:tool:") || !strings.Contains(line, ",3:model:succeeded:") {
 				t.Errorf("missing ordered model and tool steps: %q", line)
+			}
+			firstUsage := "-"
+			if tc.name == "saved" {
+				firstUsage = "321"
+			}
+			wantOutput := regexp.MustCompile(` model_output=1:[0-9]+\.[0-9]{3}:` + firstUsage + `,2:[0-9]+\.[0-9]{3}:-\n$`)
+			if !wantOutput.MatchString(line) {
+				t.Errorf("missing per-invocation first output or correct usage: %q", line)
 			}
 			for _, secret := range []string{"private-", "#112233", tc.geometry} {
 				if strings.Contains(line, secret) {
