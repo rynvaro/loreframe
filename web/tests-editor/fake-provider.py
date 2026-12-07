@@ -137,7 +137,7 @@ class Handler(BaseHTTPRequestHandler):
                     {"op": "upsert_element", "pageId": "chat", "element": {
                         "id": "go_beach", "kind": "button", "label": "Go to beach", "actionId": "go_beach"}},
                 ]})
-        elif user_text.startswith(("Where is the lighthouse?", "What is the weather?", "请问灯塔在哪里？")):
+        elif user_text.startswith(("Where is the lighthouse?", "What is the weather?", "请问灯塔在哪里？", "请问旧码头怎么走？", "请问渡口怎么走？")):
             payload = text_answer("The worldbook reached the model." if "Low tide reveals a hidden door." in body
                                   else "This turn has no worldbook entry.")
         elif user_text.startswith("fixture add pier lore") and "propose_changes" in tools:

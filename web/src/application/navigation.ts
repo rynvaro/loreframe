@@ -85,9 +85,19 @@ export function createNavigation(browser: Window) {
   let guard: DepartureGuard | null = null;
   let traversal: Traversal | null = null;
   let attemptId = 0;
+  let pendingCreation: { entry: Entry; draftId: string } | undefined;
   const listeners = new Set<() => void>();
 
+  const applyCreationPin = () => {
+    if (pendingCreation?.entry !== current || traversal ||
+        indexOf(history.state) !== current.index || url() !== current.url) return;
+    // This is the same mounted entry, not a new navigation attempt.
+    current.url = studioDraftPath(pendingCreation.draftId);
+    pendingCreation = undefined;
+    write(current, false);
+  };
   const commit = (entry: Entry) => {
+    pendingCreation = undefined;
     current = entry;
     const target = new URL(entry.url, location.origin);
     route = parseRoute(target.pathname, target.search);
@@ -134,6 +144,7 @@ export function createNavigation(browser: Window) {
     if (landed.index === current.index) {
       const move = traversal;
       traversal = null;
+      applyCreationPin();
       if (move?.kind === "restore") ask((validate, check) => {
         traversal = { kind: "accept", target: move.target, validate, check };
         history.go(move.target.index - current.index);
@@ -169,13 +180,14 @@ export function createNavigation(browser: Window) {
       guard = value;
       return () => { if (guard === value) guard = null; };
     },
-    pinStoryCreation(draftId: string) {
-      // Binding recovery metadata to this history entry is not a departure.
-      // Keep the mounted controller and its in-flight request alive.
-      if (route.kind !== "create" || traversal || url() !== current.url || !workSegment.test(draftId)) return;
-      ++attemptId;
-      current = { ...current, url: studioDraftPath(draftId) };
-      write(current, false);
+    bindStoryCreation() {
+      const entry = current;
+      return (draftId: string) => {
+        // Accept a late receipt only for the entry that mounted its editor.
+        if (current !== entry || route.kind !== "create" || !workSegment.test(draftId)) return;
+        pendingCreation = { entry, draftId };
+        applyCreationPin();
+      };
     },
     navigate(path: string) {
       const target = new URL(path, location.origin);

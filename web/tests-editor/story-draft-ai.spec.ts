@@ -269,3 +269,55 @@ test("cancel finding a committed generation requires a successful saved-draft re
   await page.getByRole("button", { name: "Check saved status" }).click();
   await expect(page.getByRole("button", { name: "Create story", exact: true })).toBeEnabled();
 });
+
+test("Create commits a pasted trigger list only after valid input, preserving edits across row changes", async ({ page, request }) => {
+  await page.goto("/studio/new");
+  await page.getByLabel("Title", { exact: true }).fill("Pasted pier triggers");
+  await page.getByLabel("First character name").fill("Mira");
+  await page.getByLabel("Character persona").fill("A coastal guide.");
+  await page.getByLabel("Opening", { exact: true }).fill("Welcome.");
+  await page.getByRole("button", { name: "Add entry" }).click();
+  const row = page.getByRole("group", { name: "Entry 1", exact: true });
+  const input = row.getByRole("textbox", { name: "Trigger words" });
+  await row.getByLabel("Setting text").fill("Low tide reveals a hidden door.");
+  const create = page.getByRole("button", { name: "Create story", exact: true });
+  const writes: string[] = [];
+  page.on("request", r => { if (/\/api\/story-drafts(?:\/|$)/.test(r.url()) && r.method() !== "GET") writes.push(r.method()); });
+
+  await input.fill("一、二、三、四、五、六");
+  await page.getByRole("button", { name: "Add entry" }).click();
+  await page.getByRole("button", { name: "Remove entry 2", exact: true }).click();
+  await expect(input).toHaveValue("一、二、三、四、五、六");
+  await create.click();
+  await expect(row.getByRole("alert")).toHaveText("Use up to five trigger words per entry.");
+  expect(writes).toHaveLength(0);
+
+  await input.fill("");
+  await input.evaluate(el => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "旧码头\n老码头");
+    el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
+  });
+  await expect(input).toHaveValue("旧码头、老码头");
+  await input.dispatchEvent("compositionstart");
+  await create.click();
+  await expect(row.getByRole("alert")).toHaveText("Finish typing the trigger words before continuing.");
+  expect(writes).toHaveLength(0);
+  await input.dispatchEvent("compositionend");
+  await create.click();
+  await expect(page).toHaveURL(/\/studio\/works\//);
+  const id = new URL(page.url()).pathname.split("/").at(-1)!;
+  const { headRevisionId } = await (await request.get(`/api/works/${id}`)).json();
+  const rev = await (await request.get(`/api/works/${id}/revisions/${headRevisionId}`)).json();
+  expect(rev.definition.worldbook.initial_lore_1.keywords).toEqual(["旧码头", "老码头"]);
+  for (const [message, reply] of [
+    ["请问旧码头怎么走？", "The worldbook reached the model."],
+    ["请问渡口怎么走？", "This turn has no worldbook entry."],
+  ]) {
+    await page.goto(`/play/${id}`);
+    await page.getByRole("button", { name: "Start", exact: true }).click();
+    await page.getByLabel("Message to character").fill(message);
+    await page.getByRole("button", { name: "Send to character" }).click();
+    await expect(page.getByRole("listitem").filter({ hasText: reply })).toBeVisible();
+  }
+});

@@ -209,3 +209,76 @@ test("a lost first save allocates once and keeps typed setup fields through reco
   expect(saved.content.title).toBe("Keep my title");
   expect(saved.version).toBe(2);
 });
+
+test("first allocation pins its exact recovery URL after a blocked Back", async ({ page }) => {
+  type HistoryWindow = Window & { restoreSetupEntry?: () => void };
+  await page.addInitScript(() => {
+    const original = history.go.bind(history);
+    history.go = delta => {
+      if (delta === 1 && location.pathname === "/studio" && !(window as HistoryWindow).restoreSetupEntry) {
+        (window as HistoryWindow).restoreSetupEntry = () => original(delta);
+      } else original(delta);
+    };
+  });
+  let releaseAllocation!: () => void;
+  let releaseSave!: () => void;
+  const allocationHold = new Promise<void>(resolve => { releaseAllocation = resolve; });
+  const saveHold = new Promise<void>(resolve => { releaseSave = resolve; });
+  let id: string | undefined;
+  const writes: string[] = [];
+  page.on("request", r => { if (/\/api\/story-drafts(?:\/|$)/.test(r.url()) && r.method() !== "GET") writes.push(r.method()); });
+  await page.route("**/api/story-drafts", async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    const result = await route.fetch();
+    id = (await result.json()).draftId;
+    await allocationHold;
+    await route.fulfill({ response: result });
+  });
+  await page.route("**/api/story-drafts/*", async route => {
+    if (route.request().method() === "PUT") await saveHold;
+    await route.continue();
+  });
+  try {
+    await page.goto("/studio");
+    await page.getByRole("link", { name: "Create a story" }).click();
+    await page.getByLabel("Title", { exact: true }).fill("Held setup recovery");
+    await page.getByRole("button", { name: "Save progress" }).click();
+    await expect.poll(() => id).toBeTruthy();
+    await page.evaluate(() => history.back());
+    await page.waitForFunction(() => !!(window as HistoryWindow).restoreSetupEntry);
+    await expect(page).toHaveURL(/\/studio$/);
+    const saveStarted = page.waitForRequest(r => r.method() === "PUT" && r.url().endsWith(`/story-drafts/${id}`));
+    releaseAllocation();
+    await saveStarted;
+    await expect(page).toHaveURL(/\/studio$/);
+    await page.evaluate(() => (window as HistoryWindow).restoreSetupEntry?.());
+    await expect(page.getByText("Wait for the current action to finish.")).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/studio/new/resume/${id}$`));
+    releaseSave();
+    await expect(page.getByText("Progress saved", { exact: true })).toBeVisible();
+    expect(writes).toEqual(["POST", "PUT"]);
+    await page.reload();
+    await expect(page.getByLabel("Title", { exact: true })).toHaveValue("Held setup recovery");
+    expect(writes).toEqual(["POST", "PUT"]);
+  } finally {
+    releaseAllocation();
+    releaseSave();
+  }
+});
+
+test("saving other progress preserves an unedited legacy literal trigger", async ({ page, request }) => {
+  const id = await openExistingSetup(page, request);
+  const path = `/api/story-drafts/${id}`;
+  const seed = await request.put(path, { data: {
+    requestId: randomUUID(), expectedVersion: 1,
+    content: { title: "Old setup", initialWorldbook: [{ keywords: ["旧码头、老码头"], content: "Legacy lore." }] },
+  } });
+  expect(seed.ok()).toBeTruthy();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "旧码头、老码头", exact: true })).toBeVisible();
+  await page.getByLabel("Title", { exact: true }).fill("Updated setup");
+  await page.getByRole("button", { name: "Save progress" }).click();
+  await expect(page.getByText("Progress saved", { exact: true })).toBeVisible();
+  const saved = await (await request.get(path)).json();
+  expect(saved.content.initialWorldbook[0].keywords).toEqual(["旧码头、老码头"]);
+});
