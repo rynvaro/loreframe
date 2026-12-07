@@ -824,6 +824,7 @@ func (m *CreatorSessions) reconcilePendingLocked(ctx context.Context, sess *crea
 	rec := newCreatorRequestOutcome(fingerprint, outcome, err)
 	m.settle(sess.id, pending.pending.ref.RunID, rec.recordBytes())
 	m.recordRequestOutcome(sess, pending.requestID, rec)
+	sess.activity.finish(pending.requestID, outcome, false, err)
 	sess.touch(m.clock())
 	return outcome, err, true
 }

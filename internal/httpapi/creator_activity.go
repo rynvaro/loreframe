@@ -57,7 +57,7 @@ func (s *Server) handleCreatorActivity(w http.ResponseWriter, r *http.Request) {
 	if s.writeErrorOr(w, err) {
 		return
 	}
-	// 204 tells EventSource not to reconnect after a fully consumed run.
+	// 204 stops automatic reconnection when the turn was consumed or superseded.
 	if done && len(rows) == 0 {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -81,6 +81,9 @@ func (s *Server) handleCreatorActivity(w http.ResponseWriter, r *http.Request) {
 	if !write("retry: 1000\n: creator activity\n\n") {
 		return
 	}
+	// A live reader needs an explicit stop; unlike a 204, ordinary EOF
+	// would tell EventSource to reconnect even when this observer is done.
+	end := func() { write("event: activity-end\ndata: {}\n\n") }
 	for {
 		for _, row := range rows {
 			data, err := json.Marshal(row)
@@ -90,10 +93,14 @@ func (s *Server) handleCreatorActivity(w http.ResponseWriter, r *http.Request) {
 			after = row.Sequence
 		}
 		if done {
+			end()
 			return
 		}
 		select {
 		case <-ctx.Done():
+			if r.Context().Err() == nil {
+				end()
+			}
 			return
 		case <-changed:
 		case <-heartbeat.C:
@@ -103,6 +110,7 @@ func (s *Server) handleCreatorActivity(w http.ResponseWriter, r *http.Request) {
 		}
 		rows, changed, done, err = s.creators.ReadActivity(id, requestID, after)
 		if err != nil {
+			end()
 			return
 		}
 	}

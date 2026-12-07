@@ -18,8 +18,15 @@ import (
 func creatorActivityRows(t *testing.T, body []byte) []agent.CreatorActivityEvent {
 	t.Helper()
 	var rows []agent.CreatorActivityEvent
-	for _, line := range strings.Split(string(body), "\n") {
-		if data, ok := strings.CutPrefix(line, "data: "); ok {
+	for _, frame := range strings.Split(string(body), "\n\n") {
+		if !strings.Contains("\n"+frame+"\n", "\nevent: activity\n") {
+			continue
+		}
+		for _, line := range strings.Split(frame, "\n") {
+			data, ok := strings.CutPrefix(line, "data: ")
+			if !ok {
+				continue
+			}
 			var row agent.CreatorActivityEvent
 			if err := json.Unmarshal([]byte(data), &row); err != nil {
 				t.Fatal(err)
@@ -78,6 +85,15 @@ func TestCreatorActivityScopedCursorAndReadOnlyReplay(t *testing.T) {
 	status, _, _ = ts.do(t, http.MethodPost, path+"/messages", post, nil)
 	if status != 200 || ts.provider.count() != n {
 		t.Fatalf("watch/replay changed model calls: %d, calls %d -> %d", status, n, ts.provider.count())
+	}
+	post["requestId"] = "activity-next"
+	post["input"] = "ordinary follow-up"
+	if status, data, _ := ts.do(t, http.MethodPost, path+"/messages", post, nil); status != 200 {
+		t.Fatalf("replacement POST: %d %s", status, data)
+	}
+	status, body, _ = ts.do(t, http.MethodGet, url, nil, map[string]string{"Last-Event-ID": "4"})
+	if status != 204 || len(body) != 0 {
+		t.Fatalf("superseded cursor should stop immediately without replacement events: %d %s", status, body)
 	}
 }
 

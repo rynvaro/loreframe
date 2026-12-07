@@ -7,13 +7,13 @@ import type { CreatorActivityTarget } from "./creator-conversation";
 const kinds = new Set(["turn.started", "model.started", "model.completed", "tool.started",
   "tool.completed", "tool.failed", "activity.incomplete", "turn.completed", "proposal.saved",
   "turn.failed", "turn.unavailable"]);
-const terminal = new Set(["turn.completed", "proposal.saved", "turn.failed", "turn.unavailable"]);
+const terminal = new Set(["turn.completed", "proposal.saved", "turn.failed"]);
 const toolLabels: Readonly<Record<string, string>> = {
   list_resources: "List story resources", read_resource: "Read story resource",
   search_assets: "Search assets", propose_changes: "Validate proposal",
 };
 type ActivityRow = { sequence: number; kind: string; tool?: string };
-type Feed = { target: CreatorActivityTarget; rows: ActivityRow[]; status: "connecting" | "live" | "interrupted" | "closed" };
+type Feed = { target: CreatorActivityTarget; rows: ActivityRow[]; status: "connecting" | "live" | "interrupted" | "complete" | "incomplete" };
 
 function eventLabel(row: ActivityRow, t: StudioText): string {
   const tool = t(row.tool && Object.hasOwn(toolLabels, row.tool) ? toolLabels[row.tool] : "Tool call");
@@ -28,7 +28,7 @@ function eventLabel(row: ActivityRow, t: StudioText): string {
     case "proposal.saved": return t("Proposal saved for review");
     case "turn.completed": return t("Creator run finished");
     case "turn.failed": return t("Creator run did not succeed");
-    default: return t("Creator outcome is not yet confirmed");
+    default: return t("Creator outcome could not yet be confirmed");
   }
 }
 
@@ -54,14 +54,19 @@ export function CreatorActivity({ target, pending }: { target: CreatorActivityTa
       if (connection.current === source) setFeed(old => old?.target === target ? fn(old) : old);
     };
     source.onopen = () => update(old => ({ ...old, status: "live" }));
-    source.onerror = () => update(old => ({ ...old, status: "interrupted" }));
+    source.onerror = () => update(old => old.status === "complete" ? old :
+      { ...old, status: source.readyState === EventSource.CLOSED ? "incomplete" : "interrupted" });
+    source.addEventListener("activity-end", () => {
+      source.close();
+      update(old => old.status === "complete" ? old : { ...old, status: "incomplete" });
+    });
     source.addEventListener("activity", (event: MessageEvent<string>) => {
       let row: ActivityRow;
       try { row = JSON.parse(event.data); } catch { return; }
       if (!row || !kinds.has(row.kind) || (row.tool !== undefined && typeof row.tool !== "string") || !Number.isInteger(row.sequence) || row.sequence < 1 || row.sequence > 256) return;
       const done = terminal.has(row.kind);
       update(old => row.sequence <= (old.rows.at(-1)?.sequence ?? 0) ? old :
-        { ...old, rows: [...old.rows, row], status: done ? "closed" : "live" });
+        { ...old, rows: [...old.rows, row], status: done ? "complete" : "live" });
       if (done) source.close();
     });
     return () => {
@@ -76,9 +81,9 @@ export function CreatorActivity({ target, pending }: { target: CreatorActivityTa
     // The POST is authoritative. Leave a brief window to receive any
     // final observation, then stop reconnecting even if none exists (replay).
     const timer = window.setTimeout(() => {
-      if (connection.current !== source || source.readyState === EventSource.CLOSED) return;
+      if (connection.current !== source) return;
       source.close();
-      setFeed(old => old?.target === target ? { ...old, status: "closed" } : old);
+      setFeed(old => old?.target === target && old.status !== "complete" ? { ...old, status: "incomplete" } : old);
     }, 2000);
     return () => window.clearTimeout(timer);
   }, [pending, target]);
@@ -102,8 +107,10 @@ export function CreatorActivity({ target, pending }: { target: CreatorActivityTa
       <header><h3>{t("Run activity")}</h3>
         <button type="button" className="ed-button" aria-label={t("Close run activity")} onClick={collapse}><X size={15} /></button>
       </header>
-      {current?.status === "interrupted" && pending && <p className="ed-status" role="status">{t("Activity connection interrupted. The creator request is unchanged.")}</p>}
-      {(!current?.rows.length) ? <p className="ed-status">{t(pending ? "Waiting for activity…" : "No activity for this turn.")}</p>
+      {current?.status === "interrupted" && <p className="ed-status" role="status">{t("Activity connection interrupted. The creator request is unchanged.")}</p>}
+      {current?.status === "incomplete" && <p className="ed-status" role="status">{t("Activity ended without a confirmed result. See the chat for the request outcome.")}</p>}
+      {(!current?.rows.length) ? (current?.status === "incomplete" ? null :
+        <p className="ed-status">{t(pending ? "Waiting for activity…" : "No activity for this turn.")}</p>)
         : <ol aria-label={t("Run timeline")} tabIndex={0} ref={list} onScroll={event => {
             const el = event.currentTarget;
             follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 24;

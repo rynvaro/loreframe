@@ -26,12 +26,13 @@ const maxCreatorActivityEvents = 256
 // independent of the session admission gate, so a reader can watch a busy
 // session without extending its lifetime or causing session_busy.
 type creatorActivitySlot struct {
-	mu        sync.Mutex
-	requestID string
-	rows      []CreatorActivityEvent
-	changed   chan struct{}
-	done      bool
-	closed    bool
+	mu              sync.Mutex
+	requestID       string
+	rows            []CreatorActivityEvent
+	changed         chan struct{}
+	done            bool
+	awaitingOutcome bool
+	closed          bool
 }
 
 func (s *creatorActivitySlot) signal() {
@@ -44,7 +45,7 @@ func (s *creatorActivitySlot) signal() {
 func (s *creatorActivitySlot) start(requestID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.requestID, s.rows, s.done = requestID, nil, false
+	s.requestID, s.rows, s.done, s.awaitingOutcome = requestID, nil, false, false
 	s.append("turn.started", "")
 }
 
@@ -56,15 +57,15 @@ func (s *creatorActivitySlot) append(kind, tool string) {
 func (s *creatorActivitySlot) record(requestID, kind, tool string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.requestID != requestID || s.done {
+	if s.closed || s.requestID != requestID || s.done || s.awaitingOutcome {
 		return
 	}
-	// Reserve space for a gap notice and the host's terminal event.
-	if len(s.rows) == maxCreatorActivityEvents-2 {
+	// Reserve space for a gap notice, an uncertain outcome and a confirmed outcome.
+	if len(s.rows) == maxCreatorActivityEvents-3 {
 		s.append("activity.incomplete", "")
 		return
 	}
-	if len(s.rows) < maxCreatorActivityEvents-2 {
+	if len(s.rows) < maxCreatorActivityEvents-3 {
 		s.append(kind, tool)
 	}
 }
@@ -75,10 +76,16 @@ func (s *creatorActivitySlot) finish(requestID string, out *CreatorOutcome, pend
 	if s.closed || s.requestID != requestID || s.done {
 		return
 	}
+	if pending {
+		if !s.awaitingOutcome {
+			s.awaitingOutcome = true
+			s.append("turn.unavailable", "")
+		}
+		return
+	}
 	s.done = true
+	s.awaitingOutcome = false
 	switch {
-	case pending:
-		s.append("turn.unavailable", "")
 	case err != nil || out == nil || out.RunStatus != domain.RunStatusCompleted || out.Kind == CreatorOutcomeNoValidCandidate:
 		s.append("turn.failed", "")
 	case out.Kind == CreatorOutcomeProposalSaved:
@@ -111,6 +118,11 @@ func (m *CreatorSessions) ReadActivity(sessionID, requestID string, after int) (
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil, nil, true, creatorError("session_not_found", "creator session does not exist", domain.RunRef{}, "")
+	}
+	// A positive cursor proves this observer has already seen its turn.
+	// Do not keep it waiting for a turn that is no longer retained.
+	if s.requestID != requestID && after > 0 {
+		return nil, nil, true, nil
 	}
 	if s.changed == nil {
 		s.changed = make(chan struct{})
@@ -179,6 +191,7 @@ func observeCreatorActivity(handle axiom.RunHandle, slot *creatorActivitySlot, r
 		case <-done:
 			cancel()
 		case <-timer.C:
+			slot.record(requestID, "activity.incomplete", "")
 			cancel()
 			<-done
 		}
