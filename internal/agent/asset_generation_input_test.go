@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -99,5 +101,79 @@ func TestGenerationInputBoundBeforeAdmissionAndExactProviderEncoding(t *testing.
 	}
 	if err := json.Unmarshal([]byte(actual), &decoded); err != nil || decoded.Brief != intent.Brief || !slices.Equal(decoded.Names, names) {
 		t.Fatal("model input truncated or changed the confirmed user data", err)
+	}
+}
+
+func TestSVGDiagnosticsSeparateModelValidationAndRegistration(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		geometry string
+		enabled  bool
+		want     []string
+	}{
+		{"saved", "[0,0,8,8]", true, []string{"outcome=committed", "failure=none", "model_steps=2", "tool_steps=1", "validation_calls=1", "validation_failures=0", "registration_calls=1", "registration_failures=0"}},
+		{"invalid", "[0,0,99,99]", true, []string{"outcome=pending", "failure=no_valid_drawing", "model_steps=2", "tool_steps=1", "validation_calls=1", "validation_failures=1", "registration_calls=0", "publish_failures=1"}},
+		{"disabled", "[0,0,8,8]", false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+			defer cancel()
+			f := newDiscoveryFixture(t, ctx)
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				var request wireRequest
+				if json.NewDecoder(req.Body).Decode(&request) != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				reply := sseTextAnswer("private-provider-reply")
+				if !request.hasToolMessage() {
+					reply = sseToolCallAnswer("private-tool-id", ToolGenerateAsset,
+						`{"groups":[{"name":"private-group","shapes":[{"kind":"rect","color":"#112233","values":`+tc.geometry+`}]}]}`)
+				}
+				_, _ = w.Write([]byte(reply))
+			}))
+			t.Cleanup(provider.Close)
+			rt := testRuntime(t, &fixtureServer{server: provider}, false)
+			var output bytes.Buffer
+			generator := assets.NewGenerator(f.library, rt.GenerateVector, nil, nil)
+			if tc.enabled {
+				generator.WithDiagnosticLogger(log.New(&output, "", 0))
+			}
+			intent := assets.GenerationIntent{Brief: "private-brief", Constraints: assets.GenerationConstraints{
+				Width: 16, Height: 16, AnchorNames: []string{"private-group"},
+				Metadata: assets.Metadata{Name: "private-name", Role: "background"},
+			}}
+			got, err := generator.Generate(ctx, "", "", "test-svg", intent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Outcome.State == "committed" {
+				// A replay is not a second model attempt and must not log one.
+				if _, err = generator.Generate(ctx, "", "", "test-svg", intent); err != nil {
+					t.Fatal(err)
+				}
+			}
+			line := output.String()
+			if !tc.enabled {
+				if line != "" {
+					t.Fatalf("logged with diagnostics disabled: %q", line)
+				}
+				return
+			}
+			if strings.Count(line, "\n") != 1 || !strings.HasPrefix(line, "SVG_DIAG operation=test-svg attempt=1 ") {
+				t.Fatalf("expected exactly one correlated summary: %q", line)
+			}
+			for _, token := range tc.want {
+				if !strings.Contains(line, token) {
+					t.Errorf("missing %q from %q", token, line)
+				}
+			}
+			for _, secret := range []string{"private-", "#112233", tc.geometry} {
+				if strings.Contains(line, secret) {
+					t.Errorf("diagnostic leaked %q", secret)
+				}
+			}
+		})
 	}
 }

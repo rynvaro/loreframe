@@ -96,6 +96,16 @@ func (r *Runtime) GenerateVector(ctx context.Context, intent assets.GenerationIn
 	if err != nil {
 		return err
 	}
+	if observe := assets.SVGRunObserver(ctx); observe != nil {
+		defer func() {
+			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
+			defer cancel()
+			snapshot, err := kernel.GetRun(readCtx, handle.Ref())
+			if err == nil {
+				observe(vectorRunMetrics(snapshot.Steps))
+			}
+		}()
+	}
 	result, err := WaitTerminal(ctx, handle)
 	if err != nil {
 		handle.Cancel()
@@ -108,6 +118,30 @@ func (r *Runtime) GenerateVector(ctx context.Context, intent assets.GenerationIn
 		return vectorRunFailure(result.Failure)
 	}
 	return nil
+}
+
+func vectorRunMetrics(steps []domain.Step) assets.SVGRunMetrics {
+	var metrics assets.SVGRunMetrics
+	for _, step := range steps {
+		switch step.Kind {
+		case domain.StepKindModel:
+			metrics.ModelSteps++
+			if step.Failure != nil {
+				metrics.ModelFailures++
+			}
+			if !step.StartedAt.IsZero() && step.EndedAt.After(step.StartedAt) {
+				elapsed := step.EndedAt.Sub(step.StartedAt)
+				metrics.ModelTime += elapsed
+				metrics.SlowestModel = max(metrics.SlowestModel, elapsed)
+			}
+		case domain.StepKindTool:
+			metrics.ToolSteps++
+			if step.Failure != nil {
+				metrics.ToolFailures++
+			}
+		}
+	}
+	return metrics
 }
 
 func vectorRunFailure(failure *domain.RunError) error {

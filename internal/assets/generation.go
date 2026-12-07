@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -85,12 +86,13 @@ type VectorProducer func(context.Context, GenerationIntent, VectorPublisher) err
 type AuthorizeGenerationSession func(workID, sessionID string, action func() error) error
 
 type Generator struct {
-	lib        *Library
-	produce    VectorProducer
-	authorize  AuthorizeGenerationSession
-	acquireRun func() (release func(), ok bool)
-	mu         sync.Mutex
-	active     map[string]*generationAttempt
+	lib              *Library
+	produce          VectorProducer
+	authorize        AuthorizeGenerationSession
+	acquireRun       func() (release func(), ok bool)
+	mu               sync.Mutex
+	active           map[string]*generationAttempt
+	diagnosticLogger *log.Logger
 }
 
 type generationAttempt struct {
@@ -100,6 +102,7 @@ type generationAttempt struct {
 	id, work, session string
 	intent            GenerationIntent
 	fingerprint       string
+	number            int
 }
 
 type generationRow struct {
@@ -275,7 +278,7 @@ func (g *Generator) begin(ctx context.Context, workID, sessionID, id string, int
 	}
 	runCtx, cancel := context.WithTimeout(ctx, generationTimeout)
 	attempt := &generationAttempt{ctx: runCtx, cancel: cancel, release: release, id: id,
-		work: workID, session: sessionID, intent: intent, fingerprint: fingerprint}
+		work: workID, session: sessionID, intent: intent, fingerprint: fingerprint, number: row.attempts + 1}
 	g.active[id] = attempt
 	return GenerationStatus{}, attempt, nil
 }
@@ -310,8 +313,18 @@ func (g *Generator) Generate(ctx context.Context, workID, sessionID, id string, 
 	}
 	defer attempt.cancel()
 	defer attempt.release()
-	produceErr := g.produce(attempt.ctx, intent, func(toolCtx context.Context, drawing VectorDrawing) (Detail, error) {
-		return g.publish(toolCtx, attempt, drawing)
+	producerCtx := attempt.ctx
+	var diagnostic *svgDiagnostic
+	if g.diagnosticLogger != nil {
+		start := time.Now()
+		diagnostic = &svgDiagnostic{}
+		producerCtx = context.WithValue(producerCtx, svgDiagnosticKey{}, diagnostic)
+		defer func() { diagnostic.log(g.diagnosticLogger, id, attempt.number, start, status, err) }()
+	}
+	produceErr := g.produce(producerCtx, intent, func(toolCtx context.Context, drawing VectorDrawing) (Detail, error) {
+		detail, publishErr := g.publish(toolCtx, attempt, drawing, diagnostic)
+		diagnostic.recordPublish(publishErr)
+		return detail, publishErr
 	})
 	// Do not infer publication from a provider outcome or disconnect.
 	// Associate transient diagnostics with this attempt before another
@@ -337,7 +350,7 @@ func (g *Generator) Generate(ctx context.Context, workID, sessionID, id string, 
 	return status, err
 }
 
-func (g *Generator) publish(ctx context.Context, attempt *generationAttempt, drawing VectorDrawing) (Detail, error) {
+func (g *Generator) publish(ctx context.Context, attempt *generationAttempt, drawing VectorDrawing, diagnostic *svgDiagnostic) (Detail, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.active[attempt.id] != attempt || attempt.ctx.Err() != nil || ctx.Err() != nil {
@@ -360,13 +373,16 @@ func (g *Generator) publish(ctx context.Context, attempt *generationAttempt, dra
 		return rec.Detail, err
 	}
 	spec := attempt.intent.Constraints
+	start := time.Now()
 	data, anchors, err := CompileVector(spec, drawing)
+	diagnostic.recordPhase(false, start, err)
 	if err != nil {
 		return Detail{}, err
 	}
 	meta := spec.Metadata
 	meta.Anchors = anchors
 	var item Detail
+	start = time.Now()
 	err = g.withSession(attempt.work, attempt.session, func() error {
 		var err error
 		if attempt.ctx.Err() != nil {
@@ -383,6 +399,7 @@ func (g *Generator) publish(ctx context.Context, attempt *generationAttempt, dra
 		}
 		return nil
 	})
+	diagnostic.recordPhase(true, start, err)
 	return item, err
 }
 

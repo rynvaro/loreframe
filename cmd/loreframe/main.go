@@ -61,6 +61,8 @@ type Config struct {
 	// CreatorDiagnostics enables one bounded local summary per reconciled
 	// creator Run. It does not capture provider request or response bodies.
 	CreatorDiagnostics bool
+	// SVGDiagnostics enables timing and outcome summaries for SVG attempts.
+	SVGDiagnostics bool
 }
 
 // LoadConfig reads configuration from the environment using getenv.
@@ -89,6 +91,9 @@ func LoadConfig(getenv func(string) string) Config {
 	}
 	if v := getenv("LOREFRAME_CREATOR_DIAGNOSTICS"); v == "1" || v == "true" {
 		cfg.CreatorDiagnostics = true
+	}
+	if v := getenv("LOREFRAME_SVG_DIAGNOSTICS"); v == "1" || v == "true" {
+		cfg.SVGDiagnostics = true
 	}
 	if v := getenv("LLM_BASE_URL"); v != "" {
 		cfg.LLMBaseURL = v
@@ -256,13 +261,17 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		_ = listener.Close()
 		return err
 	}
+	generator := assets.NewGenerator(library, produce, authorize, gate.TryAcquireRun)
+	if cfg.SVGDiagnostics {
+		generator.WithDiagnosticLogger(logger)
+	}
 	apiServer := httpapi.NewServerWithOptions(svc, catalog, store.DB(), hosts, httpapi.ServerOptions{
 		Player:          playerSvc,
 		Creators:        creators,
 		Traces:          traces,
 		DebugTrace:      cfg.DebugTrace,
 		Library:         library,
-		Generator:       assets.NewGenerator(library, produce, authorize, gate.TryAcquireRun),
+		Generator:       generator,
 		WebDir:          cfg.WebDir,
 		Drafts:          store,
 		DraftGeneration: storydraft.NewGenerationService(store, draftPrepare, gate.TryAcquireRun),

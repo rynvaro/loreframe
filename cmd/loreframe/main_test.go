@@ -65,8 +65,8 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if cfg.LLMModel != "" || cfg.LLMAPIKey != "" {
 		t.Errorf("model/key should default to empty, got %q/%q", cfg.LLMModel, cfg.LLMAPIKey)
 	}
-	if cfg.CreatorDiagnostics {
-		t.Error("CreatorDiagnostics should default to false")
+	if cfg.CreatorDiagnostics || cfg.SVGDiagnostics {
+		t.Error("diagnostics should default to false")
 	}
 }
 
@@ -77,6 +77,7 @@ func TestLoadConfigFromEnv(t *testing.T) {
 		"LOREFRAME_WEB_DIR":             "/tmp/web",
 		"LOREFRAME_DEBUG_TRACE":         "true",
 		"LOREFRAME_CREATOR_DIAGNOSTICS": "1",
+		"LOREFRAME_SVG_DIAGNOSTICS":     "1",
 		"LLM_BASE_URL":                  "http://localhost:8081/v1",
 		"LLM_MODEL":                     "test-model",
 		"LLM_API_KEY":                   "test-key",
@@ -94,8 +95,8 @@ func TestLoadConfigFromEnv(t *testing.T) {
 	if !cfg.DebugTrace {
 		t.Error("DebugTrace = false, want true")
 	}
-	if !cfg.CreatorDiagnostics {
-		t.Error("CreatorDiagnostics = false, want true")
+	if !cfg.CreatorDiagnostics || !cfg.SVGDiagnostics {
+		t.Error("diagnostics were not enabled by the environment")
 	}
 	if cfg.LLMBaseURL != "http://localhost:8081/v1" {
 		t.Errorf("LLMBaseURL = %q, want %q", cfg.LLMBaseURL, "http://localhost:8081/v1")
