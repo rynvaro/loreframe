@@ -18,7 +18,8 @@ import (
 )
 
 func TestStoryInitializerStagesOnlyTheFinalSuccessfulAttempt(t *testing.T) {
-	const base = `{"title":"海边","characterName":"Ava","characterPersona":"Guide","opening":"Welcome"`
+	const brief = "请用英语创建一个海边故事。"
+	const base = `{"title":"Seaside","characterName":"Ava","characterPersona":"Guide","opening":"Welcome"`
 	for _, tc := range []struct {
 		name    string
 		include bool
@@ -48,10 +49,28 @@ func TestStoryInitializerStagesOnlyTheFinalSuccessfulAttempt(t *testing.T) {
 				if !refSeen.Load() || req.Max != initializerOutputTokens || len(req.Tools) != 1 || req.Tools[0].Function.Name != ToolStageStoryDraft {
 					t.Errorf("bad request or run fence: %+v", req)
 				}
+				if n == 1 {
+					var messages []wireMessage
+					for _, msg := range req.Messages {
+						messages = append(messages, wireMessage{Role: msg.Role, Content: msg.Content})
+					}
+					assertWireLanguageGuidance(t, messages,
+						"explicitly requested story language", "language of the author's brief or request",
+						"language of the author's request for replies")
+					if tc.include {
+						assertWireLanguageGuidance(t, messages, "literal names and phrases players are likely to type", "setting text in the intended story language")
+					} else {
+						assertWireLanguageGuidance(t, messages, "Do not return initialWorldbook")
+					}
+					var input struct{ Brief string }
+					if err := json.Unmarshal([]byte(wireRequest{Messages: messages}.lastUserText()), &input); err != nil || input.Brief != brief {
+						t.Errorf("initializer did not preserve the brief: %+v, %v", input, err)
+					}
+				}
 				w.Header().Set("Content-Type", "text/event-stream")
 				args := base + "}"
 				if tc.include {
-					args = base + `,"initialWorldbook":[{"keywords":["海边"],"content":"Low tide reveals a hidden door."}]}`
+					args = base + `,"initialWorldbook":[{"keywords":["old pier"],"content":"Low tide reveals a hidden door."}]}`
 				}
 				switch {
 				case n == 1 && tc.repair:
@@ -72,7 +91,7 @@ func TestStoryInitializerStagesOnlyTheFinalSuccessfulAttempt(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx := context.Background()
-			produce, err := init.Prepare(ctx, storydraft.Intent{Brief: "海边", ExpectedVersion: 2, IncludeInitialWorldbook: tc.include})
+			produce, err := init.Prepare(ctx, storydraft.Intent{Brief: brief, ExpectedVersion: 2, IncludeInitialWorldbook: tc.include})
 			if err != nil || calls.Load() != 0 {
 				t.Fatalf("preflight called provider: %d %v", calls.Load(), err)
 			}
@@ -93,7 +112,7 @@ func TestStoryInitializerStagesOnlyTheFinalSuccessfulAttempt(t *testing.T) {
 			if tc.repair {
 				wantCalls = 3
 			}
-			if err != nil || got.Title != "海边" || got.Opening != "Welcome" || (len(got.InitialWorldbook) == 1) != tc.include || calls.Load() != wantCalls {
+			if err != nil || got.Title != "Seaside" || got.Opening != "Welcome" || (len(got.InitialWorldbook) == 1) != tc.include || calls.Load() != wantCalls {
 				t.Fatalf("staged %+v calls=%d: %v", got, calls.Load(), err)
 			}
 		})

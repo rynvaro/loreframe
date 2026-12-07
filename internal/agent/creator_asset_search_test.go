@@ -82,6 +82,7 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 	amber := f.work(t, ctx, "Amber")
 	blue := f.work(t, ctx, "Blue")
 	const category = "evening sitting room"
+	const findRooms = "找一张暖色客厅的背景，我还没选风格。"
 	warm := f.upload(t, ctx, amber.WorkID, "Amber-lantern", category, "Warm illustration")
 	pixel := f.upload(t, ctx, "", "Pixel-lantern", category, "Pixel art")
 	hidden := f.upload(t, ctx, blue.WorkID, "Foreign-ink", category, "Ink wash")
@@ -134,7 +135,17 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 				reply = sseTextAnswer("No match. Upload an image to continue.")
 			}
 		default:
+			if !strings.HasPrefix(req.lastUserText(), findRooms+"\n\n[Host data") {
+				t.Errorf("expected original author request on wire; got %q", req.lastUserText())
+			}
 			if len(results) == 0 {
+				assertWireLanguageGuidance(t, req.Messages,
+					"language of the author's request for replies",
+					"explicitly requested story language",
+					"Preserve existing names, terminology, IDs")
+				assertWireToolGuidance(t, req.Tools, ToolSearchAssets, "Prefer terms in the author's language", "consider a synonym, translation or broader filters")
+				assertWireToolGuidance(t, req.Tools, ToolListResources, "not translations", "bounded unfiltered lookup")
+				assertWireToolGuidance(t, req.Tools, ToolProposeChanges, "phrases players are likely to type", "Preserve the existing keyword array")
 				reply = sseToolCallAnswer("find-rooms", ToolSearchAssets,
 					fmt.Sprintf(`{"q":"暖色客厅","role":"background","category":%q}`, category))
 			} else {
@@ -184,7 +195,7 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 		return res, tools
 	}
 	query := CreatorMessageRequest{SessionID: session, RequestID: "find-rooms", WorkID: amber.WorkID,
-		BaseRevisionID: amber.ID, Input: "Find a sitting room; I have not picked a style yet."}
+		BaseRevisionID: amber.ID, Input: findRooms}
 	out, results := send(query)
 	if out.Kind != CreatorOutcomeAnswer || out.Proposal != nil || out.Reply != "Choose Warm illustration or Pixel art." {
 		t.Fatalf("clarification changed work or missed choices: %+v", out)
