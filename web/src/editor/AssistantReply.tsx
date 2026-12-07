@@ -3,11 +3,12 @@ import { useStudioText } from "./studio-copy";
 
 export function AssistantReply({ text }: { text: string }) {
   const t = useStudioText();
-  // Split on Unicode code points so the short excerpt never cuts a surrogate pair.
-  const characters = Array.from(text);
-  if (characters.length <= 360 && text.split("\n").length <= 7) {
+  if (Array.from(text).length <= 360 && text.split("\n").length <= 7) {
     return <AssistantMarkdown text={text} />;
   }
+  // Condense blank lines in the plain excerpt only. The full Markdown,
+  // including the indentation and empty lines inside code, is unchanged.
+  const characters = Array.from(text.replace(/(?:\r?\n[ \t]*){2,}/g, "\n").trim());
   const excerpt = characters.slice(0, 260).join("").trimEnd();
   return <details className="studio-folded-reply">
     <summary>

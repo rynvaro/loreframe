@@ -209,7 +209,12 @@ test("keeps each proposal with its reply and the newest history below the unchan
     const response = await route.fetch();
     const body = await response.json();
     if (body.outcome === "proposal_saved") {
-      body.reply = `This is the proposed scene.\n\n${"An extended explanation of the reading room. ".repeat(25)}\n\n${longTail}`;
+      body.reply = [
+        "### 当前内容总览", "", "", "", "这是一个场景提案。", "", "", "",
+        "> 这是一条补充说明。", "", "", "", "- 第一项", "", "- 第二项", "", "",
+        "```text", "alpha", "", "  beta", "```", "", "",
+        "An extended explanation of the reading room. ".repeat(40), "", longTail,
+      ].join("\n");
     }
     await route.fulfill({ response, json: body });
   }, { times: 1 });
@@ -228,6 +233,23 @@ test("keeps each proposal with its reply and the newest history below the unchan
   await expect(firstReply.getByText(longTail)).toBeHidden();
   await firstReply.getByText("Expand full reply", { exact: true }).click();
   await expect(firstReply.getByText(longTail)).toBeVisible();
+  const markdown = firstReply.locator(".studio-markdown");
+  await expect(markdown.getByRole("heading", { name: "当前内容总览" })).toBeVisible();
+  const spacing = await markdown.evaluate(node => {
+    const blocks = [...node.children].slice(0, 5);
+    const gaps = blocks.slice(1).map((block, i) =>
+      block.getBoundingClientRect().top - blocks[i].getBoundingClientRect().bottom);
+    const code = node.querySelector("pre")!;
+    return { gaps, code: code.textContent, whitespace: getComputedStyle(code).whiteSpace };
+  });
+  expect(spacing.gaps).toHaveLength(4);
+  for (const gap of spacing.gaps) {
+    expect(gap).toBeGreaterThan(0);
+    expect(gap).toBeLessThan(18);
+  }
+  expect(spacing.whitespace).toBe("pre");
+  expect(spacing.code).toBe("alpha\n\n  beta\n");
+  await expect(log.locator(".ed-chat-message-user .studio-message-plain")).toHaveCSS("white-space", "pre-wrap");
   await log.evaluate(el => { el.scrollTop = 0; });
   await log.hover({ position: { x: 12, y: 100 } });
   await page.mouse.wheel(0, 360);

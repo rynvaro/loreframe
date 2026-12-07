@@ -132,8 +132,21 @@
 .studio-thread .ed-chat-message-system { align-self: center; max-width: 94%; }
 .studio-markdown, .studio-message-plain { overflow-wrap: anywhere; }
 .studio-message-plain { white-space: pre-wrap; }
-.studio-markdown p { margin: .35em 0; }
-.studio-markdown pre { overflow-x: auto; max-width: 100%; background: var(--lf-surface-muted); padding: .4rem; }
+/* The bubble preserves plain text newlines; Markdown already has block
+ * elements, so its separator newlines must not become visible lines. */
+.studio-markdown { white-space: normal; }
+.studio-copilot .studio-markdown :where(p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol, pre, hr) { margin: 0; }
+.studio-copilot .studio-markdown :where(h1, h2, h3, h4, h5, h6) { font-size: 1em; line-height: inherit; font-weight: 700; }
+.studio-copilot .studio-markdown :where(p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol, pre, hr) +
+  :where(p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol, pre, hr) { margin-block-start: .45em; }
+.studio-copilot .studio-markdown :where(ul, ol) { padding-inline-start: 1.4em; }
+.studio-markdown li + li { margin-block-start: .15em; }
+.studio-markdown blockquote { border-inline-start: 2px solid var(--studio-chat-assistant-border); padding-inline-start: .65em; }
+.studio-markdown pre {
+  white-space: pre; overflow-wrap: normal; word-break: normal; overflow-x: auto; max-width: 100%;
+  background: var(--lf-surface-muted); padding: .4rem;
+}
+.studio-folded-reply[open] .studio-markdown { margin-block-start: .4em; }
 .studio-markdown a { color: var(--studio-accent); }
 .studio-proposal-card {
   display: grid;
