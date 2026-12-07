@@ -89,8 +89,20 @@ test("the Chinese forest request reviews and saves without including sentence pu
   let posts = 0;
   page.on("request", req => { if (req.method() === "POST" && req.url().endsWith("/generations")) posts++; });
   const review = panel.getByRole("button", { name: "检查生成请求", exact: true });
-
+  const width = panel.getByLabel("画布宽度");
+  await width.fill("0");
   await marks.fill("树木，花朵，石板 路。");
+  await review.click();
+  await expect(width).toBeFocused();
+  await expect(width).toHaveAccessibleDescription("画布宽度必须是 1–1600 之间的整数（像素）。");
+  await expect(width).toHaveCSS("border-top-color", "rgb(179, 38, 30)");
+  const widthError = panel.getByRole("alert").filter({ hasText: "画布宽度" });
+  await expect(widthError).toHaveCSS("color", "rgb(179, 38, 30)");
+  await expect(panel.getByRole("alert").filter({ hasText: "石板 路" })).toBeVisible();
+  expect(posts).toBe(0);
+
+  await width.fill("640");
+  await expect(widthError).toHaveCount(0);
   await review.click();
   await expect(marks).toBeFocused();
   await expect(marks).toHaveAttribute("aria-invalid", "true");

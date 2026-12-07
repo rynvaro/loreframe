@@ -24,6 +24,7 @@ const safeId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const safeAnchor = /^[\p{L}\p{Nd}][\p{L}\p{Nd}\p{M}_-]{0,63}$/u;
 type FormProblem =
   | { field: "name" | "brief"; code: "empty" }
+  | { field: "width" | "height"; code: "dimension" }
   | { field: "tags" | "aliases" | "marks"; code: "limit" }
   | { field: "marks"; code: "invalid" | "duplicate"; name: string };
 
@@ -51,7 +52,7 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
   const [operation, setOperation] = useState<Operation | null>(null);
   const [view, setView] = useState<View | null>(null);
   const inputId = useId();
-  const [formProblem, setFormProblem] = useState<FormProblem | null>(null);
+  const [formProblems, setFormProblems] = useState<FormProblem[]>([]);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [posting, setPosting] = useState(false);
   const [retryExhausted, setRetryExhausted] = useState(false);
@@ -94,23 +95,29 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     const aliases = splitList(raw("aliases"));
     const invalidMark = anchorNames.find(name => !safeAnchor.test(name));
     const duplicateMark = anchorNames.find((name, index) => anchorNames.indexOf(name) < index);
-    const problem: FormProblem | null = !text("name") ? { field: "name", code: "empty" }
-      : !brief.trim() ? { field: "brief", code: "empty" }
-      : anchorNames.length > 16 ? { field: "marks", code: "limit" }
-      : invalidMark ? { field: "marks", code: "invalid", name: invalidMark }
-      : duplicateMark ? { field: "marks", code: "duplicate", name: duplicateMark }
-      : tags.length > 12 || tags.some(tag => Array.from(tag).length > 64) ? { field: "tags", code: "limit" }
-      : aliases.length > 12 || aliases.some(alias => Array.from(alias).length > 64) ? { field: "aliases", code: "limit" }
-      : null;
-    setFormProblem(problem);
-    if (problem) {
-      const control = event.currentTarget.elements.namedItem(problem.field);
+    const width = Number(raw("width"));
+    const height = Number(raw("height"));
+    const validSide = (side: number) => Number.isInteger(side) && side >= 1 && side <= 1600;
+    const problems: FormProblem[] = [];
+    if (!text("name")) problems.push({ field: "name", code: "empty" });
+    if (!validSide(width)) problems.push({ field: "width", code: "dimension" });
+    if (!validSide(height)) problems.push({ field: "height", code: "dimension" });
+    if (tags.length > 12 || tags.some(tag => Array.from(tag).length > 64)) problems.push({ field: "tags", code: "limit" });
+    if (aliases.length > 12 || aliases.some(alias => Array.from(alias).length > 64)) problems.push({ field: "aliases", code: "limit" });
+    if (anchorNames.length > 16) problems.push({ field: "marks", code: "limit" });
+    else if (invalidMark) problems.push({ field: "marks", code: "invalid", name: invalidMark });
+    else if (duplicateMark) problems.push({ field: "marks", code: "duplicate", name: duplicateMark });
+    if (!brief.trim()) problems.push({ field: "brief", code: "empty" });
+    setFormProblems(problems);
+    const first = problems[0];
+    if (first) {
+      const control = event.currentTarget.elements.namedItem(first.field);
       if (control instanceof HTMLElement) control.focus();
       return;
     }
     setView(null);
     setRefusal(null);
-    setReview({ brief, constraints: { width: Number(raw("width")), height: Number(raw("height")),
+    setReview({ brief, constraints: { width, height,
       anchorNames, metadata: { name: text("name"), role: text("role"), category: text("category"),
         style: text("style"), description: text("description"), tags, aliases } } });
     lock(true);
@@ -230,30 +237,41 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     }
   }
 
-  const problemText = !formProblem ? null : formProblem.code === "empty"
-    ? (formProblem.field === "name" ? copy.nameRequired : copy.briefRequired)
-    : formProblem.code === "limit" ? (formProblem.field === "marks" ? copy.markLimit : copy.listLimit)
-    : formProblem.code === "duplicate" ? copy.markDuplicate(formProblem.name) : copy.markInvalid(formProblem.name);
-  const fieldError = (name: FormProblem["field"]) => formProblem?.field === name;
+  function problemText(problem: FormProblem) {
+    switch (problem.code) {
+      case "empty": return problem.field === "name" ? copy.nameRequired : copy.briefRequired;
+      case "dimension": return copy.dimensionInvalid(problem.field === "width" ? copy.width : copy.height);
+      case "limit": return problem.field === "marks" ? copy.markLimit : copy.listLimit;
+      case "duplicate": return copy.markDuplicate(problem.name);
+      case "invalid": return copy.markInvalid(problem.name);
+    }
+  }
+  const errorId = (name: FormProblem["field"]) => `${inputId}-${name}-error`;
+  const problemFor = (name: FormProblem["field"]) => formProblems.find(problem => problem.field === name);
   const inputStatus = (name: FormProblem["field"], helpId?: string) => ({
-    "aria-invalid": fieldError(name) || undefined,
-    "aria-describedby": [helpId, fieldError(name) ? `${inputId}-error` : undefined].filter(Boolean).join(" ") || undefined,
+    "aria-invalid": !!problemFor(name) || undefined,
+    "aria-describedby": [helpId, problemFor(name) ? errorId(name) : undefined].filter(Boolean).join(" ") || undefined,
   });
-  const errorFor = (name: FormProblem["field"]) => fieldError(name) &&
-    <small id={`${inputId}-error`} className="ed-status ed-status-error" role="alert">{problemText}</small>;
+  const errorFor = (name: FormProblem["field"]) => {
+    const problem = problemFor(name);
+    return problem && <small id={errorId(name)} className="lf-generation-field-error ed-status-error" role="alert">
+      {problemText(problem)}
+    </small>;
+  };
   const canReset = !posting && !checking && view !== "active" && view !== "pending" && view !== "inactive" && view !== "unknown";
   const target = workId ? `${copy.story}${storyTitle ? ` (${storyTitle})` : ""}` : copy.local;
   return <section className="ed-panel lf-asset-form" aria-label={copy.generate}>
-    {!operation && <form onSubmit={prepare} hidden={!!review} onChange={event => {
-      if (formProblem && event.target === event.currentTarget.elements.namedItem(formProblem.field)) setFormProblem(null);
+    {!operation && <form className="lf-generation-form" noValidate onSubmit={prepare} hidden={!!review} onChange={event => {
+      const edited = formProblems.find(problem => event.target === event.currentTarget.elements.namedItem(problem.field));
+      if (edited) setFormProblems(previous => previous.filter(problem => problem.field !== edited.field));
     }}>
       <p>{copy.destination}: <strong>{target}</strong></p>
       <p>{copy.limits}</p>
       <div className="lf-library-fields">
         <div><label>{fields.name}<input name="name" maxLength={80} required {...inputStatus("name")} /></label>{errorFor("name")}</div>
         <label>{fields.role}<select name="role">{roles.map(role => <option value={role} key={role}>{fields[role]}</option>)}</select></label>
-        <label>{copy.width}<input name="width" type="number" min={1} max={1600} step={1} defaultValue={640} required /></label>
-        <label>{copy.height}<input name="height" type="number" min={1} max={1600} step={1} defaultValue={400} required /></label>
+        <div><label>{copy.width}<input name="width" type="number" min={1} max={1600} step={1} defaultValue={640} required {...inputStatus("width")} /></label>{errorFor("width")}</div>
+        <div><label>{copy.height}<input name="height" type="number" min={1} max={1600} step={1} defaultValue={400} required {...inputStatus("height")} /></label>{errorFor("height")}</div>
         <label>{fields.category}<input name="category" maxLength={64} /></label>
         <label>{fields.style}<input name="style" maxLength={64} /></label>
         <div><label>{fields.tags}<input name="tags" maxLength={780} {...inputStatus("tags")} /></label>{errorFor("tags")}</div>

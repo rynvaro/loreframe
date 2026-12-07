@@ -238,6 +238,8 @@
 }
 .lf-asset-form fieldset { min-inline-size: 0; border: 0; margin: 0; padding: 0; }
 .lf-asset-form label, .lf-library-fields label { display: grid; min-width: 0; gap: .25rem; }
+.lf-generation-form :is(input, textarea)[aria-invalid="true"] { border-color: var(--lf-error); }
+.lf-generation-field-error { display: block; margin-block-start: .25rem; overflow-wrap: anywhere; }
 .lf-dynamic-library :is(input, select, textarea) {
   min-width: 0;
   width: 100%;
