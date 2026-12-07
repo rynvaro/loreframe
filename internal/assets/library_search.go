@@ -205,31 +205,48 @@ func (l *Library) searchRecords(ctx context.Context, workID, collection string) 
 	return out, nil
 }
 
+// rank scores a normalized query against a record. Reverse containment is
+// supplemental: only human-readable metadata can match a longer query.
 func rank(rec libraryRecord, query string) int {
 	if query == "" {
 		return 0
 	}
-	score := 0
-	for _, name := range append([]string{rec.Name, rec.CatalogID}, rec.Aliases...) {
+	score := forwardAssetNameScore(normalized(rec.CatalogID), query)
+	for _, name := range append([]string{rec.Name}, rec.Aliases...) {
 		name = normalized(name)
-		switch {
-		case name == query:
-			score = max(score, 8)
-		case strings.HasPrefix(name, query):
-			score = max(score, 6)
-		case strings.Contains(name, query):
-			score = max(score, 4)
-		}
+		score = max(score, forwardAssetNameScore(name, query), reverseAssetScore(name, query))
 	}
 	for _, term := range append([]string{rec.Category, rec.Style}, rec.Tags...) {
-		if strings.Contains(normalized(term), query) {
+		term = normalized(term)
+		if strings.Contains(term, query) {
 			score = max(score, 3)
 		}
+		score = max(score, reverseAssetScore(term, query))
 	}
 	if strings.Contains(normalized(rec.Description), query) {
 		score = max(score, 1)
 	}
 	return score
+}
+
+func forwardAssetNameScore(name, query string) int {
+	switch {
+	case name == query:
+		return 8
+	case strings.HasPrefix(name, query):
+		return 6
+	case strings.Contains(name, query):
+		return 4
+	default:
+		return 0
+	}
+}
+
+func reverseAssetScore(field, query string) int {
+	if field != "" && strings.Contains(query, field) {
+		return 2
+	}
+	return 0
 }
 
 func facets(counts map[string]int) []Facet {

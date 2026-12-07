@@ -87,6 +87,12 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 	pixel := f.upload(t, ctx, "", "Pixel-lantern", category, "Pixel art")
 	hidden := f.upload(t, ctx, blue.WorkID, "Foreign-ink", category, "Ink wash")
 	unoffered := f.upload(t, ctx, "", "Unrelated-background", "town square", "Flat")
+	seaside, err := f.library.RegisterUpload(ctx, "", "reverse-seaside", assets.Metadata{
+		Name: "海边", Role: "background",
+	}, f.png)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req wireRequest
@@ -127,6 +133,12 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 					]}`, proposedID, warm.CatalogID))
 			default:
 				reply = sseTextAnswer("Proposed the pixel room using its door mark.")
+			}
+		case strings.HasPrefix(req.lastUserText(), "找一张海边背景"):
+			if len(results) == 0 {
+				reply = sseToolCallAnswer("expanded-seaside-query", ToolSearchAssets, `{"q":"海边沙滩","role":"background"}`)
+			} else {
+				reply = sseTextAnswer("找到了海边背景。")
 			}
 		case strings.HasPrefix(req.lastUserText(), "找一个城镇广场背景"):
 			switch len(results) {
@@ -293,6 +305,17 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 		hit.Failure != nil || json.Unmarshal([]byte(hit.Text), &found) != nil ||
 		len(found.Items) != 1 || found.Items[0].CatalogID != unoffered.CatalogID {
 		t.Fatalf("English-only catalog record was not found after the Chinese miss: %+v", results)
+	}
+
+	seasideRequest := query
+	seasideRequest.SessionID, seasideRequest.RequestID, seasideRequest.Input = otherSession, "reverse-seaside", "找一张海边背景"
+	out, results = send(seasideRequest)
+	reverseHit := results["expanded-seaside-query"]
+	var seasidePage creatorSearchPage
+	if out.Kind != CreatorOutcomeAnswer || out.Proposal != nil || len(results) != 1 ||
+		reverseHit.Failure != nil || json.Unmarshal([]byte(reverseHit.Text), &seasidePage) != nil ||
+		len(seasidePage.Items) != 1 || seasidePage.Items[0].CatalogID != seaside.CatalogID {
+		t.Fatalf("a single expanded query should find the shorter seaside name: %+v / %+v", out, results)
 	}
 
 	head, err := f.works.Work(ctx, amber.WorkID)

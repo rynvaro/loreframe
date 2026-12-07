@@ -320,3 +320,71 @@ func TestLibraryUnicodeFacetRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestBidirectionalAssetSearchUsesSharedRankAndScope(t *testing.T) {
+	_, handler := configuredAssetServer(t, filepath.Join(t.TempDir(), "reverse.db"))
+	call := func(method, route string, body []byte) *httptest.ResponseRecorder {
+		return assetCall(handler, method, route, "application/json", "", body)
+	}
+	amber := seedAssetWork(t, call, "Amber")
+	blue := seedAssetWork(t, call, "Blue")
+	amberBase := "/api/works/" + amber.WorkID + "/asset-library"
+	blueBase := "/api/works/" + blue.WorkID + "/asset-library"
+	const sharedBase = "/api/asset-library"
+	const query = "quiet bookshop exterior"
+	post := func(base, request string, meta assets.Metadata) string {
+		t.Helper()
+		raw, err := json.Marshal(meta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ct, body := makeUpload(t, request, string(raw), fixtureRaster(t, false))
+		res := assetCall(handler, "POST", base+"/uploads", ct, "", body)
+		expectAssetCode(t, res, 200, "")
+		var result uploadResult
+		decodeJSON(t, res.Body.Bytes(), &result)
+		return result.Asset.CatalogID
+	}
+	exact := post(sharedBase, "exact_bookshop", assets.Metadata{Name: query, Category: "Outdoor", Role: "background", Style: "Clear"})
+	post(sharedBase, "ignored_object", assets.Metadata{Name: "bookshop", Role: "object", Category: "Object"})
+	private := post(amberBase, "private_bookshop", assets.Metadata{Name: "bookshop", Category: "Private", Role: "background", Style: "Ink"})
+	search := func(route string) assets.SearchPage {
+		t.Helper()
+		res := call("GET", route, nil)
+		expectAssetCode(t, res, 200, "")
+		var out assets.SearchPage
+		decodeJSON(t, res.Body.Bytes(), &out)
+		return out
+	}
+	filter := "q=" + url.QueryEscape(query) + "&role=background"
+	route := blueBase + "/search?collection=available&limit=1&" + filter
+	first := search(route)
+	if len(first.Items) != 1 || first.Items[0].CatalogID != exact || first.NextCursor == "" ||
+		len(first.Facets.Roles) != 1 || first.Facets.Roles[0].Count != 2 ||
+		len(first.Facets.Categories) != 2 || first.Facets.Categories[0].Value != "bookshop" ||
+		first.Facets.Categories[1].Value != "outdoor" {
+		t.Fatalf("direct hit should rank first with only visible background facets: %+v", first)
+	}
+	second := search(route + "&cursor=" + url.QueryEscape(first.NextCursor))
+	if len(second.Items) != 1 || second.Items[0].CatalogID != "bookshop_v1" || second.NextCursor != "" {
+		t.Fatalf("bundled reverse hit should occupy the second page: %+v", second)
+	}
+	expectAssetCode(t, call("GET", strings.Replace(route, "quiet+", "other+", 1)+"&cursor="+url.QueryEscape(first.NextCursor), nil), 400, "asset_cursor_invalid")
+
+	owner := search(amberBase + "/search?collection=available&" + filter)
+	visible := map[string]bool{}
+	for _, item := range owner.Items {
+		visible[item.CatalogID] = true
+	}
+	if len(visible) != 3 || !visible[private] || !visible[exact] || !visible["bookshop_v1"] ||
+		owner.Items[0].CatalogID != exact {
+		t.Fatalf("owner scope or exact-before-reverse ranking changed: %+v", owner)
+	}
+	privatePage := search(amberBase + "/search?collection=story&" + filter + "&category=private&style=ink")
+	if len(privatePage.Items) != 1 || privatePage.Items[0].CatalogID != private {
+		t.Fatalf("exact filters excluded authorized reverse hit: %+v", privatePage)
+	}
+	if got := search(amberBase + "/search?collection=story&" + filter + "&category=private&style=dark+ink"); len(got.Items) != 0 {
+		t.Fatalf("reverse query matching loosened an exact style filter: %+v", got)
+	}
+}
