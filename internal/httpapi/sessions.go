@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"net/http"
 	"os"
@@ -77,8 +78,7 @@ var staticContentTypes = map[string]string{
 // for a Server. Player, Creators and Traces may be nil: the session
 // routes then fail fast with 500 execution_failed instead of
 // serving a half-wired session API. WebDir names the built frontend
-// directory (web/dist); an empty or absent directory disables the
-// UI while the API keeps working. DebugTrace must match the
+// directory (web/dist); otherwise WebFS can supply an embedded UI. DebugTrace must match the
 // Runtime's DebugTrace flag: it reports whether provider request
 // bodies were captured for the traces route.
 type ServerOptions struct {
@@ -87,6 +87,7 @@ type ServerOptions struct {
 	Traces          *agent.TraceStore
 	DebugTrace      bool
 	WebDir          string
+	WebFS           fs.FS
 	Library         *assets.Library
 	Generator       *assets.Generator
 	Drafts          storydraft.Repository
@@ -94,15 +95,15 @@ type ServerOptions struct {
 }
 
 // NewServerWithOptions builds a Server with the session services
-// and UI wiring. WebDir is stored only when it names an existing
-// directory; otherwise the UI is disabled.
+// and UI wiring. An explicit WebDir takes precedence over WebFS.
 func NewServerWithOptions(svc *work.WorkService, catalog *assets.Catalog, db *sql.DB, allowedHosts []string, opts ServerOptions) *Server {
 	hosts := make(map[string]bool, len(allowedHosts))
 	for _, h := range allowedHosts {
 		hosts[h] = true
 	}
-	webDir := ""
+	webDir, webFS := "", opts.WebFS
 	if opts.WebDir != "" {
+		webFS = nil
 		if info, err := os.Stat(opts.WebDir); err == nil && info.IsDir() {
 			webDir = opts.WebDir
 		}
@@ -125,16 +126,16 @@ func NewServerWithOptions(svc *work.WorkService, catalog *assets.Catalog, db *sq
 		traces:           opts.Traces,
 		debugTrace:       opts.DebugTrace,
 		webDir:           webDir,
+		webFS:            webFS,
 	}
 	s.routes()
 	return s
 }
 
 // WebEnabled reports whether the built UI is served from this
-// server (the configured directory exists). The API works either
-// way.
+// server. The API works either way.
 func (s *Server) WebEnabled() bool {
-	return s.webDir != ""
+	return s.webDir != "" || s.webFS != nil
 }
 
 // registerSessionRoutes registers the D7 session routes. It is
@@ -1045,8 +1046,8 @@ func malformedApplicationPath(decoded, escaped string) bool {
 		(path.Clean(decoded) != "/" && applicationShellPath(path.Clean(decoded)))
 }
 
-// serveStatic serves one file from the built frontend directory.
-// Only GET and HEAD are served; the path is confined to webDir; a
+// serveStatic serves one file from the built frontend.
+// Only GET and HEAD are served; the path is confined to the web root. A
 // directory and a missing file are typed 404s. Recognized UI routes
 // serve index.html. API paths never reach here. Access
 // is confined with os.Root: a symlink inside webDir pointing
@@ -1062,26 +1063,28 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 	if applicationShellPath(r.URL.EscapedPath()) {
 		rel = "index.html"
 	}
-	full := filepath.Join(s.webDir, rel)
-	if outside, err := filepath.Rel(s.webDir, full); err != nil || outside == ".." || strings.HasPrefix(outside, ".."+string(filepath.Separator)) {
+	files := s.webFS
+	if s.webDir != "" {
+		root, err := os.OpenRoot(s.webDir)
+		if err != nil {
+			s.writeError(w, newAPIError(http.StatusNotFound, CodeNotFound, "route does not exist"))
+			return
+		}
+		defer root.Close()
+		files = root.FS()
+	}
+	if files == nil || !fs.ValidPath(rel) {
 		s.writeError(w, newAPIError(http.StatusNotFound, CodeNotFound, "route does not exist"))
 		return
 	}
-	root, err := os.OpenRoot(s.webDir)
-	if err != nil {
-		s.writeError(w, newAPIError(http.StatusNotFound, CodeNotFound, "route does not exist"))
-		return
-	}
-	defer root.Close()
 	// A pre-open regular-file check avoids blocking on a FIFO
-	// open; the post-open stat on the descriptor re-checks, so
-	// the file cannot be swapped between the two.
-	info, err := root.Stat(rel)
+	// open; the post-open stat on the descriptor re-checks the file.
+	info, err := fs.Stat(files, rel)
 	if err != nil || !info.Mode().IsRegular() {
 		s.writeError(w, newAPIError(http.StatusNotFound, CodeNotFound, "route does not exist"))
 		return
 	}
-	f, err := root.Open(rel)
+	f, err := files.Open(rel)
 	if err != nil {
 		s.writeError(w, newAPIError(http.StatusNotFound, CodeNotFound, "route does not exist"))
 		return

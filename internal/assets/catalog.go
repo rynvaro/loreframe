@@ -21,8 +21,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -74,6 +76,7 @@ type manifest struct {
 // valid normalized rectangles.
 type Catalog struct {
 	root       string
+	files      fs.FS // immutable bundled files, nil for a disk catalog
 	entries    map[string]Entry
 	library    *Library
 	bundledKey [32]byte
@@ -86,6 +89,31 @@ func Load(path string) (*Catalog, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read catalog %s: %w", path, err)
 	}
+	// Canonicalize the root through symlink resolution, so the
+	// containment checks below compare against the real directory
+	// (macOS temporary roots can resolve under /private).
+	root, err := filepath.Abs(filepath.Dir(path))
+	if err != nil {
+		return nil, fmt.Errorf("resolve catalog root: %w", err)
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, fmt.Errorf("resolve catalog root: %w", err)
+	}
+	return loadCatalog(data, &Catalog{root: root})
+}
+
+// LoadEmbedded verifies a catalog from an immutable filesystem rooted at its
+// manifest directory. The manifest and SVG checks are identical to Load.
+func LoadEmbedded(files fs.FS) (*Catalog, error) {
+	data, err := readBoundedFS(files, "catalog.json", MaxCatalogBytes)
+	if err != nil {
+		return nil, fmt.Errorf("read embedded catalog: %w", err)
+	}
+	return loadCatalog(data, &Catalog{files: files})
+}
+
+func loadCatalog(data []byte, c *Catalog) (*Catalog, error) {
 	if err := work.CheckDuplicateKeys(data); err != nil {
 		return nil, err
 	}
@@ -104,18 +132,7 @@ func Load(path string) (*Catalog, error) {
 	if m.Version != CurrentCatalogVersion {
 		return nil, fmt.Errorf("unsupported catalog version %d; only %d is supported", m.Version, CurrentCatalogVersion)
 	}
-	// Canonicalize the root through symlink resolution, so the
-	// containment checks below compare against the real directory
-	// (macOS temporary roots can resolve under /private).
-	root, err := filepath.Abs(filepath.Dir(path))
-	if err != nil {
-		return nil, fmt.Errorf("resolve catalog root: %w", err)
-	}
-	root, err = filepath.EvalSymlinks(root)
-	if err != nil {
-		return nil, fmt.Errorf("resolve catalog root: %w", err)
-	}
-	c := &Catalog{root: root, entries: make(map[string]Entry, len(m.Assets))}
+	c.entries = make(map[string]Entry, len(m.Assets))
 	if _, err := rand.Read(c.bundledKey[:]); err != nil {
 		return nil, fmt.Errorf("create bundled catalog cursor key: %w", err)
 	}
@@ -178,11 +195,7 @@ func (c *Catalog) verifyEntry(id string, e Entry) error {
 	if _, err := hex.DecodeString(strings.TrimPrefix(e.Digest, "sha256:")); err != nil {
 		return fmt.Errorf("catalog asset %q: digest is not valid hex: %v", id, err)
 	}
-	full, err := c.resolvePath(e.Path)
-	if err != nil {
-		return fmt.Errorf("catalog asset %q: %w", id, err)
-	}
-	data, err := readBoundedFile(full, MaxAssetBytes)
+	data, err := c.readEntry(e.Path)
 	if err != nil {
 		return fmt.Errorf("catalog asset %q: read %s: %w", id, e.Path, err)
 	}
@@ -208,26 +221,36 @@ func (c *Catalog) verifyEntry(id string, e Entry) error {
 	return nil
 }
 
-// readBoundedFile reads a regular file through a bounded reader.
-// The size is checked with os.Stat before opening, so a non-regular
-// path (for example a named pipe, which would block the open, or a
-// directory) is rejected without opening it, and files over the limit
-// are rejected without being read fully. The stat-then-open check is
-// under the trusted immutable local catalog policy: a TOCTOU swap
-// between the stat and the open is acceptable there, and the bounded
-// read below still caps what is allocated.
-func readBoundedFile(path string, limit int) ([]byte, error) {
-	info, err := os.Stat(path)
+func (c *Catalog) readEntry(rel string) ([]byte, error) {
+	if c.files != nil {
+		return readBoundedFS(c.files, path.Clean(rel), MaxAssetBytes)
+	}
+	full, err := c.resolvePath(rel)
+	if err != nil {
+		return nil, err
+	}
+	return readBoundedFile(full, MaxAssetBytes)
+}
+
+// readBoundedFile reads a regular file after any disk containment check.
+func readBoundedFile(name string, limit int) ([]byte, error) {
+	return readBoundedFS(os.DirFS(filepath.Dir(name)), filepath.Base(name), limit)
+}
+
+// Check the type before opening to avoid blocking on a non-regular file
+// such as a FIFO. The bounded reader also handles a file that grows.
+func readBoundedFS(files fs.FS, name string, limit int) ([]byte, error) {
+	info, err := fs.Stat(files, name)
 	if err != nil {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("file %s is not a regular file", path)
+		return nil, fmt.Errorf("file %s is not a regular file", name)
 	}
 	if info.Size() > int64(limit) {
 		return nil, fmt.Errorf("file is over the %d byte limit", limit)
 	}
-	f, err := os.Open(path)
+	f, err := files.Open(name)
 	if err != nil {
 		return nil, err
 	}
@@ -375,6 +398,9 @@ func svgViewBox(s string) (x, y, w, h float64, err error) {
 // resolvePath joins a catalog-relative path and verifies the result
 // stays inside the catalog root, including after symlink resolution.
 func (c *Catalog) resolvePath(rel string) (string, error) {
+	if c.files != nil {
+		return "", fmt.Errorf("embedded assets have no filesystem path")
+	}
 	joined := filepath.Join(c.root, rel)
 	abs, err := filepath.Abs(joined)
 	if err != nil {
@@ -458,11 +484,7 @@ func (c *Catalog) Read(catalogID string) ([]byte, error) {
 	if !ok {
 		return nil, fmt.Errorf("catalog asset %q does not exist", catalogID)
 	}
-	full, err := c.resolvePath(e.Path)
-	if err != nil {
-		return nil, err
-	}
-	data, err := readBoundedFile(full, MaxAssetBytes)
+	data, err := c.readEntry(e.Path)
 	if err != nil {
 		return nil, fmt.Errorf("catalog asset %q: read %s: %w", catalogID, e.Path, err)
 	}
@@ -483,7 +505,7 @@ func (c *Catalog) Len() int {
 	return len(c.entries)
 }
 
-// Root returns the catalog root directory.
+// Root returns the disk catalog root directory, or empty for embedded assets.
 func (c *Catalog) Root() string {
 	return c.root
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"strconv"
@@ -54,8 +55,7 @@ var errResponseTooLarge = errors.New("httpapi: response exceeds the size limit")
 // or call the model directly. The database handle is used only by the
 // health endpoint. The session services (playerSvc, creators,
 // traces) are optional: when nil, the session routes fail fast with
-// 500 execution_failed. webDir names the built frontend directory;
-// empty means the UI is disabled while the API keeps working.
+// 500 execution_failed. The frontend may be served from disk or embedded files.
 type Server struct {
 	svc              *work.WorkService
 	drafts           storydraft.Repository
@@ -74,6 +74,7 @@ type Server struct {
 	traces           *agent.TraceStore
 	debugTrace       bool
 	webDir           string
+	webFS            fs.FS
 }
 
 // NewServer builds a Server. svc and catalog must be non-nil; db may
@@ -107,7 +108,7 @@ func (s *Server) Handler() http.Handler {
 				return
 			}
 		}
-		if s.webDir != "" && malformedApplicationPath(r.URL.Path, r.URL.EscapedPath()) {
+		if s.WebEnabled() && malformedApplicationPath(r.URL.Path, r.URL.EscapedPath()) {
 			s.writeError(w, newAPIError(http.StatusNotFound, CodeNotFound, "route does not exist"))
 			return
 		}
@@ -187,10 +188,10 @@ func (s *Server) methodNotAllowed(w http.ResponseWriter, r *http.Request, allowe
 // handleUnknown is the catch-all for paths no route matches. API
 // paths are always typed 404s: a static file is never served for
 // one, so no API fallback leakage is possible. Any other path is a
-// built-UI file when the web directory is configured, and a typed
+// built-UI file when the frontend is configured, and a typed
 // 404 when it is not (backend-only verification).
 func (s *Server) handleUnknown(w http.ResponseWriter, r *http.Request) {
-	if strings.HasPrefix(r.URL.Path, "/api/") || s.webDir == "" {
+	if strings.HasPrefix(r.URL.Path, "/api/") || !s.WebEnabled() {
 		s.writeError(w, newAPIError(http.StatusNotFound, CodeNotFound, "route does not exist"))
 		return
 	}

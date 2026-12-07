@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -40,7 +41,8 @@ type Config struct {
 	// DatabasePath is the SQLite file path. The file is created on first use.
 	DatabasePath string
 	// AssetCatalogPath is the approved asset catalog manifest. It is
-	// loaded and verified at startup (D7 section 5).
+	// loaded and verified at startup (D7 section 5). Empty selects the
+	// built-in catalog in an embedded release.
 	AssetCatalogPath string
 	// LLMBaseURL is the OpenAI-compatible API base URL.
 	LLMBaseURL string
@@ -50,9 +52,8 @@ type Config struct {
 	// builds and tests that do not call a live provider.
 	LLMAPIKey string
 	// WebDir is the built frontend directory served by the same
-	// loopback service (D7 section 10). Empty or absent disables
-	// the UI while the API keeps working; no generated artifacts
-	// are committed.
+	// loopback service (D7 section 10). Empty selects the built-in
+	// UI in an embedded release, or disables it in a stock build.
 	WebDir string
 	// DebugTrace enables the bounded provider-request trace capture
 	// (redacted at capture) and its exposure on the traces route.
@@ -68,6 +69,9 @@ type Config struct {
 	SVGDiagnostics bool
 }
 
+// Set at build time by the embedded release wiring, nil for a stock build.
+var bundledCatalog, bundledWeb fs.FS
+
 // LoadConfig reads configuration from the environment using getenv.
 func LoadConfig(getenv func(string) string) Config {
 	cfg := Config{
@@ -76,6 +80,12 @@ func LoadConfig(getenv func(string) string) Config {
 		AssetCatalogPath: "./assets/catalog.json",
 		LLMBaseURL:       "https://api.openai.com/v1",
 		WebDir:           "./web/dist",
+	}
+	if bundledCatalog != nil {
+		cfg.AssetCatalogPath = ""
+	}
+	if bundledWeb != nil {
+		cfg.WebDir = ""
 	}
 	if v := getenv("LOREFRAME_ADDR"); v != "" {
 		cfg.Addr = v
@@ -154,7 +164,13 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 	if _, err := httpapi.AllowedHostsFor(cfg.Addr); err != nil {
 		return err
 	}
-	catalog, err := assets.Load(cfg.AssetCatalogPath)
+	var catalog *assets.Catalog
+	var err error
+	if cfg.AssetCatalogPath == "" && bundledCatalog != nil {
+		catalog, err = assets.LoadEmbedded(bundledCatalog)
+	} else {
+		catalog, err = assets.Load(cfg.AssetCatalogPath)
+	}
 	if err != nil {
 		return fmt.Errorf("load asset catalog: %w", err)
 	}
@@ -284,6 +300,7 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		Library:         library,
 		Generator:       generator,
 		WebDir:          cfg.WebDir,
+		WebFS:           bundledWeb,
 		Drafts:          store,
 		DraftGeneration: storydraft.NewGenerationService(store, draftPrepare, gate.TryAcquireRun),
 	})
@@ -298,7 +315,11 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	if apiServer.WebEnabled() {
-		logger.Printf("serving the built UI from %s on %s", cfg.WebDir, listener.Addr())
+		if cfg.WebDir == "" {
+			logger.Printf("serving the embedded UI on %s", listener.Addr())
+		} else {
+			logger.Printf("serving the built UI from %s on %s", cfg.WebDir, listener.Addr())
+		}
 	} else {
 		logger.Printf("no built UI at %s; serving the API only on %s", cfg.WebDir, listener.Addr())
 	}

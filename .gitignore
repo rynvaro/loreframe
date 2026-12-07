@@ -8,6 +8,7 @@
 
 # Build outputs.
 /loreframe
+/dist/
 coverage.out
 web/dist/
 web/test-results/

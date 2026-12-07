@@ -4,7 +4,7 @@
 GO ?= go
 NPM ?= npm
 
-.PHONY: help build test vet fmt lint run run-app clean web-install web-build web-check deps
+.PHONY: help build test vet fmt lint run run-app release clean web-install web-build web-check deps
 
 help: ## Show available targets.
 	@grep -E '^[a-z-]+:[^#]*## ' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":[^#]*## "} {printf "  %-12s %s\n", $$1, $$2}'
@@ -30,6 +30,10 @@ run: build ## Run the backend without rebuilding the frontend (Ctrl-C to stop).
 run-app: build web-build ## Build and run the full local app at 127.0.0.1:8080 by default.
 	exec ./loreframe
 
+release: web-build ## Build a self-contained binary for the target platform.
+	mkdir -p dist
+	CGO_ENABLED=0 $(GO) build -trimpath -tags loreframe_embed -o dist/loreframe ./cmd/loreframe
+
 web-install: ## Install frontend dependencies from the lockfile.
 	cd web && $(NPM) ci
 
@@ -43,5 +47,5 @@ deps: ## Download Go module dependencies.
 	$(GO) mod download
 
 clean: ## Remove build outputs (never deletes the SQLite database file).
-	rm -f loreframe coverage.out
+	rm -f loreframe dist/loreframe coverage.out
 	rm -rf web/dist

@@ -56,8 +56,15 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if cfg.DatabasePath != "./data/loreframe.db" {
 		t.Errorf("DatabasePath = %q, want %q", cfg.DatabasePath, "./data/loreframe.db")
 	}
-	if cfg.AssetCatalogPath != "./assets/catalog.json" {
-		t.Errorf("AssetCatalogPath = %q, want %q", cfg.AssetCatalogPath, "./assets/catalog.json")
+	wantCatalog, wantWeb := "./assets/catalog.json", "./web/dist"
+	if bundledCatalog != nil {
+		wantCatalog = ""
+	}
+	if bundledWeb != nil {
+		wantWeb = ""
+	}
+	if cfg.AssetCatalogPath != wantCatalog || cfg.WebDir != wantWeb {
+		t.Errorf("content paths = %q, %q; want %q, %q", cfg.AssetCatalogPath, cfg.WebDir, wantCatalog, wantWeb)
 	}
 	if cfg.LLMBaseURL != "https://api.openai.com/v1" {
 		t.Errorf("LLMBaseURL = %q, want %q", cfg.LLMBaseURL, "https://api.openai.com/v1")
