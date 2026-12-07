@@ -26,7 +26,10 @@ test("privately uploads to one Story, renders owned images, and explicitly share
     const more = page.getByRole("button", { name: "Load more stories" });
     const option = chooser.locator(`option[value="${workId}"]`);
     for (let i = 0; i < 5; i++) {
-      await expect.poll(async () => await option.count() > 0 || (await more.count() > 0 && await more.isEnabled())).toBe(true);
+      // The last page can replace Load more with the target option between
+      // locator calls. Read button state without auto-waiting on a removed node.
+      await expect.poll(async () => await option.count() > 0 ||
+        await more.evaluateAll(buttons => buttons.some(button => !(button as HTMLButtonElement).disabled))).toBe(true);
       if (await option.count()) break;
       await more.click();
     }
