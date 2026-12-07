@@ -465,11 +465,13 @@ export type LibraryPage = {
 };
 export type FrozenAssetUpload = Readonly<{ requestId: string; metadata: string; file: File; workId?: string }>;
 
+export type GenerationFailure = "no_valid_drawing" | "attempt_failed" | "timed_out" | "registration_capacity";
+
 export type GenerationStatus = {
   generationOperationId: string;
   destination: { kind: "shared" } | { kind: "story"; workId: string };
   outcome:
-    | { state: "pending"; attempt: "active" | "inactive" }
+    | { state: "pending"; attempt: "active" | "inactive"; retryExhausted?: boolean; failure?: GenerationFailure }
     | { state: "committed"; asset: LibraryAsset }
     | { state: "cancelled" };
 };

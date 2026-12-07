@@ -283,6 +283,72 @@ func TestGenerationAttemptCapHasNoAutomaticRetries(t *testing.T) {
 		if out.Outcome.Attempt != "inactive" || calls.Load() != int32(i+1) {
 			t.Fatal("unexpected automatic retry", calls.Load())
 		}
+		if out.Outcome.Failure != "attempt_failed" || out.Outcome.RetryExhausted != (i+1 == assets.MaxGenerationAttempts) {
+			t.Fatalf("unexpected diagnostics: %+v", out.Outcome)
+		}
 	}
-	expectAssetCode(t, assetCall(handler, "POST", generateRoute, "application/json", "", body), 429, "capacity_exceeded")
+	checked := readGeneration(t, assetCall(handler, "GET", generateRoute+"/limited", "", "", nil), 200, "pending")
+	if !checked.Outcome.RetryExhausted || checked.Outcome.Failure != "" {
+		t.Fatalf("status should preserve the budget but not attempt-local diagnostics: %+v", checked.Outcome)
+	}
+	expectAssetCode(t, assetCall(handler, "POST", generateRoute, "application/json", "", body), 429, "generation_attempts_exhausted")
+	if calls.Load() != int32(assets.MaxGenerationAttempts) {
+		t.Fatal("exhausted request invoked the model again")
+	}
+}
+
+func TestGenerationRejectsUnsupportedThinkingOptOutBeforeAdmission(t *testing.T) {
+	_, h := configuredAssetGenerator(t, filepath.Join(t.TempDir(), "thinking.db"),
+		func(context.Context, assets.GenerationIntent, assets.VectorPublisher) error {
+			t.Error("unsupported setting called model")
+			return nil
+		}, nil)
+	body := generationFixture("unsupported-thinking", "Room", "")
+	with := func(value string) []byte {
+		return []byte(`{"disableThinking":` + value + "," + string(body[1:]))
+	}
+	for _, value := range []string{`"true"`, "null"} {
+		expectAssetCode(t, assetCall(h, "POST", generateRoute, "application/json", "", with(value)), 400, "malformed_request")
+	}
+	expectAssetCode(t, assetCall(h, "POST", generateRoute, "application/json", "", with("true")), 400, "generation_thinking_unsupported")
+	expectAssetCode(t, assetCall(h, "GET", generateRoute+"/unsupported-thinking", "", "", nil), 404, "asset_operation_not_found")
+}
+
+func TestGenerationDistinguishesAdmissionCapacityFromRegistrationCapacity(t *testing.T) {
+	var fillLibrary func(context.Context) error
+	var calls int
+	store, h := configuredAssetGenerator(t, filepath.Join(t.TempDir(), "registration-capacity.db"),
+		func(ctx context.Context, _ assets.GenerationIntent, publish assets.VectorPublisher) error {
+			calls++
+			// Simulate the remaining capacity being used after the attempt
+			// was admitted but before its drawing reached publication.
+			if err := fillLibrary(ctx); err != nil {
+				return err
+			}
+			_, err := publish(ctx, drawnRoom())
+			return err
+		}, nil)
+	fillLibrary = func(ctx context.Context) error {
+		_, err := store.DB().ExecContext(ctx, `
+			WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n < ?)
+			INSERT INTO library_assets(catalog_id, metadata_json, image)
+			SELECT 'fill_' || n, '{}', X'01' FROM rows`, assets.MaxLibraryRows)
+		return err
+	}
+	call := func(method, route string, body []byte) *httptest.ResponseRecorder {
+		return assetCall(h, method, route, "application/json", "", body)
+	}
+	got := readGeneration(t, call("POST", generateRoute, generationFixture("after-admission", "Draw a room", "")), 200, "pending")
+	if got.Outcome.Attempt != "inactive" || got.Outcome.Failure != "registration_capacity" || got.Outcome.Asset != nil {
+		t.Fatalf("post-admission capacity = %+v", got.Outcome)
+	}
+	status := readGeneration(t, call("GET", generateRoute+"/after-admission", nil), 200, "pending")
+	if status.Outcome.Failure != "" {
+		t.Fatalf("status persisted an attempt-local failure: %+v", status.Outcome)
+	}
+	expectAssetCode(t, call("POST", generateRoute, generationFixture("before-admission", "Draw a room", "")), 429, "generation_library_full")
+	expectAssetCode(t, call("GET", generateRoute+"/before-admission", nil), 404, "asset_operation_not_found")
+	if calls != 1 {
+		t.Fatalf("admission refusal called model: calls=%d", calls)
+	}
 }

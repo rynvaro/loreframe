@@ -8,6 +8,7 @@ import (
 
 	"github.com/rynvaro/axiom"
 	"github.com/rynvaro/axiom/domain"
+	"github.com/rynvaro/axiom/model"
 	"github.com/rynvaro/axiom/store/memory"
 	"github.com/rynvaro/axiom/tool"
 	"github.com/rynvaro/loreframe/internal/assets"
@@ -15,6 +16,8 @@ import (
 
 // Only the isolated generation Run receives this capability.
 const ToolGenerateAsset = "generate_asset"
+
+const vectorMaxSteps = 6
 
 var generateAssetSchema = []byte(`{
   "type":"object",
@@ -68,7 +71,21 @@ func (r *Runtime) GenerateVector(ctx context.Context, intent assets.GenerationIn
 	}
 	// An attempt owns its own Store, not an application Creator or
 	// player session. There is no retained history after generation.
-	kernel, err := axiom.NewKernel(r.CreatorModel(nil), registry, memory.New())
+	var provider model.Model = r.CreatorModel(nil)
+	if intent.DisableThinking {
+		nonThinking, err := r.svgNonThinkingModel()
+		if err != nil {
+			return err
+		}
+		provider = nonThinking
+	}
+	observe := assets.SVGRunObserver(ctx)
+	var output *vectorModelMetrics
+	if observe != nil {
+		output = &vectorModelMetrics{Model: provider}
+		provider = output
+	}
+	kernel, err := axiom.NewKernel(provider, registry, memory.New())
 	if err != nil {
 		return err
 	}
@@ -87,7 +104,8 @@ func (r *Runtime) GenerateVector(ctx context.Context, intent assets.GenerationIn
 	agent := domain.AgentDefinition{
 		ID: "loreframe-vector-generation", Instructions: instructions, ModelRef: r.cfg.ModelRef,
 		AllowedTools: []string{ToolGenerateAsset}, FailureHistoryPolicy: domain.FailureHistoryIsolate,
-		DefaultLimits: domain.RunLimits{MaxSteps: 6, Timeout: 40 * time.Second, InvocationTimeout: 30 * time.Second},
+		// Leave room for the drawing tool and the final model turn.
+		DefaultLimits: domain.RunLimits{MaxSteps: vectorMaxSteps, Timeout: 70 * time.Second, InvocationTimeout: 60 * time.Second},
 	}
 	if err := ValidateInput(input); err != nil {
 		return err
@@ -96,14 +114,75 @@ func (r *Runtime) GenerateVector(ctx context.Context, intent assets.GenerationIn
 	if err != nil {
 		return err
 	}
-	_, err = WaitTerminal(ctx, handle)
+	if observe != nil {
+		defer func() {
+			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
+			defer cancel()
+			snapshot, err := kernel.GetRun(readCtx, handle.Ref())
+			var metrics assets.SVGRunMetrics
+			if err == nil {
+				metrics = vectorRunMetrics(snapshot.Steps)
+			}
+			metrics.ModelOutput = output.snapshot()
+			observe(metrics)
+		}()
+	}
+	result, err := WaitTerminal(ctx, handle)
 	if err != nil {
 		handle.Cancel()
 		cleanup, stop := context.WithTimeout(context.Background(), 4*time.Second)
 		defer stop()
 		_, _ = handle.Wait(cleanup)
+		return err
 	}
-	return err
+	if result.Status != domain.RunStatusCompleted {
+		return vectorRunFailure(result.Failure)
+	}
+	return nil
+}
+
+func vectorRunMetrics(steps []domain.Step) assets.SVGRunMetrics {
+	var metrics assets.SVGRunMetrics
+	for _, step := range steps {
+		timing := assets.SVGStepTiming{Model: step.Kind == domain.StepKindModel, Status: string(step.Status)}
+		if !step.StartedAt.IsZero() && !step.EndedAt.IsZero() && !step.EndedAt.Before(step.StartedAt) {
+			timing.Elapsed = step.EndedAt.Sub(step.StartedAt)
+			timing.Complete = true
+		}
+		switch step.Kind {
+		case domain.StepKindModel:
+			metrics.ModelSteps++
+			if step.Failure != nil {
+				metrics.ModelFailures++
+			}
+			metrics.ModelTime += timing.Elapsed
+			metrics.SlowestModel = max(metrics.SlowestModel, timing.Elapsed)
+		case domain.StepKindTool:
+			metrics.ToolSteps++
+			if step.Failure != nil {
+				metrics.ToolFailures++
+			}
+			metrics.ToolTime += timing.Elapsed
+		default:
+			continue
+		}
+		metrics.Steps = append(metrics.Steps, timing)
+	}
+	return metrics
+}
+
+func vectorRunFailure(failure *domain.RunError) error {
+	if failure == nil {
+		return errors.New("vector generation did not complete")
+	}
+	// The pinned kernel packs invocation deadlines into ErrorModel and
+	// run deadlines into ErrorLimitExceeded, which also cover non-timeout
+	// failures. Match only the kernel's fixed deadline diagnostics.
+	if (failure.Code == domain.ErrorModel && failure.Message == "model invocation timed out") ||
+		(failure.Code == domain.ErrorLimitExceeded && failure.Message == "run deadline exceeded") {
+		return context.DeadlineExceeded
+	}
+	return failure
 }
 
 // WithGenerationSession couples a short authorization/publication

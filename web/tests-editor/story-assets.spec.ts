@@ -21,7 +21,7 @@ test("privately uploads to one Story, renders owned images, and explicitly share
   await page.getByRole("button", { name: "Story library", exact: true }).click();
   const chooser = page.getByRole("combobox", { name: "Choose story" });
   await expect(chooser).toHaveValue("");
-  await expect(page.getByRole("button", { name: "Upload image" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add asset", exact: true })).toHaveCount(0);
   async function selectStory(workId: string) {
     const more = page.getByRole("button", { name: "Load more stories" });
     const option = chooser.locator(`option[value="${workId}"]`);
@@ -36,6 +36,7 @@ test("privately uploads to one Story, renders owned images, and explicitly share
     await chooser.selectOption(workId);
   }
   await selectStory(a.workId);
+  await page.getByRole("button", { name: "Add asset", exact: true }).click();
   await page.getByRole("button", { name: "Upload image" }).click();
   const png = await page.evaluate(() => {
     const canvas = document.createElement("canvas");

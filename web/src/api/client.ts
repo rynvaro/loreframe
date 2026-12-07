@@ -107,7 +107,11 @@ function isGenerationReceipt(value: unknown, id: string, workId?: string): boole
   if (workId ? destination.kind !== "story" || destination.workId !== workId : destination.kind !== "shared") return false;
   switch (outcome.state) {
     case "cancelled": return true;
-    case "pending": return outcome.attempt === "active" || outcome.attempt === "inactive";
+    case "pending":
+      return (outcome.attempt === "active" || outcome.attempt === "inactive") &&
+        (outcome.retryExhausted === undefined || typeof outcome.retryExhausted === "boolean") &&
+        (outcome.failure === undefined || outcome.failure === "no_valid_drawing" ||
+          outcome.failure === "attempt_failed" || outcome.failure === "timed_out" || outcome.failure === "registration_capacity");
     case "committed":
       return isAssetReceipt({ requestId: id, asset: outcome.asset }, id, workId) &&
         isRecord(outcome.asset) && outcome.asset.source === "generated";
