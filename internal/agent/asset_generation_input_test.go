@@ -169,6 +169,15 @@ func TestSVGDiagnosticsSeparateModelValidationAndRegistration(t *testing.T) {
 					t.Errorf("missing %q from %q", token, line)
 				}
 			}
+			for _, elapsed := range []string{"total_ms=", "preflight_ms=", "admission_ms=", "run_ms=", "reconcile_ms=", "tool_ms=", "validation_ms=", "registration_ms="} {
+				if !strings.Contains(line, elapsed) {
+					t.Errorf("missing timing %q from %q", elapsed, line)
+				}
+			}
+			if !strings.Contains(line, "steps=1:model:succeeded:") ||
+				!strings.Contains(line, ",2:tool:") || !strings.Contains(line, ",3:model:succeeded:") {
+				t.Errorf("missing ordered model and tool steps: %q", line)
+			}
 			for _, secret := range []string{"private-", "#112233", tc.geometry} {
 				if strings.Contains(line, secret) {
 					t.Errorf("diagnostic leaked %q", secret)

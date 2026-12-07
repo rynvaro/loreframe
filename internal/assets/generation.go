@@ -292,6 +292,10 @@ func updatedOne(result sql.Result, err error) bool {
 }
 
 func (g *Generator) Generate(ctx context.Context, workID, sessionID, id string, intent GenerationIntent) (GenerationStatus, error) {
+	var timing svgAttemptTiming
+	if g.diagnosticLogger != nil {
+		timing.started = time.Now()
+	}
 	if !work.ValidID(id) || (workID != "" && !work.ValidID(workID)) ||
 		(sessionID != "" && (workID == "" || !work.ValidID(sessionID))) || !validateGenerationIntent(&intent) {
 		return GenerationStatus{}, libraryError("invalid_input")
@@ -307,7 +311,11 @@ func (g *Generator) Generate(ctx context.Context, workID, sessionID, id string, 
 	if err != nil {
 		return GenerationStatus{}, libraryError("invalid_input")
 	}
-	status, attempt, err := g.begin(ctx, workID, sessionID, id, intent, digest(payload))
+	fingerprint := digest(payload)
+	if !timing.started.IsZero() {
+		timing.preflightDone = time.Now()
+	}
+	status, attempt, err := g.begin(ctx, workID, sessionID, id, intent, fingerprint)
 	if err != nil || attempt == nil {
 		return status, err
 	}
@@ -316,16 +324,19 @@ func (g *Generator) Generate(ctx context.Context, workID, sessionID, id string, 
 	producerCtx := attempt.ctx
 	var diagnostic *svgDiagnostic
 	if g.diagnosticLogger != nil {
-		start := time.Now()
+		timing.admitted = time.Now()
 		diagnostic = &svgDiagnostic{}
 		producerCtx = context.WithValue(producerCtx, svgDiagnosticKey{}, diagnostic)
-		defer func() { diagnostic.log(g.diagnosticLogger, id, attempt.number, start, status, err) }()
+		defer func() { diagnostic.log(g.diagnosticLogger, id, attempt.number, timing, status, err) }()
 	}
 	produceErr := g.produce(producerCtx, intent, func(toolCtx context.Context, drawing VectorDrawing) (Detail, error) {
 		detail, publishErr := g.publish(toolCtx, attempt, drawing, diagnostic)
 		diagnostic.recordPublish(publishErr)
 		return detail, publishErr
 	})
+	if diagnostic != nil {
+		timing.runDone = time.Now()
+	}
 	// Do not infer publication from a provider outcome or disconnect.
 	// Associate transient diagnostics with this attempt before another
 	// retry can be admitted. Never persist or echo a provider error.
@@ -346,6 +357,9 @@ func (g *Generator) Generate(ctx context.Context, workID, sessionID, id string, 
 		default:
 			status.Outcome.Failure = "no_valid_drawing"
 		}
+	}
+	if diagnostic != nil {
+		timing.reconciled = time.Now()
 	}
 	return status, err
 }

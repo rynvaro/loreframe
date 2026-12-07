@@ -123,23 +123,29 @@ func (r *Runtime) GenerateVector(ctx context.Context, intent assets.GenerationIn
 func vectorRunMetrics(steps []domain.Step) assets.SVGRunMetrics {
 	var metrics assets.SVGRunMetrics
 	for _, step := range steps {
+		timing := assets.SVGStepTiming{Model: step.Kind == domain.StepKindModel, Status: string(step.Status)}
+		if !step.StartedAt.IsZero() && !step.EndedAt.IsZero() && !step.EndedAt.Before(step.StartedAt) {
+			timing.Elapsed = step.EndedAt.Sub(step.StartedAt)
+			timing.Complete = true
+		}
 		switch step.Kind {
 		case domain.StepKindModel:
 			metrics.ModelSteps++
 			if step.Failure != nil {
 				metrics.ModelFailures++
 			}
-			if !step.StartedAt.IsZero() && step.EndedAt.After(step.StartedAt) {
-				elapsed := step.EndedAt.Sub(step.StartedAt)
-				metrics.ModelTime += elapsed
-				metrics.SlowestModel = max(metrics.SlowestModel, elapsed)
-			}
+			metrics.ModelTime += timing.Elapsed
+			metrics.SlowestModel = max(metrics.SlowestModel, timing.Elapsed)
 		case domain.StepKindTool:
 			metrics.ToolSteps++
 			if step.Failure != nil {
 				metrics.ToolFailures++
 			}
+			metrics.ToolTime += timing.Elapsed
+		default:
+			continue
 		}
+		metrics.Steps = append(metrics.Steps, timing)
 	}
 	return metrics
 }
