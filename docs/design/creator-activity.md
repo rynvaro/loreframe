@@ -47,6 +47,16 @@ returned counts where available. `repeat_of` points to the first matching
 lookup or identical proposal arguments in the same run. Search comparison
 includes filters, effective limit and cursor, so a different page is not a
 repeat. `query_ref` groups equal trimmed nonempty search queries even if their
-filters differ. These are conservative in-memory comparisons; raw queries,
-facets, tool payloads, model text, credentials, and comparison hashes are
-never emitted. No tool call is suppressed by these diagnostics.
+filters differ. These are conservative in-memory comparisons; search terms are omitted
+by default. No tool call is suppressed by these diagnostics.
+
+When troubleshooting the exact keyword, set
+`LOREFRAME_CREATOR_DIAGNOSTICS_QUERY=1` **along with** the existing diagnostics
+flag. Only local `search_assets` step rows then include the requested `q`
+after the tool's whitespace trimming, before library normalization. The log
+quotes/escapes the value on one line and bounds it to 192 UTF-8 bytes.
+A failed step can still show its requested query; that does not mean it
+searched the catalog. Treat these opt-in lines as potentially private.
+Facet values, other tool arguments, result bodies, model text, credentials,
+and comparison hashes are still excluded. The compact summary and Studio
+activity stream never show the query.

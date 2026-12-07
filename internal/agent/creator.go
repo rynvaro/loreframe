@@ -61,12 +61,13 @@ import (
 //   - Creator traces are never captured (the creator model is built
 //     without a trace store) until T10 redaction safety lands.
 type CreatorService struct {
-	runtime         *Runtime
-	works           *work.WorkService
-	repo            work.Repository
-	catalog         *assets.Catalog
-	diagnostics     func(string)
-	stepDiagnostics func(string)
+	runtime                *Runtime
+	works                  *work.WorkService
+	repo                   work.Repository
+	catalog                *assets.Catalog
+	diagnostics            func(string)
+	stepDiagnostics        func(string)
+	searchQueryDiagnostics bool
 }
 
 // NewCreatorService builds a creator service. All dependencies are
@@ -412,7 +413,7 @@ func (s *CreatorService) reconcile(ctx context.Context, req CreatorMessageReques
 	}
 	outcome, err := s.finalize(ctx, req, snap, staging, model)
 	if s.diagnostics != nil || s.stepDiagnostics != nil {
-		report := buildCreatorDiagnostics(snap, outcome, err, staging.proposalDiagnostics.snapshot(), s.stepDiagnostics != nil)
+		report := buildCreatorDiagnostics(snap, outcome, err, staging.proposalDiagnostics.snapshot(), s.stepDiagnostics != nil, s.searchQueryDiagnostics)
 		if s.diagnostics != nil {
 			s.diagnostics(report.summary)
 		}

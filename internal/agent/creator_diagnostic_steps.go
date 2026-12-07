@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/rynvaro/axiom/domain"
@@ -92,7 +93,7 @@ func proposalArgumentIdentity(call domain.ToolCall) (string, bool) {
 }
 
 func creatorStepDiagnosticLine(runID string, step domain.Step, name string, failure *domain.RunError, rejection, tags string,
-	repeatOf, queryRef, modelOrdinal int, modelMessage domain.Message, result *domain.ToolResult) string {
+	repeatOf, queryRef, modelOrdinal int, modelMessage domain.Message, result *domain.ToolResult, searchQuery *string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "CREATOR_DIAG_STEP run=%s step=%d kind=%s status=%s code=%s",
 		runID, step.Ordinal, name, step.Status, creatorDiagnosticCode(failure))
@@ -120,6 +121,13 @@ func creatorStepDiagnosticLine(runID string, step domain.Step, name string, fail
 	b.WriteString(strings.ReplaceAll(tags, ":", " "))
 	if queryRef > 0 {
 		fmt.Fprintf(&b, " query_ref=%d", queryRef)
+	}
+	if searchQuery != nil {
+		const maxQueryLogBytes = 192
+		b.WriteString(" q=" + strconv.Quote(truncateUTF8(*searchQuery, maxQueryLogBytes)))
+		if len(*searchQuery) > maxQueryLogBytes {
+			b.WriteString(" q_truncated=true")
+		}
 	}
 	if repeatOf > 0 {
 		fmt.Fprintf(&b, " repeat_of=%d", repeatOf)

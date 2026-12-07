@@ -20,9 +20,15 @@ func WithCreatorDiagnostics(sink func(string)) CreatorServiceOption {
 }
 
 // WithCreatorStepDiagnostics adds bounded, redacted rows for individual steps
-// after reconciliation. The sink receives no arguments, results, or model text.
+// after reconciliation. Search terms are omitted unless separately enabled.
 func WithCreatorStepDiagnostics(sink func(string)) CreatorServiceOption {
 	return func(s *CreatorService) { s.stepDiagnostics = sink }
+}
+
+// WithCreatorSearchQueryDiagnostics discloses only the bounded search term
+// in the local step sink. It does not affect summaries or the activity feed.
+func WithCreatorSearchQueryDiagnostics() CreatorServiceOption {
+	return func(s *CreatorService) { s.searchQueryDiagnostics = true }
 }
 
 type creatorDiagnosticKey struct{ modelStep, callID string }
@@ -33,10 +39,10 @@ type creatorDiagnosticsReport struct {
 }
 
 func creatorDiagnosticLine(snap domain.RunSnapshot, outcome *CreatorOutcome, err error, proposals []creatorProposalDiagnostic) string {
-	return buildCreatorDiagnostics(snap, outcome, err, proposals, false).summary
+	return buildCreatorDiagnostics(snap, outcome, err, proposals, false, false).summary
 }
 
-func buildCreatorDiagnostics(snap domain.RunSnapshot, outcome *CreatorOutcome, err error, proposals []creatorProposalDiagnostic, withSteps bool) creatorDiagnosticsReport {
+func buildCreatorDiagnostics(snap domain.RunSnapshot, outcome *CreatorOutcome, err error, proposals []creatorProposalDiagnostic, withSteps, withQuery bool) creatorDiagnosticsReport {
 	calls := make(map[creatorDiagnosticKey]domain.ToolCall)
 	results := make(map[creatorDiagnosticKey]*domain.ToolResult)
 	modelMessages := make(map[string]domain.Message)
@@ -102,6 +108,7 @@ func buildCreatorDiagnostics(snap domain.RunSnapshot, outcome *CreatorOutcome, e
 			}
 		}
 		var repeatOf, queryRef int
+		var searchQuery *string
 		repeatedLookup := false
 		switch name {
 		case ToolListResources, ToolReadResource:
@@ -115,6 +122,9 @@ func buildCreatorDiagnostics(snap domain.RunSnapshot, outcome *CreatorOutcome, e
 		case ToolSearchAssets:
 			if identity, d, ok := searchDiagnostic(call, toolResult); ok {
 				d.format(&tags)
+				if withQuery {
+					searchQuery = &identity.query
+				}
 				repeatOf = rememberDiagnosticCall(searches, identity, step.Ordinal)
 				repeatedLookup = repeatOf > 0
 				if withSteps && d.query {
@@ -144,7 +154,7 @@ func buildCreatorDiagnostics(snap domain.RunSnapshot, outcome *CreatorOutcome, e
 		}
 		if withSteps {
 			report.steps = append(report.steps, creatorStepDiagnosticLine(snap.Ref.RunID, step, name, failure, rejection, tags.String(),
-				repeatOf, queryRef, modelOrdinals[step.ModelStepID], modelMessages[step.ID], toolResult))
+				repeatOf, queryRef, modelOrdinals[step.ModelStepID], modelMessages[step.ID], toolResult, searchQuery))
 		}
 	}
 	report.summary = line.String()

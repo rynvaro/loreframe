@@ -37,7 +37,7 @@ func TestCreatorStepDiagnosticsIdentifyRepeatsWithoutLoggingValues(t *testing.T)
 			}})
 		}
 	}
-	r := buildCreatorDiagnostics(snap, nil, nil, nil, true)
+	r := buildCreatorDiagnostics(snap, nil, nil, nil, true, false)
 	want := map[int]string{
 		1: "elapsed_ms=3.500 tool_calls=8 text_bytes=19",
 		2: "returned=1 has_more=true query_ref=2",
@@ -62,5 +62,31 @@ func TestCreatorStepDiagnosticsIdentifyRepeatsWithoutLoggingValues(t *testing.T)
 	}
 	if all := r.summary + strings.Join(r.steps, "\n"); strings.Contains(all, "secret") || strings.Contains(all, modelStep) {
 		t.Fatalf("diagnostics leaked data: %s", all)
+	}
+}
+
+func TestCreatorSearchQueryLoggingIsExplicitAndLocal(t *testing.T) {
+	long := strings.Repeat("海", 100)
+	snap := domain.RunSnapshot{
+		Transcript: []domain.Message{{ModelStepID: "model", ToolCalls: []domain.ToolCall{
+			{ID: "first", Name: ToolSearchAssets, Arguments: `{"q":" 海边\n海岸\u202e ","role":"background","style":"private-style","cursor":"private-cursor"}`},
+			{ID: "long", Name: ToolSearchAssets, Arguments: `{"q":"` + long + `"}`},
+		}}},
+		Steps: []domain.Step{
+			{Ordinal: 1, Kind: domain.StepKindTool, ModelStepID: "model", ToolCallID: "first"},
+			{Ordinal: 2, Kind: domain.StepKindTool, ModelStepID: "model", ToolCallID: "long"},
+		},
+	}
+	off := buildCreatorDiagnostics(snap, nil, nil, nil, true, false)
+	on := buildCreatorDiagnostics(snap, nil, nil, nil, true, true)
+	if on.summary != off.summary || strings.Contains(on.summary+strings.Join(off.steps, ""), "海") {
+		t.Fatal("the query escaped the opted-in step sink")
+	}
+	if !strings.Contains(on.steps[0], `q="海边\n海岸\u202e"`) || strings.Contains(on.steps[0], "\n") ||
+		strings.Contains(strings.Join(on.steps, ""), "private-") {
+		t.Fatalf("unexpected query disclosure: %q", on.steps[0])
+	}
+	if !strings.Contains(on.steps[1], `q="`+strings.Repeat("海", 64)+`" q_truncated=true`) {
+		t.Fatalf("query was not safely bounded: %q", on.steps[1])
 	}
 }

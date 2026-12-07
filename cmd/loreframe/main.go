@@ -58,9 +58,12 @@ type Config struct {
 	// (redacted at capture) and its exposure on the traces route.
 	// It is off by default.
 	DebugTrace bool
-	// CreatorDiagnostics enables one bounded local summary per reconciled
-	// creator Run. It does not capture provider request or response bodies.
+	// CreatorDiagnostics enables bounded local summaries for reconciled
+	// creator Runs. It does not capture provider request or response bodies.
 	CreatorDiagnostics bool
+	// CreatorQueryDiagnostics opts in to displaying search terms in local
+	// step logs. It has no effect without CreatorDiagnostics.
+	CreatorQueryDiagnostics bool
 	// SVGDiagnostics enables timing and outcome summaries for SVG attempts.
 	SVGDiagnostics bool
 }
@@ -91,6 +94,9 @@ func LoadConfig(getenv func(string) string) Config {
 	}
 	if v := getenv("LOREFRAME_CREATOR_DIAGNOSTICS"); v == "1" || v == "true" {
 		cfg.CreatorDiagnostics = true
+	}
+	if v := getenv("LOREFRAME_CREATOR_DIAGNOSTICS_QUERY"); cfg.CreatorDiagnostics && (v == "1" || v == "true") {
+		cfg.CreatorQueryDiagnostics = true
 	}
 	if v := getenv("LOREFRAME_SVG_DIAGNOSTICS"); v == "1" || v == "true" {
 		cfg.SVGDiagnostics = true
@@ -197,6 +203,9 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 			logDiagnostic := func(line string) { logger.Print(line) }
 			creatorOptions = append(creatorOptions,
 				agent.WithCreatorDiagnostics(logDiagnostic), agent.WithCreatorStepDiagnostics(logDiagnostic))
+			if cfg.CreatorQueryDiagnostics {
+				creatorOptions = append(creatorOptions, agent.WithCreatorSearchQueryDiagnostics())
+			}
 		}
 		creatorSvc, err := agent.NewCreatorService(rt, svc, store, catalog, creatorOptions...)
 		if err != nil {
