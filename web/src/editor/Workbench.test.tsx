@@ -2229,7 +2229,7 @@ describe("workbench", () => {
     // the panel or opening another proposal is blocked, so the only
     // retry handle cannot be unmounted away.
     expect(
-      screen.getByRole("button", { name: "Back to proposals" }),
+      screen.getByRole("button", { name: "Collapse review" }),
     ).toBeDisabled();
     expect(
       within(screen.getByTestId("proposal-prop_2")).getByRole("button", { name: /Review proposal/ }),
@@ -2301,7 +2301,7 @@ describe("workbench", () => {
     await user.click(screen.getByRole("button", { name: "AI Create" }));
     await user.click(screen.getByRole("button", { name: "Apply proposal" }));
     expect(
-      screen.getByRole("button", { name: "Back to proposals" }),
+      screen.getByRole("button", { name: "Collapse review" }),
     ).toBeDisabled();
     expect(
       within(screen.getByTestId("proposal-prop_2")).getByRole("button", { name: /Review proposal/ }),
@@ -2416,7 +2416,7 @@ describe("workbench", () => {
     try {
       await user.click(within(screen.getByTestId("proposal-prop_1")).getByRole("button", { name: /Review proposal/ }));
       await held.requested;
-      await user.click(screen.getByRole("button", { name: "Back to proposals" }));
+      await user.click(screen.getByRole("button", { name: "Collapse review" }));
       expect(screen.queryByText("Proposal review")).not.toBeInTheDocument();
       await act(async () => {
         held.release();

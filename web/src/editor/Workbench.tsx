@@ -516,7 +516,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
                   disabled={busy || recovery.kind === "unknown"}
                   onClick={backToProposals}
                 >
-                  {t("Back to proposals")}
+                  {t("Collapse review")}
                 </button>
                 <ProposalReview
                   key={`${workGen}:${selectedProposal.proposalId}`}
@@ -617,6 +617,8 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
               onProposalSaved={handleProposalSaved}
               proposalIndex={proposalIndex}
               reviewBlocked={reviewBlocked}
+              reviewProposalId={selectedProposal?.proposalId}
+              review={proposalPanel}
               onReviewProposal={(id, target) => void revealProposal(id, target)}
               onCleanupFailed={cleanup.report}
             />
@@ -885,10 +887,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
                 </SceneTools>
               : showCanvas ? renderPreview(contextualPreview) : null}
           </div>
-          <aside className="studio-proposal-stack" hidden={view !== "create"} aria-label={t("Proposal workspace")}>
-            {proposalPanel}
-            {proposalsPanel}
-          </aside>
+          <div hidden={view !== "create"}>{proposalsPanel}</div>
           </div>
           {view === "advanced" && <fieldset disabled={editsBlocked || assetLocked || guideHasInput} className="ed-freeze studio-advanced-fieldset">
             <AdvancedResources definition={workingDefinition} selection={selection}

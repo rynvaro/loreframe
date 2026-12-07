@@ -198,9 +198,31 @@ test("keeps each proposal with its reply and the newest history below the unchan
   await expect(firstReply.getByText(longTail)).toBeVisible();
   await firstReply.getByText("Collapse reply", { exact: true }).click();
   await expect(firstReply.getByText(longTail)).toBeHidden();
-  await expect(oldCard.getByRole("button", { name: "Open proposal preview" })).toBeVisible();
-  const review = page.getByRole("region", { name: "Proposal review" });
-  await expect(review).toBeVisible();
+  const review = log.getByRole("region", { name: "Proposal review" });
+  await expect(oldCard.getByRole("region", { name: "Proposal review" })).toBeVisible();
+  await expect(review.getByRole("button", { name: "Preview candidate" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Back to proposals" })).toHaveCount(0);
+  const colours = async () => log.evaluate(thread => {
+    const user = thread.querySelector(".ed-chat-message-user")!;
+    const assistant = thread.querySelector(".ed-chat-message-assistant")!;
+    return {
+      user: getComputedStyle(user).backgroundColor,
+      assistant: getComputedStyle(assistant).backgroundColor,
+      userRight: user.getBoundingClientRect().right,
+      assistantRight: assistant.getBoundingClientRect().right,
+      userLeft: user.getBoundingClientRect().left,
+      assistantLeft: assistant.getBoundingClientRect().left,
+    };
+  });
+  const light = await colours();
+  expect(light.user).not.toBe(light.assistant);
+  expect(light.userLeft).toBeGreaterThan(light.assistantLeft);
+  expect(light.userRight).toBeGreaterThan(light.assistantRight);
+  await choosePreference(page, "Appearance:", "dark");
+  const dark = await colours();
+  expect(dark.user).not.toBe(dark.assistant);
+  expect(dark.user).not.toBe(light.user);
+  await choosePreference(page, "Appearance:", "light");
   await page.evaluate(() => window.scrollTo(0, 0));
   const dock = await page.locator(".studio-compose-dock").boundingBox();
   expect(dock!.y + dock!.height).toBeLessThanOrEqual(900);
@@ -220,6 +242,9 @@ test("keeps each proposal with its reply and the newest history below the unchan
   await newCard.getByRole("button", { name: "Open proposal preview" }).click();
   const canvas = page.getByRole("region", { name: "Candidate preview", exact: true });
   await expect(history.getByTestId(`proposal-${second.proposalId}`)).toHaveAttribute("data-selected", "true");
+  await expect(newCard.getByRole("region", { name: "Proposal review" })).toBeVisible();
+  await expect(oldCard.getByRole("region", { name: "Proposal review" })).toHaveCount(0);
+  await expect(history.getByRole("region", { name: "Proposal review" })).toHaveCount(0);
   await expect(canvas.getByRole("heading", { name: "Second Reading Room" })).toBeVisible();
   const canvasBounds = await canvas.boundingBox();
   const historyBounds = await history.boundingBox();
@@ -230,4 +255,13 @@ test("keeps each proposal with its reply and the newest history below the unchan
   await expect(oldCard.getByText("Rejected", { exact: true })).toBeVisible();
   await expect(newCard.getByText("Pending approval", { exact: true })).toBeVisible();
   expect((await (await request.get(`/api/works/${workId}`)).json()).headRevisionId).toBe(revisionId);
+
+  await page.reload();
+  await expect(log.getByTestId(`chat-proposal-${second.proposalId}`)).toHaveCount(0);
+  await history.getByTestId(`proposal-${second.proposalId}`).getByRole("button", { name: /Review proposal/ }).click();
+  await expect(log.getByText("Reviewing a proposal from history", { exact: true })).toBeVisible();
+  await expect(review.getByRole("button", { name: "Apply proposal" })).toBeVisible();
+  await page.getByRole("button", { name: "Collapse review" }).click();
+  await expect(review).toHaveCount(0);
+  await expect(history).toBeVisible();
 });

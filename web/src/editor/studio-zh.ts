@@ -1,7 +1,7 @@
 // Studio chrome only; story text, model output, DTOs and IDs never pass here.
 export const zhStudio: Readonly<Record<string, string>> = {
   "Proposal history": "提案历史",
-  "Proposal workspace": "提案工作区",
+  "Reviewing a proposal from history": "正在审阅历史提案",
   "Review changes": "查看改动",
   "Open proposal preview": "打开提案预览",
   "Proposal saved": "提案已保存",
@@ -365,7 +365,7 @@ export const zhStudio: Readonly<Record<string, string>> = {
   "Save and continue": "保存并继续",
   "Discard and continue": "丢弃并继续",
   "Assistant and review": "创作助手和提案审阅",
-  "Back to proposals": "返回提案列表",
+  "Collapse review": "收起审阅",
   "Save or discard your edits before switching works.": "切换作品前，请保存或丢弃未保存的编辑。",
   "Save or discard your edits before creating a new work.": "创建新作品前，请保存或丢弃未保存的编辑。",
   "Save or discard your edits before returning to your stories.": "返回故事库前，请保存或丢弃未保存的编辑。",

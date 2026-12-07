@@ -1,16 +1,19 @@
+import { createPortal } from "react-dom";
 import type { ProposalSummary } from "../api";
 import { CreatorAssetChoiceCards } from "../application/assets";
 import { AssistantReply } from "./AssistantReply";
 import { ProposalCardMetadata } from "./presentation/ProposalCardMetadata";
 import { studioStatus, useStudioText } from "./studio-copy";
 import { useSessionAttachment } from "../sessions/use-session-attachment";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createCreatorConversation, type CreatorConversationProps } from "./creator-conversation";
 
 export type AssistantPanelProps = CreatorConversationProps & {
   contextLabel?: string;
   proposalIndex: ReadonlyMap<string, ProposalSummary>;
   reviewBlocked: boolean;
+  reviewProposalId?: string;
+  review?: ReactNode;
   onReviewProposal: (id: string, target: "review" | "preview") => void;
   onSessionReader?: (read: (() => string | null) | null) => void;
 };
@@ -30,10 +33,25 @@ export function AssistantPanel(props: AssistantPanelProps) {
   }, [conversation, onSessionReader]);
   const threadRef = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
+  const historyReviewSlot = useRef<HTMLDivElement>(null);
+  const [reviewHost] = useState(() => document.createElement("div"));
+  const { reviewProposalId } = props;
+  const hasOrigin = messages.some(message => message.proposalId === reviewProposalId && reviewProposalId !== undefined);
   useLayoutEffect(() => {
     const thread = threadRef.current;
-    if (thread && followLatest.current) thread.scrollTop = thread.scrollHeight;
-  }, [messages]);
+    if (!thread) return;
+    // Keep the review owner mounted even if its reply is cleared when
+    // the author starts a new conversation. Only its DOM slot moves.
+    const slot = reviewProposalId ? Array.from(thread.querySelectorAll<HTMLElement>("[data-review-slot]"))
+      .reverse().find(node => node.dataset.reviewSlot === reviewProposalId) : undefined;
+    const destination = slot ?? historyReviewSlot.current;
+    if (destination) {
+      if (reviewHost.parentNode !== destination) destination.appendChild(reviewHost);
+    } else {
+      reviewHost.remove();
+    }
+    if (followLatest.current) thread.scrollTop = thread.scrollHeight;
+  }, [messages, reviewHost, reviewProposalId]);
   const composerDisabled = pending || lostFrozen !== null || creationLost;
   const offer = messages.slice().reverse().find(message => message.role === "assistant")?.offer;
   const activeOffer = offer && offer.baseRevisionId === props.headRevisionId &&
@@ -83,16 +101,22 @@ export function AssistantPanel(props: AssistantPanelProps) {
                 <ProposalCardMetadata proposal={proposal} />
                 {proposal?.changeCount !== undefined &&
                   <span className="ed-status">{t("Changes: {count}", { count: proposal.changeCount })}</span>}
-                <div className="ed-actions">
-                  <button type="button" className="ed-button" disabled={props.reviewBlocked}
-                    onClick={() => props.onReviewProposal(proposalId, "review")}>{t("Review changes")}</button>
-                  <button type="button" className="ed-button" disabled={props.reviewBlocked}
-                    onClick={() => props.onReviewProposal(proposalId, "preview")}>{t("Open proposal preview")}</button>
-                </div>
+                {reviewProposalId === proposalId ? <div data-review-slot={proposalId} /> :
+                  <div className="ed-actions">
+                    <button type="button" className="ed-button" disabled={props.reviewBlocked}
+                      onClick={() => props.onReviewProposal(proposalId, "review")}>{t("Review changes")}</button>
+                    <button type="button" className="ed-button" disabled={props.reviewBlocked}
+                      onClick={() => props.onReviewProposal(proposalId, "preview")}>{t("Open proposal preview")}</button>
+                  </div>}
               </div>;
             })()}
           </div>
         ))}
+        {reviewProposalId && !hasOrigin && <div ref={historyReviewSlot} className="studio-history-review">
+          <p className="ed-status">{t("Reviewing a proposal from history")}</p>
+          <ProposalCardMetadata proposal={props.proposalIndex.get(reviewProposalId)} />
+        </div>}
+        {createPortal(props.review, reviewHost)}
       </div>
       <div className="studio-compose-dock">
       {activeOffer && sessionId && <div className="studio-active-choices">

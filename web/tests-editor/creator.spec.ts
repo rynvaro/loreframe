@@ -36,8 +36,8 @@ async function readSavedHead(page: Page) {
 
 async function reopenTerminalCandidate(page: Page, status: "Applied" | "Rejected") {
   const head = await readSavedHead(page);
-  if (await page.getByRole("button", { name: "Back to proposals" }).isVisible()) {
-    await page.getByRole("button", { name: "Back to proposals" }).click();
+  if (await page.getByRole("button", { name: "Collapse review" }).isVisible()) {
+    await page.getByRole("button", { name: "Collapse review" }).click();
   }
   await page.getByRole("button", { name: /Review proposal/ }).click();
   const review = page.getByRole("region", { name: "Proposal review" });
