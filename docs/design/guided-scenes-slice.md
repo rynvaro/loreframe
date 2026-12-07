@@ -35,3 +35,12 @@ revision. Replace the background with `parcel_v1` (an Object in the catalog).
 Check that the canvas changes before Save, the next revision has ratio 1.2,
 and the previous saved revision still uses 1.5. Repeat on a phone and check
 that cancel leaves the draft unchanged.
+
+Advanced reference editing and guided selection have mutually exclusive asset
+registration owners. The mounted Studio owner uses the workbench's departure
+guard; registration does not replace that guard. The owner is kept while its
+submission or exact outcome is unresolved. A guided picker that is idle can
+close on discard or when its saved revision, target or form scope changes.
+When discard removes the selected page, the coordinator selects the entry
+page for the rail, inspector and canvas together; a pinned preview source
+still resolves a missing page only within its own saved definition.

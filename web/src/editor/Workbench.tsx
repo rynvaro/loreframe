@@ -37,7 +37,7 @@ import { createSessionCleanup } from "../sessions/cleanup";
 // Reloading installs the authoritative head separately from the
 // pinned draft. A stale draft cannot be saved or silently rebased.
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   describeApiError, LoreFrameClient, type AssetSummary, type CapabilitySet,
   type ElementKind, type FrozenRequest, type WorkSummary,
@@ -111,15 +111,18 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
   const activePlayEntry = playEntryRef.current;
   const assetLockRef = useRef(false);
   const [assetLocked, setAssetLocked] = useState(false);
-  const onAssetLock = useCallback((locked: boolean) => {
+  const mountedAssetOwner = useRef<string | null>(null);
+  const onAssetLock = (owner: string, locked: boolean) => {
+    if (mountedAssetOwner.current !== owner) return;
     assetLockRef.current = locked;
     setAssetLocked(locked);
-  }, []);
+  };
   const [view, setView] = useState<WorkspaceView>("create");
   const [phonePane, setPhonePane] = useState<"canvas" | "inspector">("canvas");
   const [workspacePreviewSource, setWorkspacePreviewSource] = useState<PreviewChoice | null>(null);
   const [versionPreview, setVersionPreview] = useState<string | null>(null);
-  const [guidedScene, setGuidedScene] = useState<{ workGen: number; workId: string; revisionId: string; pageId?: string } | null>(null);
+  const [guidedScene, setGuidedScene] = useState<{ workGen: number; workId: string; revisionId: string; pageId?: string; epoch: number; target: string; nonce: number } | null>(null);
+  const guideSequence = useRef(0);
   const guidedBackgroundRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (guidedScene) guidedBackgroundRef.current?.focus();
@@ -142,6 +145,31 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
     handleApplied, handleRestored, handleActionLost, handleActionResolved, reloadHead,
     onOperation, onRemoveElement, onSelectResource, onFormValidityChange, abandonRecovery,
   } = coordinator;
+  const guideMatches = (intent: NonNullable<typeof guidedScene>, current = coordinator.getSnapshot()) =>
+    intent.workGen === current.workGen && intent.workId === current.openWorkId &&
+    intent.revisionId === current.head?.revisionId && intent.epoch === current.formEpoch &&
+    (!intent.pageId || intent.target === JSON.stringify(current.workingDefinition?.pages[intent.pageId]));
+  const guidedOwner = guidedScene && (assetLocked || guideMatches(guidedScene)) ? `guided:${guidedScene.nonce}` : null;
+  const advancedOwner = !guidedOwner && view === "advanced" && selection?.kind === "asset"
+    ? `advanced:${workGen}:${selection.id}` : null;
+  const assetOwner = guidedOwner ?? advancedOwner;
+  useLayoutEffect(() => {
+    mountedAssetOwner.current = assetOwner;
+    return () => { if (mountedAssetOwner.current === assetOwner) mountedAssetOwner.current = null; };
+  }, [assetOwner]);
+  useEffect(() => {
+    if (guidedScene && !guidedOwner && !assetLockRef.current) setGuidedScene(null);
+  }, [guidedScene, guidedOwner]);
+  const canAssetStart = (owner: string) => {
+    const current = coordinator.getSnapshot();
+    return mountedAssetOwner.current === owner && !current.editsBlocked && !current.formInvalid &&
+      (!guidedScene || owner !== guidedOwner || guideMatches(guidedScene, current));
+  };
+  const switchWorkspaceView = (next: WorkspaceView) => {
+    if (assetLockRef.current) return;
+    setGuidedScene(null);
+    setView(next);
+  };
   const clearConfirm = useCallback(() => setConfirm(null), []);
   const save = useCallback((after?: GuardProceed) => {
     if (assetLockRef.current) return;
@@ -150,6 +178,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
   const retryRecovery = useCallback(() => coordinator.retryRecovery(clearConfirm), [coordinator, clearConfirm]);
   const discard = useCallback(() => {
     if (assetLockRef.current || !coordinator.discard()) return false;
+    setGuidedScene(null);
     clearConfirm();
     return true;
   }, [coordinator, clearConfirm]);
@@ -444,7 +473,9 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
     const current = coordinator.getSnapshot();
     if (assetLockRef.current || current.editsBlocked || current.formInvalid || current.staleDraft ||
         !current.openWorkId || !current.head) return;
-    setGuidedScene({ workGen: current.workGen, workId: current.openWorkId, revisionId: current.head.revisionId, pageId: targetPageId });
+    setGuidedScene({ workGen: current.workGen, workId: current.openWorkId, revisionId: current.head.revisionId,
+      pageId: targetPageId, epoch: current.formEpoch, nonce: ++guideSequence.current,
+      target: targetPageId ? JSON.stringify(current.workingDefinition?.pages[targetPageId]) : "" });
   };
   const addWorkspaceResource = (kind: AddKind, targetPageId?: string, subtype?: ElementKind) => {
     if (assetLockRef.current) return;
@@ -583,8 +614,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
             />);
   const advancedSelection = selection?.kind === "asset" || selection?.kind === "action" || selection?.kind === "variable";
   const selectedPage = selection?.kind === "page" ? selection.id : selection?.kind === "element" ? selection.pageId : undefined;
-  const lostPage = !!selectedPage && !!workingDefinition && !workingDefinition.pages[selectedPage];
-  const pageId = lostPage ? workingDefinition?.entryPageId : selectedPage;
+  const pageId = selectedPage;
   const affectedPages = selectedProposal?.diff.changes.flatMap(change => {
     const id = change.kind === "page" ? change.id : change.pageId;
     return id && selectedProposal.candidate.pages[id] ? [id] : [];
@@ -652,19 +682,19 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
           onNewWork={requestNewWork}
           onSave={() => void save()}
           onLibrary={requestLibrary}
-          onHistory={() => { if (!assetLockRef.current) setView("versions"); }}
+          onHistory={() => switchWorkspaceView("versions")}
           onPlay={() => startPlay()}
           onPreview={() => {
              if (!assetLockRef.current) {
                if (view !== "preview") setWorkspacePreviewSource(null);
-               setView("preview");
+               switchWorkspaceView("preview");
              }
            }}
           viewBlocked={assetLocked} versionsActive={view === "versions"}
           playBlocked={assetLocked || busy || confirm !== null || recovery.kind === "unknown" || recovery.kind === "sync-required"}
           onDiscard={() => setConfirm({
             message: "Discard all unsaved edits?",
-            proceed: () => discard(),
+            proceed: () => {},
             allowSave: false,
           })}
         />
@@ -677,13 +707,13 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
               onClick={() => setRailExpanded(value => !value)}>{t("Workspace")} <ChevronDown size={16} aria-hidden /></button>
             <div id="studio-workspace-navigation" className="studio-rail-content">
               <button type="button" className="ed-button studio-ai-entry" aria-current={view === "create"}
-                disabled={assetLocked} onClick={() => setView("create")}><Sparkles size={16} aria-hidden /> {t("AI Create")}</button>
+                disabled={assetLocked} onClick={() => switchWorkspaceView("create")}><Sparkles size={16} aria-hidden /> {t("AI Create")}</button>
               <fieldset disabled={editsBlocked || assetLocked} className="ed-freeze">
                 <ResourceNav
                   definition={workingDefinition} selection={view === "edit" ? selection : null}
                   onSelect={selectWorkspaceResource} onAdd={addWorkspaceResource}
                   onAddScene={() => openGuidedScene()}
-                  onAdvanced={() => { if (!assetLockRef.current) setView("advanced"); }}
+                  onAdvanced={() => switchWorkspaceView("advanced")}
                 />
               </fieldset>
             </div>
@@ -769,20 +799,20 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
             />
           </div> : null}
 
-          {guidedScene && isCurrent(guidedScene.workGen, guidedScene.workId) && head && <div className="ed-panel"
+          {guidedScene && guidedOwner && isCurrent(guidedScene.workGen, guidedScene.workId) && head && <div className="ed-panel"
             ref={guidedBackgroundRef} tabIndex={-1} role="region" aria-label={t(guidedScene.pageId ? "Replace background" : "Add scene")}>
             <div className="ed-actions">
               <h2>{t(guidedScene.pageId ? "Replace background" : "Add scene")}</h2>
               <button type="button" className="ed-button" disabled={assetLocked}
-                onClick={() => setGuidedScene(null)}>{t("Cancel")}</button>
+                onClick={() => { if (!assetLockRef.current) setGuidedScene(null); }}>{t("Cancel")}</button>
             </div>
             <p>{t("Choose a background. The scene uses the image’s original ratio.")}</p>
-            <StudioAssets key={`${guidedScene.workGen}:${guidedScene.revisionId}:${guidedScene.pageId ?? "new-scene"}`}
+            <StudioAssets key={guidedOwner}
               client={client} navigation={navigation} workId={guidedScene.workId} storyTitle={head.definition.title}
               anyImage disabled={editsBlocked || formInvalid || staleDraft || guidedScene.revisionId !== head.revisionId}
-              onLocked={onAssetLock} onSelect={asset => {
-                if (assetLockRef.current || !isCurrent(guidedScene.workGen, guidedScene.workId)) return;
-                if (coordinator.getSnapshot().head?.revisionId !== guidedScene.revisionId ||
+              canStart={() => canAssetStart(guidedOwner)} onLocked={locked => onAssetLock(guidedOwner, locked)} onSelect={asset => {
+                if (assetLockRef.current || !canAssetStart(guidedOwner)) return;
+                if (!guideMatches(guidedScene) ||
                     !coordinator.applyGuidedScene(asset, guidedScene.pageId)) {
                   setNotice(t("This background could not be used in the current draft. Reopen the picker and try again."));
                   return;
@@ -792,7 +822,6 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
                 setPhonePane("canvas");
               }} />
           </div>}
-          {view === "edit" && lostPage && <p role="status">{t("The selected page is no longer in this draft. Preview shows the entry page.")}</p>}
           {view === "edit" && pageId && <div className="studio-phone-switch ed-actions">
             <button type="button" className="ed-button" aria-pressed={phonePane === "canvas"} onClick={() => setPhonePane("canvas")}>{t("Canvas")}</button>
             <button type="button" className="ed-button" aria-pressed={phonePane === "inspector"} onClick={() => setPhonePane("inspector")}>{t("Inspector")}</button>
@@ -814,7 +843,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
             <AdvancedResources definition={workingDefinition} selection={selection}
               onSelect={selectWorkspaceResource} onAdd={addWorkspaceResource} />
             {selection && !advancedSelection && <button type="button" className="ed-button"
-              onClick={() => setView("edit")}>{t("Back to editor")}</button>}
+              onClick={() => switchWorkspaceView("edit")}>{t("Back to editor")}</button>}
           </fieldset>}
           <div ref={view === "create" && showCanvas ? previewRegion : undefined} tabIndex={-1} className="studio-section studio-preview" hidden={!showCanvas}>
             {view === "preview" && <PreviewSource
@@ -851,11 +880,12 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
               onEditAction={id => selectWorkspaceResource({ kind: "action", id })}
               onValidityChange={onFormValidityChange}
             />
-            {selection?.kind === "asset" && <StudioAssets key={`${workGen}:${selection.id}`}
+            {advancedOwner && selection?.kind === "asset" && <StudioAssets key={advancedOwner}
               client={client} navigation={navigation} workId={openWorkId} storyTitle={head.definition.title}
-              disabled={editsBlocked || formInvalid} onLocked={onAssetLock}
+              disabled={editsBlocked || formInvalid} canStart={() => canAssetStart(advancedOwner)}
+              onLocked={locked => onAssetLock(advancedOwner, locked)}
               onSelect={asset => {
-                if (assetLockRef.current || !isCurrent(workGen, openWorkId)) return;
+                if (assetLockRef.current || !isCurrent(workGen, openWorkId) || !canAssetStart(advancedOwner)) return;
                 const current = coordinator.getSnapshot();
                 if (current.editsBlocked || current.formInvalid || current.selection !== selection) return;
                 onOperation(upsertAssetOp(selection.id, { kind: "image", catalogId: asset.catalogId }));

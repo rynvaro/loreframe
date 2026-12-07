@@ -4,13 +4,14 @@ import type { Navigation } from "../application/navigation";
 import type { AssetRole, LibraryAsset, LoreFrameClient } from "../api";
 import { useStudioText } from "./studio-copy";
 
-export function StudioAssets({ client, navigation, workId, storyTitle, disabled, onLocked, onSelect, anyImage }: {
+export function StudioAssets({ client, navigation, workId, storyTitle, disabled, onLocked, onSelect, anyImage, canStart }: {
   client: LoreFrameClient;
   navigation?: Navigation;
   workId: string;
   storyTitle: string;
   disabled: boolean;
   anyImage?: boolean;
+  canStart?: () => boolean;
   onLocked: (locked: boolean) => void;
   onSelect: (asset: LibraryAsset) => void;
 }) {
@@ -45,9 +46,9 @@ export function StudioAssets({ client, navigation, workId, storyTitle, disabled,
       </select></label>
       <WorkAssetPicker client={client} workId={workId} role={role === "all" ? undefined : role} disabled={disabled} onSelect={onSelect} />
     </>}
-    {mode === "upload" && navigation && <AssetUpload client={client} navigation={navigation} workId={workId}
+    {mode === "upload" && navigation && <AssetUpload manageDeparture={false} canStart={canStart} client={client} navigation={navigation} workId={workId}
       onUploaded={registeredAsset} onLocked={lock} />}
-    {mode === "generate" && navigation && <AssetGeneration client={client} navigation={navigation} workId={workId}
+    {mode === "generate" && navigation && <AssetGeneration manageDeparture={false} canStart={canStart} client={client} navigation={navigation} workId={workId}
       storyTitle={storyTitle} onUploaded={registeredAsset} onLocked={lock} />}
   </section>;
 }

@@ -6,9 +6,10 @@ import { roles, useAssetCopy } from "./copy";
 
 type Failure = "invalidBox" | "rejected" | "size" | "quota" | "conflict" | "unsupported";
 
-export function AssetUpload({ client, navigation, workId, onUploaded, onLocked }: {
+export function AssetUpload({ client, navigation, workId, onUploaded, onLocked, manageDeparture = true, canStart }: {
   client: LoreFrameClient; navigation: Navigation; workId?: string;
   onUploaded: (asset: LibraryAsset) => void; onLocked: (locked: boolean) => void;
+  manageDeparture?: boolean; canStart?: () => boolean;
 }) {
   const copy = useAssetCopy();
   const [file, setFile] = useState<File | null>(null);
@@ -26,10 +27,10 @@ export function AssetUpload({ client, navigation, workId, onUploaded, onLocked }
     setSrc(url);
     return () => URL.revokeObjectURL(url);
   }, [file]);
-  useEffect(() => navigation.register({
+  useEffect(() => manageDeparture ? navigation.register({
     warnOnUnload: () => frozen.current !== null,
     prepare: () => proceed => { if (!frozen.current) proceed(() => frozen.current === null); },
-  }), [navigation]);
+  }) : undefined, [navigation, manageDeparture]);
 
   async function submit(upload: FrozenAssetUpload) {
     if (sending.current) return;
@@ -67,6 +68,7 @@ export function AssetUpload({ client, navigation, workId, onUploaded, onLocked }
 
   function prepare(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (canStart?.() === false) return;
     if (!file || frozen.current || imageError) return;
     if (file.size > 8 * 1024 * 1024) { setIssue("size"); return; }
     const entries = marks.map(({ name, rect }) => [name.trim().normalize("NFC"), rect] as const);

@@ -41,6 +41,15 @@ export class WorkbenchCoordinator {
       const draft = projectDraft(next.head, next.buffer, next.baseDefinition);
       next.workingDefinition = draft.workingDefinition;
       if (draft.draftError) next.error = draft.draftError;
+      const selectedPage = next.selection?.kind === "page" ? next.selection.id :
+        next.selection?.kind === "element" ? next.selection.pageId : null;
+      const definition = next.workingDefinition;
+      if (!next.formInvalid && next.workGen === previous.workGen && selectedPage &&
+          definition?.pages[definition.entryPageId] && !definition.pages[selectedPage] &&
+          previous.workingDefinition?.pages[selectedPage]) {
+        next.selection = { kind: "page", id: definition.entryPageId };
+        next.notice = "The selected page is no longer in this draft. Preview shows the entry page.";
+      }
     }
     if (next.buffer !== previous.buffer) next.operationsText = draftText(next.buffer);
     next.dirty = next.buffer.length > 0 || next.formInvalid;

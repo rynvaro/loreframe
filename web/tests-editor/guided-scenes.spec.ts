@@ -89,13 +89,22 @@ test("a late scene preview cannot replace a newer background; discarding a new s
     await expect(page.locator(".studio-preview img.lf-scene-background")).toHaveAttribute("src", /parcel_v1/);
   } finally { release(); }
   await expect(page.locator(".studio-preview img.lf-scene-background")).toHaveAttribute("src", /parcel_v1/);
+  await page.getByRole("button", { name: "Replace background", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Replace background" })).toBeVisible();
   const tools = page.locator("summary").filter({ hasText: "Work tools" });
   const discard = page.getByRole("button", { name: "Discard", exact: true });
   if (!await discard.isVisible() && await tools.isVisible()) await tools.click();
   await discard.click();
   await page.getByRole("button", { name: "Discard and continue", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Replace background" })).toBeHidden();
   await expect(page.getByText("The selected page is no longer in this draft. Preview shows the entry page.")).toBeVisible();
   await expect(page.locator(".studio-preview")).toContainText("Hello.");
+  await expect(page.getByRole("navigation", { name: "Story structure" }).getByRole("button", { name: "Messages", exact: true }))
+    .toHaveAttribute("aria-current", "true");
+  const inspector = page.locator(".studio-properties");
+  await expect(inspector.getByLabel("Page title")).toHaveValue("Messages");
+  await inspector.getByLabel("Page title").fill("Edited entry");
+  await expect(page.locator(".studio-preview").getByRole("heading", { name: "Edited entry", exact: true }).first()).toBeVisible();
 });
 
 test("guided scene picker and canvas work on phone in Chinese and dark mode", async ({ page, request }, info) => {
@@ -116,4 +125,77 @@ test("guided scene picker and canvas work on phone in Chinese and dark mode", as
   await expect(page.locator(".studio-preview img.lf-scene-background")).toHaveAttribute("src", /parcel_v1/);
   await expect(page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).resolves.toBe(true);
   await page.screenshot({ path: info.outputPath("guided-canvas-390-zh-dark.png"), fullPage: true });
+});
+
+test("one asset owner survives a committed upload with a lost response until exact recovery", async ({ page, request }) => {
+  const { workId, revisionId } = await seed(request);
+  await page.goto(`/studio/works/${workId}`);
+  await page.getByRole("button", { name: "Advanced", exact: true }).click();
+  await page.getByRole("button", { name: "Add asset", exact: true }).click();
+  await page.getByRole("button", { name: "Upload image", exact: true }).click();
+  await expect(page.locator(".lf-asset-form")).toHaveCount(1);
+
+  await page.getByRole("button", { name: "Add scene", exact: true }).click();
+  await expect(page.locator(".lf-asset-form")).toHaveCount(0);
+  const guide = page.getByRole("region", { name: "Add scene", exact: true });
+  await guide.getByRole("button", { name: "Upload image", exact: true }).click();
+  await expect(page.locator(".lf-asset-form")).toHaveCount(1);
+  const png = await page.evaluate(() => {
+    const image = document.createElement("canvas");
+    image.width = 200; image.height = 100;
+    const g = image.getContext("2d")!;
+    g.fillStyle = "#67214e"; g.fillRect(0, 0, 200, 100);
+    return image.toDataURL().split(",")[1];
+  });
+  const form = guide.locator(".lf-asset-form");
+  await form.getByLabel("Image file").setInputFiles({ name: "guide.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+  await form.getByLabel("Image name").fill("Guided upload");
+  const ids: string[] = [];
+  let catalogId = "";
+  let release!: () => void;
+  let admitted!: () => void;
+  const held = new Promise<void>(done => { release = done; });
+  const committed = new Promise<void>(done => { admitted = done; });
+  await page.route(`**/api/works/${workId}/asset-library/uploads`, async route => {
+    const raw = route.request().postData() ?? "";
+    ids.push(raw.match(/name="requestId"\r\n\r\n([^\r\n]+)/)?.[1] ?? "");
+    if (ids.length > 1) return route.continue();
+    const result = await route.fetch();
+    expect(result.ok(), await result.text()).toBeTruthy();
+    catalogId = (await result.json()).asset.catalogId;
+    admitted();
+    await held;
+    await route.abort();
+  });
+  await form.getByRole("button", { name: "Upload image", exact: true }).click();
+  try {
+    await committed;
+    await expect(guide.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Add scene", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    await page.getByRole("link", { name: "Assets", exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/studio/works/${workId}$`));
+    await expect(page.locator(".lf-asset-form")).toHaveCount(1);
+  } finally { release(); }
+  await expect(guide.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
+  await form.getByRole("button", { name: /Retry/ }).click();
+  expect(ids[0]).not.toBe("");
+  expect(ids).toEqual([ids[0], ids[0]]);
+  await guide.getByRole("searchbox").fill("Guided upload");
+  await guide.getByRole("button", { name: "Guided upload", exact: true }).click();
+  await guide.getByRole("button", { name: "Use this image", exact: true }).click();
+  await expect(page.locator(".studio-preview img.lf-scene-background")).toHaveAttribute("src", new RegExp(catalogId));
+  await page.getByRole("link", { name: "Assets", exact: true }).click();
+  const leave = page.getByRole("alertdialog", { name: "Unsaved edits" });
+  await expect(leave).toBeVisible();
+  await leave.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect((await (await request.get(`/api/works/${workId}`)).json()).headRevisionId).toBe(revisionId);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator(".studio-preview")).toContainText("Saved preview");
+  const saved = (await (await request.get(`/api/works/${workId}`)).json()).headRevisionId;
+  const def = (await (await request.get(`/api/works/${workId}/revisions/${saved}`)).json()).definition;
+  const scene = (Object.values(def.pages) as { layout: { kind: string; aspectRatio: number; backgroundAssetId: string } }[])
+    .find(page => page.layout.kind === "scene")!;
+  expect(scene.layout.aspectRatio).toBe(2);
+  expect(def.assets[scene.layout.backgroundAssetId].catalogId).toBe(catalogId);
 });
