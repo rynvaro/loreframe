@@ -45,6 +45,7 @@ describe("application route boundary", () => {
     expect(parseRoute("/studio")).toEqual({ kind: "studio" });
     expect(parseRoute("/studio/new")).toEqual({ kind: "create" });
     expect(parseRoute("/studio/new/manual")).toEqual({ kind: "directCreate" });
+    expect(parseRoute("/studio/new/resume/setup-1")).toEqual({ kind: "draft", draftId: "setup-1" });
     expect(parseRoute("/studio/drafts/draft_1")).toEqual({ kind: "draft", draftId: "draft_1" });
     expect(parseRoute("/studio/works/A_12")).toEqual({ kind: "work", workId: "A_12" });
     expect(parseRoute("/assets")).toEqual({ kind: "assets" });

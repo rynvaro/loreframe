@@ -15,8 +15,9 @@ export function parseRoute(path: string, search = ""): Route {
   if (path === "/studio") return { kind: "studio" };
   if (path === "/studio/new") return { kind: "create" };
   if (path === "/studio/new/manual") return { kind: "directCreate" };
-  if (path.startsWith("/studio/drafts/")) {
-    const draftId = path.slice("/studio/drafts/".length);
+  for (const prefix of ["/studio/new/resume/", "/studio/drafts/"]) {
+    if (!path.startsWith(prefix)) continue;
+    const draftId = path.slice(prefix.length);
     if (workSegment.test(draftId)) return { kind: "draft", draftId };
   }
   if (path === "/assets") return { kind: "assets" };
@@ -33,7 +34,7 @@ export function parseRoute(path: string, search = ""): Route {
 }
 
 export function studioDraftPath(draftId: string) {
-  return `/studio/drafts/${encodeURIComponent(draftId)}`;
+  return `/studio/new/resume/${encodeURIComponent(draftId)}`;
 }
 
 export function studioWorkPath(workId: string) {
@@ -167,6 +168,14 @@ export function createNavigation(browser: Window) {
     register(value: DepartureGuard) {
       guard = value;
       return () => { if (guard === value) guard = null; };
+    },
+    pinStoryCreation(draftId: string) {
+      // Binding recovery metadata to this history entry is not a departure.
+      // Keep the mounted controller and its in-flight request alive.
+      if (route.kind !== "create" || traversal || url() !== current.url || !workSegment.test(draftId)) return;
+      ++attemptId;
+      current = { ...current, url: studioDraftPath(draftId) };
+      write(current, false);
     },
     navigate(path: string) {
       const target = new URL(path, location.origin);

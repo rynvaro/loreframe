@@ -8,10 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/rynvaro/axiom/domain"
 	"github.com/rynvaro/loreframe/internal/storydraft"
 )
 
@@ -187,5 +189,45 @@ func TestStoryInitializerActualWireBudgetWithEscapedUnicode(t *testing.T) {
 	}
 	if _, err = makeDraft(ctx, nil); !errors.Is(err, storydraft.ErrGenerationBudget) || calls.Load() != 2 {
 		t.Fatalf("wire rejection was not reconciled as a certain pre-send budget failure: calls=%d %v", calls.Load(), err)
+	}
+}
+
+func TestInitializerEnforcesShortOpeningAndSeparatesGeneratedKeywords(t *testing.T) {
+	stage := &initializerTool{include: true, staged: make(map[string]storydraft.Content)}
+	content := storydraft.Content{
+		Title: "海港", CharacterName: "小雨", CharacterPersona: "海港向导",
+		Opening: "你来得正好。要一起去旧码头吗？",
+		InitialWorldbook: []storydraft.InitialEntry{{
+			Content:  "潮水落下后，旧码头露出一扇门。",
+			Keywords: []string{"旧码头，潮水、Old Pier；灯塔", "old pier", " 旧码头 "},
+		}},
+	}
+	execute := func(c storydraft.Content) (string, error) {
+		data, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stage.Execute(context.Background(), domain.ToolCall{Arguments: string(data)})
+	}
+	id, err := execute(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"旧码头", "潮水", "Old Pier", "灯塔"}
+	got := stage.staged[id]
+	if got.Opening != content.Opening || !slices.Equal(got.InitialWorldbook[0].Keywords, want) {
+		t.Fatalf("unexpected staging: %+v", got)
+	}
+	for _, opening := range []string{strings.Repeat("海", 321), "第一段。\n第二段。"} {
+		invalid := content.Clone()
+		invalid.Opening = opening
+		if _, err := execute(invalid); err == nil || !strings.Contains(err.Error(), "one short paragraph") {
+			t.Fatalf("expected an actionable opening rejection: %v", err)
+		}
+	}
+	invalid := content.Clone()
+	invalid.InitialWorldbook[0].Keywords = []string{"一，二，三，四，五，六"}
+	if _, err := execute(invalid); err == nil || !strings.Contains(err.Error(), "five distinct") {
+		t.Fatalf("excess keywords should be corrected, not silently truncated: %v", err)
 	}
 }

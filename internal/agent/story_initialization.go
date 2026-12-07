@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rynvaro/axiom"
 	"github.com/rynvaro/axiom/domain"
@@ -25,6 +26,7 @@ import (
 const (
 	ToolStageStoryDraft             = "stage_story_draft"
 	initializerStageBytes           = 16 << 10
+	initializerOpeningRunes         = 320
 	initializerOutputTokens         = 4096
 	DefaultInitializerContextTokens = 32768
 )
@@ -34,15 +36,15 @@ var stageStoryDraftSchema = []byte(`{
  "required":["title","characterName","characterPersona","opening"],
  "properties":{
    "title":{"type":"string"},"characterName":{"type":"string"},
-   "characterPersona":{"type":"string"},"opening":{"type":"string"},
+   "characterPersona":{"type":"string"},"opening":{"type":"string","description":"First spoken turn only: 1–2 short sentences, one paragraph, at most 320 characters."},
    "avatarCatalogId":{"type":"string"},
    "initialWorldbook":{"type":"array","items":{"type":"object",
     "required":["keywords","content"],"additionalProperties":false,
-    "properties":{"keywords":{"type":"array","items":{"type":"string"}},"content":{"type":"string"}}}}
+    "properties":{"keywords":{"type":"array","description":"One to five distinct literal keywords.","items":{"type":"string","description":"One literal name or phrase, not a delimited list."}},"content":{"type":"string"}}}}
  }
 }`)
 
-const storyInitializationPrompt = "You initialize an editable story draft from its brief. Do not create a work, modify existing resources or invent an asset ID. Stage a concise title, first character name and persona, and player-visible opening in the brief's language. Avatar is optional; use only an ID from the supplied list. Use stage_story_draft as the only tool, then finish with a short acknowledgement. If rejected, correct at most once. "
+const storyInitializationPrompt = "You initialize an editable story draft from its brief. Do not create a work, modify existing resources or invent an asset ID. Stage a concise title, first character name and persona, and a player-visible opening in the brief's language. The opening is only the first character's first spoken turn: one short paragraph, one or two sentences, and at most 320 Unicode characters. Aim for at most 120 Chinese characters or 55 English words. Start the interaction with an invitation or question; do not retell the backstory or bundle worldbook lore into the opening. Avatar is optional; use only an ID from the supplied list. Use stage_story_draft as the only tool, then finish with a short acknowledgement. If rejected, correct at most once. "
 
 type StoryInitializer struct {
 	provider      model.Model
@@ -150,7 +152,7 @@ func (a *StoryInitializer) Prepare(ctx context.Context, i storydraft.Intent) (st
 	}
 	instructions := storyInitializationPrompt
 	if i.IncludeInitialWorldbook {
-		instructions += "Optionally stage up to three complete initialWorldbook entries grounded in the brief, each with one to five likely literal trigger words and short setting text. Keep that setting text out of the player-facing opening."
+		instructions += "Optionally stage up to three complete initialWorldbook entries grounded in the brief, each with one to five distinct literal keywords or short phrases that a player is likely to type, plus short setting text. Put one keyword per array item. Do not join keywords with punctuation inside an item. Keep multiword names intact; do not split on spaces or into individual Chinese characters. Prefer specific names, places and objects, not broad terms like story or world. Keep that setting text out of the player-facing opening."
 	} else {
 		instructions += "Do not return initialWorldbook."
 	}
@@ -177,6 +179,35 @@ type initializerTool struct {
 	staged  map[string]storydraft.Content
 }
 
+// normalizeInitializerKeywords repairs common list punctuation in generated
+// fields only. Manual and already saved keyword values keep their semantics.
+func normalizeInitializerKeywords(rows []storydraft.InitialEntry) {
+	for i := range rows {
+		var keywords []string
+		for _, raw := range rows[i].Keywords {
+			for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
+				return strings.ContainsRune(",，、;；\r\n", r)
+			}) {
+				word := strings.TrimSpace(part)
+				if word == "" {
+					continue
+				}
+				duplicate := false
+				for _, prior := range keywords {
+					if strings.EqualFold(prior, word) {
+						duplicate = true
+						break
+					}
+				}
+				if !duplicate {
+					keywords = append(keywords, word)
+				}
+			}
+		}
+		rows[i].Keywords = keywords
+	}
+}
+
 func (t *initializerTool) Execute(_ context.Context, call domain.ToolCall) (string, error) {
 	data := []byte(call.Arguments)
 	invalid := func() (string, error) {
@@ -197,7 +228,19 @@ func (t *initializerTool) Execute(_ context.Context, call domain.ToolCall) (stri
 			return invalid()
 		}
 	}
-	if strings.TrimSpace(c.CharacterPersona) == "" || strings.TrimSpace(c.Opening) == "" ||
+	c.Opening = strings.TrimSpace(c.Opening)
+	if utf8.RuneCountInString(c.Opening) > initializerOpeningRunes || strings.ContainsAny(c.Opening, "\r\n") {
+		return "", &tool.PublicError{Message: "Write only the first spoken turn in one short paragraph, no more than 320 characters."}
+	}
+	if t.include {
+		normalizeInitializerKeywords(c.InitialWorldbook)
+		for _, row := range c.InitialWorldbook {
+			if len(row.Keywords) > storydraft.MaxInitialKeywords {
+				return "", &tool.PublicError{Message: "Use at most five distinct trigger keywords per setting, one keyword per array item."}
+			}
+		}
+	}
+	if strings.TrimSpace(c.CharacterPersona) == "" || c.Opening == "" ||
 		(c.AvatarCatalogID != "" && !t.allowed[c.AvatarCatalogID]) || storydraft.ValidateSuggestion(c, t.include) != nil {
 		return invalid()
 	}

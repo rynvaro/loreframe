@@ -85,7 +85,7 @@ class Handler(BaseHTTPRequestHandler):
                 fields = {"title": "The Low Tide", "characterName": "Mira",
                           "characterPersona": "A guide", "opening": "Welcome to the coast."}
                 if "Optionally stage" in str(messages[0].get("content", "")):
-                    fields["initialWorldbook"] = [{"keywords": ["lighthouse", "灯塔"],
+                    fields["initialWorldbook"] = [{"keywords": ["lighthouse，灯塔", "LIGHTHOUSE"],
                                                    "content": "Low tide reveals a hidden door."}]
                 if spec["brief"] == "Fixture: no draft.":
                     payload = text_answer("No tool called.")

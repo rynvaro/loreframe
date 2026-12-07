@@ -5,10 +5,8 @@ This is the #75 new/resume presentation over the existing
 [generation API](story-draft-generation-api.md), and
 [initial worldbook contract](initial-worldbook.md).
 
-- My stories lists unfinished drafts separately from saved playable works.
-  Opening `/studio/new` makes no write; Start a draft explicitly creates an
-  empty draft. `/studio/drafts/{draftId}` is a read-only deep link on load.
-  `/studio/new/manual` preserves direct creation without a draft.
+- `/studio/new` opens the AI-assisted and manual setup form directly without a write. Saving progress, requesting AI help, or creating a story allocates the internal draft only if needed. My stories and the playable gallery list saved works only; earlier setup progress is accessible through a disclosure on the untouched creation form.
+- Once allocated, the recovery address `/studio/new/resume/{draftId}` replaces the current history entry without discarding the mounted form or its frozen requests. Reload and existing `/studio/drafts/{draftId}` links read the saved setup; `/studio/new/manual` remains a legacy compatibility link. Neither is an extra product step.
 - The dedicated draft controller keeps one saved snapshot and editable buffer.
   Saves and terminal transitions use frozen request bytes. An uncertain
   response never silently creates a new request. A newer saved version is
@@ -31,8 +29,7 @@ This is the #75 new/resume presentation over the existing
 
 ## Acceptance rehearsal
 
-1. On My stories, start a draft, save a partial setup, leave, and resume it
-   from Unfinished drafts. Verify read-only reload and both UI locales/themes.
+1. Open New story, confirm no write on entry, save partial progress, leave, and resume from the creation form. Verify the saved work list excludes unfinished setup and that reload is read-only in both locales and themes.
 2. With configured DeepSeek, explicitly generate with starter suggestions on,
    then edit the title and a trigger. Try a second run with the option off and
    make sure the saved entries remain. Confirm the resulting replacement

@@ -11,9 +11,23 @@ function TriggerInput({ row, onChange, t }: {
   // editable slot. Enter commits the slot, but never an IME composition.
   const [editing, setEditing] = useState<number>();
   const pending = editing === undefined ? "" : hints[editing] ?? "";
+  const [limit, setLimit] = useState(false);
   function finish() {
     if (composing.current || editing === undefined) return;
+    const proposed = [
+      ...hints.slice(0, editing),
+      ...pending.split(/[,，、;；\r\n]+/u).map(word => word.trim()).filter(Boolean),
+      ...hints.slice(editing + 1),
+    ];
+    const unique = proposed.filter((word, index) =>
+      proposed.findIndex(other => other.toLowerCase() === word.toLowerCase()) === index);
+    if (unique.length > 5) {
+      setLimit(true);
+      return;
+    }
+    setLimit(false);
     setEditing(undefined);
+    onChange({ ...row, keywords: unique });
   }
   return <div className="lf-draft-triggers">
     <div>{t.trigger}</div>
@@ -21,7 +35,7 @@ function TriggerInput({ row, onChange, t }: {
       {hints.map((text, i) => i === editing ? null : <li key={i}>
         <button type="button" onClick={() => setEditing(i)}>{text || t.trigger}</button>
         <button type="button" aria-label={`${t.removeTrigger}: ${text || i + 1}`}
-          onClick={() => { setEditing(undefined); onChange({ ...row, keywords: hints.filter((_, ix) => ix !== i) }); }}>×</button>
+          onClick={() => { setLimit(false); setEditing(undefined); onChange({ ...row, keywords: hints.filter((_, ix) => ix !== i) }); }}>×</button>
       </li>)}
     </ul>
     <div className="lf-draft-trigger-entry">
@@ -30,10 +44,23 @@ function TriggerInput({ row, onChange, t }: {
         onCompositionStart={() => { composing.current = true; }}
         onCompositionEnd={() => { composing.current = false; }}
         onChange={event => {
+          setLimit(false);
           const index = editing ?? hints.length;
           const next = [...hints];
           next[index] = event.currentTarget.value;
           setEditing(index);
+          onChange({ ...row, keywords: next });
+        }}
+        onPaste={event => {
+          const text = event.clipboardData.getData("text/plain");
+          if (!/[\r\n]/u.test(text) || composing.current) return;
+          event.preventDefault();
+          const input = event.currentTarget;
+          const next = [...hints];
+          const index = editing ?? hints.length;
+          next[index] = pending.slice(0, input.selectionStart ?? 0) +
+            text.replace(/[\r\n]+/gu, "、") + pending.slice(input.selectionEnd ?? pending.length);
+          setEditing(index); setLimit(false);
           onChange({ ...row, keywords: next });
         }}
         onKeyDown={event => {
@@ -43,6 +70,7 @@ function TriggerInput({ row, onChange, t }: {
         }} />
       <button type="button" disabled={editing === undefined || !pending.trim()} onClick={finish}>{t.addTrigger}</button>
     </div>
+    {limit && <small role="alert">{t.triggerLimit}</small>}
   </div>;
 }
 

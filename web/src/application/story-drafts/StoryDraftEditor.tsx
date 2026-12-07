@@ -1,55 +1,16 @@
-import { BookOpen, Feather, FilePlus2, Sparkles } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ApiError, createStoryDraftRequest, type FrozenRequest, type LoreFrameClient, type StoryDraftContent } from "../../api";
+import { BookOpen, Feather, Sparkles } from "lucide-react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { type LoreFrameClient, type StoryDraftContent } from "../../api";
 import { WorkAssetPicker } from "../assets/picker";
 import { RouteLink } from "../chrome";
-import { studioDraftPath, studioWorkPath, type Navigation } from "../navigation";
+import { studioWorkPath, type Navigation } from "../navigation";
 import { createStoryDraftController } from "./controller";
 import { useDraftCopy, type DraftCopy } from "./copy";
 import { WorldbookFields } from "./WorldbookFields";
+import { ResumeStoryCreation } from "./ResumeStoryCreation";
 import "./story-drafts.css";
 
 type Props = { client: LoreFrameClient; navigation: Navigation };
-
-export function StartDraft({ client, navigation }: Props) {
-  const t = useDraftCopy();
-  const pending = useRef<FrozenRequest | null>(null);
-  const active = useRef(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  useEffect(() => navigation.register({
-    prepare: () => proceed => { if (!active.current) proceed(() => !active.current); },
-    warnOnUnload: () => active.current,
-  }), [navigation]);
-  async function start() {
-    if (active.current) return;
-    active.current = true;
-    setBusy(true);
-    setError(undefined);
-    const op = pending.current ??= createStoryDraftRequest();
-    try {
-      const draft = await client.writeStoryDraft(op);
-      pending.current = null;
-      active.current = false;
-      navigation.navigate(studioDraftPath(draft.draftId));
-    } catch (e) {
-      if (e instanceof ApiError && (e.status < 500 || e.code === "capacity_exceeded")) pending.current = null;
-      setError(e instanceof ApiError ? e.code : "transport");
-    } finally {
-      active.current = false;
-      setBusy(false);
-    }
-  }
-  return <section className="lf-draft-shell lf-draft-start">
-    <RouteLink path="/studio" navigation={navigation}>{t.back}</RouteLink>
-    <h1>{t.newTitle}</h1><p>{t.newIntro}</p>
-    {error && <p role="alert">{errorMessage(t, error)}</p>}
-    <button type="button" className="lf-product-button lf-product-primary" disabled={busy} onClick={() => void start()}>
-      <FilePlus2 size={17} aria-hidden="true" /> {busy ? t.saving : pending.current ? t.retryOriginal : t.start}
-    </button>
-    <RouteLink path="/studio/new/manual" navigation={navigation}>{t.direct}</RouteLink>
-  </section>;
-}
 
 function errorMessage(t: DraftCopy, code: string, field?: string) {
   if (field?.includes("initialWorldbook") && code === "invalid_input") return t.incomplete;
@@ -65,9 +26,9 @@ function errorMessage(t: DraftCopy, code: string, field?: string) {
   }
 }
 
-export function StoryDraftEditor({ client, navigation, draftId }: Props & { draftId: string }) {
+export function StoryDraftEditor({ client, navigation, draftId }: Props & { draftId?: string }) {
   const t = useDraftCopy();
-  const [draft] = useState(() => createStoryDraftController(client, draftId));
+  const [draft] = useState(() => createStoryDraftController(client, draftId, navigation.pinStoryCreation));
   const state = useSyncExternalStore(draft.subscribe, draft.getSnapshot);
   const [mode, setMode] = useState<"ai" | "manual">("ai");
   const [include, setInclude] = useState(false);
@@ -91,9 +52,11 @@ export function StoryDraftEditor({ client, navigation, draftId }: Props & { draf
   const base = state.saved;
   const content = state.content;
   const g = state.generation;
-  const active = base?.state === "active";
+  const active = base?.state === "active" || (!draftId && !base);
   const disabled = !!state.busy || state.cancelling || !!state.unknown;
   const mayWrite = active && !disabled && !state.conflict && !state.needsRead;
+  const complete = [content.title, content.characterName, content.characterPersona, content.opening]
+    .every(value => value.trim().length > 0);
   const edit = (change: Partial<StoryDraftContent>) => draft.edit({ ...draft.getSnapshot().content, ...change });
   const rows = content.initialWorldbook ?? [];
   const mayGenerate = mayWrite && !g?.resumeIntent && !!content.brief.trim();
@@ -120,12 +83,13 @@ export function StoryDraftEditor({ client, navigation, draftId }: Props & { draf
   return <div className="lf-draft-shell">
     <header className="lf-draft-header">
       <RouteLink path="/studio" navigation={navigation}>{t.back}</RouteLink>
-      <h1><BookOpen size={24} aria-hidden="true" /> {base?.content.title || t.draft}</h1>
-      {active && <p aria-live="polite">{state.busy === "save" ? t.saving : draft.dirty() ? t.unsaved : t.saved}</p>}
+      <h1><BookOpen size={24} aria-hidden="true" /> {t.newTitle}</h1>
+      {active && <p aria-live="polite">{state.busy === "allocate" || state.busy === "save" ? t.saving
+        : draft.dirty() ? t.unsaved : base ? t.saved : t.newIntro}</p>}
     </header>
     {departure && <p role="status">{t.busyLeave}</p>}
     {state.error && <p role="alert">{errorMessage(t, state.error, state.field)}</p>}
-    {!base && (state.busy ? <p role="status">{t.load}</p> :
+    {draftId && !base && (state.busy ? <p role="status">{t.load}</p> :
       <button type="button" className="lf-product-button" onClick={draft.refresh}>{t.retry}</button>)}
     {base?.state === "discarded" && <p>{t.discarded}</p>}
     {base?.state === "converted" && <div className="lf-draft-panel">
@@ -147,6 +111,8 @@ export function StoryDraftEditor({ client, navigation, draftId }: Props & { draf
     </section>}
     {state.needsRead && !state.unknown && <button type="button" className="lf-product-button"
       disabled={!!state.busy} onClick={draft.refresh}>{t.refresh}</button>}
+    {!draftId && !base && !draft.dirty() && !state.unknown && !state.busy &&
+      <ResumeStoryCreation client={client} navigation={navigation} />}
     {active && <>
       <div className="lf-draft-layout">
         <section className="lf-draft-panel lf-draft-idea">
@@ -180,9 +146,9 @@ export function StoryDraftEditor({ client, navigation, draftId }: Props & { draf
               <button type="button" className="lf-product-button" disabled={!mayWrite}
                 onClick={draft.copySuggestion}>{t.copySuggestion}</button>
             </>}
-            {g?.status === "pending" && g.interrupted && g.resumeIntent && g.resumeIntent.expectedVersion !== base.version && <p>{t.cannotResume}</p>}
+            {g?.status === "pending" && g.interrupted && g.resumeIntent && g.resumeIntent.expectedVersion !== base?.version && <p>{t.cannotResume}</p>}
             {g?.status === "pending" && g.interrupted && <button type="button" className="lf-product-button"
-              disabled={!mayWrite || draft.dirty() || g.resumeIntent?.expectedVersion !== base.version}
+              disabled={!mayWrite || draft.dirty() || g.resumeIntent?.expectedVersion !== base?.version}
               onClick={resumeGeneration}>{t.resumeGenerate}</button>}
             {(state.busy === "generate" || g?.status === "pending") && <>
               <button type="button" className="lf-product-button" disabled={!draft.mayCancelGeneration()}
@@ -215,9 +181,9 @@ export function StoryDraftEditor({ client, navigation, draftId }: Props & { draf
         </section>
       </div>
       <footer className="lf-draft-actions">
-        <button type="button" className="lf-product-button lf-draft-discard" disabled={!mayWrite} onClick={() => void end("discard")}>{t.discard}</button>
+        {base && <button type="button" className="lf-product-button lf-draft-discard" disabled={!mayWrite} onClick={() => void end("discard")}>{t.discard}</button>}
         <button type="button" className="lf-product-button" disabled={!mayWrite || !draft.dirty()} onClick={() => void draft.save()}>{t.save}</button>
-        <button type="button" className="lf-product-button lf-product-primary" disabled={!mayWrite} onClick={() => void end("confirm")}>{t.create}</button>
+        <button type="button" className="lf-product-button lf-product-primary" disabled={!mayWrite || !complete} onClick={() => void end("confirm")}>{t.create}</button>
       </footer>
     </>}
   </div>;
