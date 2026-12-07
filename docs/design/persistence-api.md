@@ -162,7 +162,7 @@ Use server configuration for listen address, DB path, asset catalog path, LLM ba
 
 ## 10. Deployment and security
 
-Serve built web UI and API from one local Go service (embed or static files). Default to loopback and same origin; enforce allowed Host/Origin on browser writes to mitigate cross-site/localhost attacks; no permissive CORS. Use bounded request parsing, safe text rendering, approved image content, server-side credentials and redacted diagnostics. Trace routes disabled by default; only explicit local debug mode exposes sanitized outgoing messages. Protect data directory with local permissions. Do not commit secrets, private assessment materials or generated builds. Provide startup, configuration, restart and verification instructions.
+Serve built web UI and API from one local Go service (embed or static files). See [standalone release](standalone-deployment.md) for embedded builds. Default to loopback and same origin; enforce allowed Host/Origin on browser writes to mitigate cross-site/localhost attacks; no permissive CORS. Use bounded request parsing, safe text rendering, approved image content, server-side credentials and redacted diagnostics. Trace routes disabled by default; only explicit local debug mode exposes sanitized outgoing messages. Protect data directory with local permissions. Do not commit secrets, private assessment materials or generated builds. Provide startup, configuration, restart and verification instructions.
 
 Local single-user scope is intentional. Separate product roles are not authenticated principals. Do not expose this version as a public multi-tenant service; public deployment needs authentication, authorization, isolation, privacy and further security work. No Docker/Kubernetes requirement.
 
