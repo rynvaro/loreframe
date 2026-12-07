@@ -25,7 +25,7 @@ func (s *Server) assetError(w http.ResponseWriter, err error) {
 	}
 	status := http.StatusInternalServerError
 	switch code {
-	case work.CodeInvalidInput, "malformed_request", "asset_cursor_invalid":
+	case work.CodeInvalidInput, "malformed_request", "asset_cursor_invalid", "generation_thinking_unsupported":
 		status = http.StatusBadRequest
 	case "asset_not_found", "asset_operation_not_found":
 		status = http.StatusNotFound

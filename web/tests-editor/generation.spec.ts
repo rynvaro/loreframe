@@ -400,3 +400,37 @@ test("a generated image can be selected as a guided scene background and explici
   expect(scene.layout.aspectRatio).toBe(1.6);
   expect(def.assets[scene.layout.backgroundAssetId].catalogId).toBe(asset);
 });
+
+test("generation review freezes the thinking choice and only active requests show a spinner", async ({ page }) => {
+  await page.goto("/assets");
+  await page.getByRole("button", { name: "Shared library", exact: true }).click();
+  await page.getByRole("button", { name: "Generate SVG", exact: true }).click();
+  const panel = page.getByRole("region", { name: "Generate SVG", exact: true });
+  const thinking = panel.getByRole("checkbox", { name: "Enable thinking", exact: true });
+  await expect(thinking).toBeChecked();
+  await panel.getByLabel("Drawing brief").fill("Draw a rainy bookshop.");
+  await thinking.uncheck();
+  await panel.getByRole("button", { name: "Review generation" }).click();
+  await expect(panel.getByText("Thinking: off for this generation")).toBeVisible();
+  let finish!: () => void;
+  const held = new Promise<void>(resolve => { finish = resolve; });
+  await page.route("**/api/asset-library/generations", async route => {
+    expect(route.request().postDataJSON().disableThinking).toBe(true);
+    await held;
+    await route.fulfill({ status: 400, json: { error: { code: "generation_thinking_unsupported", message: "Unsupported" } } });
+  });
+  await panel.getByRole("button", { name: "Confirm and generate" }).click();
+  try {
+    await expect(panel.getByRole("status")).toHaveText("Generating…");
+    const spinner = panel.locator(".lf-generation-spinner");
+    await expect(spinner).toBeVisible();
+    await expect(spinner).toHaveCSS("animation-name", "lf-generation-spin");
+  } finally {
+    finish();
+  }
+  await expect(panel.getByRole("alert")).toContainText("cannot turn thinking off");
+  await expect(panel.locator(".lf-generation-spinner")).toHaveCount(0);
+  await panel.getByRole("button", { name: "Edit brief" }).click();
+  await expect(panel.getByLabel("Drawing brief")).toHaveValue("Draw a rainy bookshop.");
+  await expect(thinking).not.toBeChecked();
+});

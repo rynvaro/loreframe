@@ -72,6 +72,13 @@ func (r *Runtime) GenerateVector(ctx context.Context, intent assets.GenerationIn
 	// An attempt owns its own Store, not an application Creator or
 	// player session. There is no retained history after generation.
 	var provider model.Model = r.CreatorModel(nil)
+	if intent.DisableThinking {
+		nonThinking, err := r.svgNonThinkingModel()
+		if err != nil {
+			return err
+		}
+		provider = nonThinking
+	}
 	observe := assets.SVGRunObserver(ctx)
 	var output *vectorModelMetrics
 	if observe != nil {

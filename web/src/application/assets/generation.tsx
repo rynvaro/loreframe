@@ -1,3 +1,4 @@
+import { LoaderCircle } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type ChangeEvent } from "react";
 import { ApiError, assetLibraryBase, freezeJson, newRequestId, type FrozenRequest, type GenerationFailure, type GenerationStatus,
   type LibraryAsset, type LoreFrameClient } from "../../api";
@@ -8,6 +9,7 @@ import { generationDefaults, type GenerationDefaults } from "./generation-defaul
 
 type Draft = {
   brief: string;
+  disableThinking?: true;
   constraints: {
     width: number; height: number; anchorNames: string[];
     metadata: { name: string; role: string; category?: string; style?: string; description?: string; tags?: string[]; aliases?: string[] };
@@ -15,8 +17,9 @@ type Draft = {
 };
 type Operation = { id: string; request?: FrozenRequest };
 type View = "active" | "pending" | "inactive" | "unknown" | "missing" | "cancelled" | "refused";
-type Refusal = "invalid" | "unavailable" | "quota" | "busy" | "libraryFull" | "historyFull" | "conflict" | "tooLong";
+type Refusal = "invalid" | "unavailable" | "quota" | "busy" | "libraryFull" | "historyFull" | "conflict" | "tooLong" | "thinkingUnsupported";
 const refusalCodes: Partial<Record<string, Refusal>> = {
+  generation_thinking_unsupported: "thinkingUnsupported",
   generation_unavailable: "unavailable", capacity_exceeded: "quota", invalid_input: "invalid",
   generation_busy: "busy", generation_library_full: "libraryFull", generation_history_full: "historyFull",
   malformed_request: "invalid", asset_operation_conflict: "conflict", generation_input_too_large: "tooLong",
@@ -50,6 +53,7 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
   const copy = useGenerationCopy();
   const fields = useAssetCopy();
   const [brief, setBrief] = useState("");
+  const [thinking, setThinking] = useState(true);
   const [overrides, setOverrides] = useState<Partial<GenerationDefaults>>({});
   const defaults = generationDefaults(brief, copy.untitled);
   const effective = { ...defaults, ...overrides };
@@ -128,7 +132,7 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     }
     setView(null);
     setRefusal(null);
-    setReview({ brief, constraints: { width, height,
+    setReview({ brief, ...(!thinking ? { disableThinking: true as const } : {}), constraints: { width, height,
       anchorNames, metadata: { name: text("name"), role: text("role"), category: text("category"),
         style: text("style"), description: text("description"), tags, aliases } } });
     lock(true);
@@ -300,6 +304,14 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
       <p>{copy.quickHelp}</p>
       <div><label>{copy.brief}<textarea ref={briefing} name="brief" maxLength={2000} required rows={4}
         value={brief} onChange={event => setBrief(event.currentTarget.value)} {...inputStatus("brief")} /></label>{errorFor("brief")}</div>
+      <div>
+        <label className="lf-generation-thinking">
+          <input type="checkbox" checked={thinking} onChange={event => setThinking(event.currentTarget.checked)}
+            aria-describedby={`${inputId}-thinking-help`} />
+          {copy.thinking}
+        </label>
+        <small id={`${inputId}-thinking-help`}>{copy.thinkingHelp}</small>
+      </div>
       <details ref={advanced} className="lf-generation-advanced">
         <summary>{copy.advanced}</summary>
         <p>{copy.limits}</p>
@@ -335,6 +347,7 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
       {review.constraints.anchorNames.length > 0
         ? <p><strong>{copy.reviewMarks}:</strong> <span>{review.constraints.anchorNames.join(", ")}</span></p>
         : <p className="ed-status">{copy.noMarks}</p>}
+      <p>{review.disableThinking ? copy.thinkingDisabled : copy.thinkingDefault}</p>
       <p>{copy.consent}</p>
       <div className="lf-library-actions">
         <button type="button" className="lf-product-button lf-product-primary" onClick={() => begin(review)}>{copy.confirm}</button>
@@ -344,7 +357,9 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     </div>}
     {operation && <div>
       <p>{copy.reference}: <code>{operation.id}</code></p>
-      {view && view !== "refused" && <p role={view === "unknown" ? "alert" : "status"}>
+      {view && view !== "refused" && <p className="lf-generation-status" role={view === "unknown" ? "alert" : "status"}>
+        {(view === "active" || view === "pending") &&
+          <LoaderCircle className="lf-generation-spinner" aria-hidden="true" size={18} />}
         {view === "inactive" && retryExhausted ? copy.exhausted : copy[view]}
       </p>}
       {view === "inactive" && failure && <p className="ed-status">{copy.failures[failure]}</p>}
@@ -361,8 +376,11 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
         </>}
         {canReset && <button type="button" className="lf-product-button" onClick={() => {
           current.current = null; setOperation(null); setView(null); setRefusal(null); setRetryExhausted(false); setFailure(null);
-          setBrief(""); setOverrides({}); setFormProblems([]); lock(false);
-        }}>{copy.other}</button>}
+          if (view !== "refused") {
+            setBrief(""); setThinking(true); setOverrides({});
+          }
+          setFormProblems([]); lock(false);
+        }}>{view === "refused" ? copy.back : copy.other}</button>}
       </div>
     </div>}
     {!operation && !review && <details className="lf-generation-advanced">

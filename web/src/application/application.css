@@ -249,6 +249,17 @@
 .lf-generation-advanced[open] { padding-block-end: .7rem; }
 .lf-generation-advanced > :not(summary) { margin-block-start: .65rem; }
 .lf-generation-review { overflow-wrap: anywhere; }
+.lf-asset-form .lf-generation-thinking, .lf-generation-status {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+}
+.lf-generation-thinking input[type="checkbox"] { inline-size: 1rem; block-size: 1rem; }
+.lf-generation-spinner { flex: none; animation: lf-generation-spin .85s linear infinite; }
+@keyframes lf-generation-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .lf-generation-spinner { animation: none; }
+}
 .lf-generation-field-error { display: block; margin-block-start: .25rem; overflow-wrap: anywhere; }
 .lf-dynamic-library :is(input, select, textarea) {
   min-width: 0;

@@ -33,8 +33,9 @@ type GenerationConstraints struct {
 }
 
 type GenerationIntent struct {
-	Brief       string                `json:"brief"`
-	Constraints GenerationConstraints `json:"constraints"`
+	Brief           string                `json:"brief"`
+	Constraints     GenerationConstraints `json:"constraints"`
+	DisableThinking bool                  `json:"disableThinking,omitempty"`
 }
 
 // MaxGenerationModelInputBytes is the encoded model input ceiling.
@@ -94,6 +95,7 @@ type Generator struct {
 	mu               sync.Mutex
 	active           map[string]*generationAttempt
 	diagnosticLogger *log.Logger
+	thinkingControl  bool
 }
 
 type generationAttempt struct {
@@ -113,6 +115,12 @@ type generationRow struct {
 
 func NewGenerator(lib *Library, produce VectorProducer, authorize AuthorizeGenerationSession, acquireRun func() (func(), bool)) *Generator {
 	return &Generator{lib: lib, produce: produce, authorize: authorize, acquireRun: acquireRun, active: make(map[string]*generationAttempt)}
+}
+
+// WithThinkingControl enables provider-specific opt-out before serving requests.
+func (g *Generator) WithThinkingControl(enabled bool) *Generator {
+	g.thinkingControl = enabled
+	return g
 }
 
 func generationScope(workID string) Scope {
@@ -229,6 +237,9 @@ func (g *Generator) begin(ctx context.Context, workID, sessionID, id string, int
 	}
 	if g.produce == nil {
 		return GenerationStatus{}, nil, libraryError("generation_unavailable")
+	}
+	if intent.DisableThinking && !g.thinkingControl {
+		return GenerationStatus{}, nil, libraryError("generation_thinking_unsupported")
 	}
 	if len(g.active) >= MaxActiveGenerations {
 		return GenerationStatus{}, nil, libraryError("generation_busy")

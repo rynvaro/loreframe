@@ -13,11 +13,11 @@ type generationRequest struct {
 }
 
 func (in *generationRequest) UnmarshalJSON(data []byte) error {
-	fields, err := strictFields(data, "generationOperationId", "brief", "constraints", "creatorSessionId")
+	fields, err := strictFields(data, "generationOperationId", "brief", "constraints", "creatorSessionId", "disableThinking")
 	if err != nil {
 		return err
 	}
-	for key, next := range map[string]any{"generationOperationId": &in.ID, "brief": &in.Intent.Brief, "creatorSessionId": &in.SessionID} {
+	for key, next := range map[string]any{"generationOperationId": &in.ID, "brief": &in.Intent.Brief, "creatorSessionId": &in.SessionID, "disableThinking": &in.Intent.DisableThinking} {
 		if _, err := decodeStrictField(fields, key, next); err != nil {
 			return err
 		}

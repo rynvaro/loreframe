@@ -179,6 +179,7 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 	var traces *agent.TraceStore
 	var gated *agent.GatedDialogue
 	var produce assets.VectorProducer
+	var svgThinkingControl bool
 	var authorize assets.AuthorizeGenerationSession
 	var draftPrepare storydraft.Prepare
 	if cfg.LLMModel != "" {
@@ -227,6 +228,7 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		draftPrepare = initializer.Prepare
 		traces = rt.Traces()
 		produce = rt.GenerateVector
+		svgThinkingControl = rt.SupportsSVGThinkingControl()
 		authorize = creators.WithGenerationSession
 	} else {
 		// Offline mode: no live model is configured. Play sessions
@@ -261,7 +263,7 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		_ = listener.Close()
 		return err
 	}
-	generator := assets.NewGenerator(library, produce, authorize, gate.TryAcquireRun)
+	generator := assets.NewGenerator(library, produce, authorize, gate.TryAcquireRun).WithThinkingControl(svgThinkingControl)
 	if cfg.SVGDiagnostics {
 		generator.WithDiagnosticLogger(logger)
 	}

@@ -250,3 +250,76 @@ func TestSVGDiagnosticsSeparateModelValidationAndRegistration(t *testing.T) {
 		})
 	}
 }
+
+func TestSVGOptOutModifiesOnlyItsProviderRequests(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	f := newDiscoveryFixture(t, ctx)
+	type observed struct {
+		mode, path, brief string
+	}
+	seen := make(chan observed, 4)
+	transport := vectorDeadlineTransport(func(req *http.Request) (*http.Response, error) {
+		var body struct {
+			wireRequest
+			Thinking struct{ Type string }
+		}
+		raw, err := io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		if err != nil || int64(len(raw)) != req.ContentLength {
+			return nil, errors.New("incorrect provider body length")
+		}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			return nil, err
+		}
+		seen <- observed{body.Thinking.Type, req.URL.Path, body.lastUserText()}
+		reply := sseTextAnswer("Saved.")
+		if !body.hasToolMessage() {
+			reply = sseToolCallAnswer("draw", ToolGenerateAsset,
+				`{"groups":[{"name":"room","shapes":[{"kind":"rect","color":"#112233","values":[0,0,8,8]}]}]}`)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(reply)),
+		}, nil
+	})
+	rt, err := NewRuntime(ProviderConfig{
+		BaseURL: "https://api.deepseek.com/v1", ModelRef: "deepseek-flash",
+		HTTPClient: &http.Client{Transport: transport},
+	})
+	if err != nil || !rt.SupportsSVGThinkingControl() {
+		t.Fatalf("DeepSeek control unsupported: %v", err)
+	}
+	generator := assets.NewGenerator(f.library, rt.GenerateVector, nil, nil).WithThinkingControl(true)
+	intent := assets.GenerationIntent{Brief: "画一个房间", Constraints: assets.GenerationConstraints{
+		Width: 16, Height: 16, Metadata: assets.Metadata{Name: "Room", Role: "background"},
+	}}
+	for _, trial := range []struct {
+		id, mode string
+		off      bool
+	}{{"disabled", "disabled", true}, {"default", "", false}} {
+		intent.DisableThinking = trial.off
+		status, err := generator.Generate(ctx, "", "", trial.id, intent)
+		if err != nil || status.Outcome.State != "committed" {
+			t.Fatalf("generation %s = %+v, %v", trial.id, status, err)
+		}
+		for range 2 {
+			select {
+			case call := <-seen:
+				if call.path != "/v1/chat/completions" || call.mode != trial.mode ||
+					!strings.Contains(call.brief, intent.Brief) || strings.Contains(call.brief, "disableThinking") {
+					t.Errorf("unexpected request for %s: %+v", trial.id, call)
+				}
+			default:
+				t.Fatal("model invocation missing")
+			}
+		}
+	}
+	intent.DisableThinking = false
+	_, err = generator.Generate(ctx, "", "", "disabled", intent)
+	var problem *assets.LibraryError
+	if !errors.As(err, &problem) || problem.Code != "asset_operation_conflict" || len(seen) != 0 {
+		t.Fatalf("changed opt-out must not replay or call model: %v", err)
+	}
+}

@@ -296,3 +296,20 @@ func TestGenerationAttemptCapHasNoAutomaticRetries(t *testing.T) {
 		t.Fatal("exhausted request invoked the model again")
 	}
 }
+
+func TestGenerationRejectsUnsupportedThinkingOptOutBeforeAdmission(t *testing.T) {
+	_, h := configuredAssetGenerator(t, filepath.Join(t.TempDir(), "thinking.db"),
+		func(context.Context, assets.GenerationIntent, assets.VectorPublisher) error {
+			t.Error("unsupported setting called model")
+			return nil
+		}, nil)
+	body := generationFixture("unsupported-thinking", "Room", "")
+	with := func(value string) []byte {
+		return []byte(`{"disableThinking":` + value + "," + string(body[1:]))
+	}
+	for _, value := range []string{`"true"`, "null"} {
+		expectAssetCode(t, assetCall(h, "POST", generateRoute, "application/json", "", with(value)), 400, "malformed_request")
+	}
+	expectAssetCode(t, assetCall(h, "POST", generateRoute, "application/json", "", with("true")), 400, "generation_thinking_unsupported")
+	expectAssetCode(t, assetCall(h, "GET", generateRoute+"/unsupported-thinking", "", "", nil), 404, "asset_operation_not_found")
+}
