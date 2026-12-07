@@ -283,6 +283,16 @@ func TestGenerationAttemptCapHasNoAutomaticRetries(t *testing.T) {
 		if out.Outcome.Attempt != "inactive" || calls.Load() != int32(i+1) {
 			t.Fatal("unexpected automatic retry", calls.Load())
 		}
+		if out.Outcome.Failure != "attempt_failed" || out.Outcome.RetryExhausted != (i+1 == assets.MaxGenerationAttempts) {
+			t.Fatalf("unexpected diagnostics: %+v", out.Outcome)
+		}
 	}
-	expectAssetCode(t, assetCall(handler, "POST", generateRoute, "application/json", "", body), 429, "capacity_exceeded")
+	checked := readGeneration(t, assetCall(handler, "GET", generateRoute+"/limited", "", "", nil), 200, "pending")
+	if !checked.Outcome.RetryExhausted || checked.Outcome.Failure != "" {
+		t.Fatalf("status should preserve the budget but not attempt-local diagnostics: %+v", checked.Outcome)
+	}
+	expectAssetCode(t, assetCall(handler, "POST", generateRoute, "application/json", "", body), 429, "generation_attempts_exhausted")
+	if calls.Load() != int32(assets.MaxGenerationAttempts) {
+		t.Fatal("exhausted request invoked the model again")
+	}
 }

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ApiError, assetLibraryBase, freezeJson, newRequestId, type FrozenRequest, type GenerationStatus,
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { ApiError, assetLibraryBase, freezeJson, newRequestId, type FrozenRequest, type GenerationFailure, type GenerationStatus,
   type LibraryAsset, type LoreFrameClient } from "../../api";
 import type { Navigation } from "../navigation";
 import { roles, useAssetCopy } from "./copy";
@@ -14,13 +14,31 @@ type Draft = {
 };
 type Operation = { id: string; request?: FrozenRequest };
 type View = "active" | "pending" | "inactive" | "unknown" | "missing" | "cancelled" | "refused";
-type Refusal = "invalid" | "unavailable" | "quota" | "conflict" | "tooLong";
+type Refusal = "invalid" | "unavailable" | "quota" | "busy" | "libraryFull" | "historyFull" | "conflict" | "tooLong";
 const refusalCodes: Partial<Record<string, Refusal>> = {
   generation_unavailable: "unavailable", capacity_exceeded: "quota", invalid_input: "invalid",
+  generation_busy: "busy", generation_library_full: "libraryFull", generation_history_full: "historyFull",
   malformed_request: "invalid", asset_operation_conflict: "conflict", generation_input_too_large: "tooLong",
 };
 const safeId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-const safeAnchor = /^[\p{L}\p{N}][\p{L}\p{N}\p{M}_-]{0,63}$/u;
+const safeAnchor = /^[\p{L}\p{Nd}][\p{L}\p{Nd}\p{M}_-]{0,63}$/u;
+type FormProblem =
+  | { field: "name" | "brief"; code: "empty" }
+  | { field: "tags" | "aliases" | "marks"; code: "limit" }
+  | { field: "marks"; code: "invalid" | "duplicate"; name: string };
+
+function splitList(value: string): string[] {
+  return value.split(/[,，、]/u).map(name => name.trim().normalize("NFC")).filter(Boolean);
+}
+
+function marksFromInput(value: string): string[] {
+  const names = splitList(value);
+  const last = names.at(-1);
+  // A single sentence-ending period on the pasted list is not a group
+  // name character. Leave internal punctuation and empty names invalid.
+  if (last) names[names.length - 1] = last.replace(/[。．.]$/u, "").trimEnd() || last;
+  return names;
+}
 
 export function AssetGeneration({ client, navigation, workId, storyTitle, onLocked, onUploaded, manageDeparture = true, canStart }: {
   client: LoreFrameClient; navigation: Navigation; workId?: string; storyTitle?: string;
@@ -32,8 +50,12 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
   const [review, setReview] = useState<Draft | null>(null);
   const [operation, setOperation] = useState<Operation | null>(null);
   const [view, setView] = useState<View | null>(null);
+  const inputId = useId();
+  const [formProblem, setFormProblem] = useState<FormProblem | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [posting, setPosting] = useState(false);
+  const [retryExhausted, setRetryExhausted] = useState(false);
+  const [failure, setFailure] = useState<GenerationFailure | null>(null);
   const [checking, setChecking] = useState(false);
   const [recoverId, setRecoverId] = useState("");
   const current = useRef<Operation | null>(null);
@@ -66,24 +88,43 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     const form = new FormData(event.currentTarget);
     const raw = (key: string) => String(form.get(key) ?? "");
     const text = (key: string) => raw(key).trim();
-    const split = (key: string) => text(key).split(/[,，、]/).map(n => n.trim().normalize("NFC")).filter(Boolean);
     const brief = raw("brief");
-    const anchorNames = split("marks");
-    if (!brief.trim() || !text("name") || anchorNames.length > 16 || new Set(anchorNames).size !== anchorNames.length ||
-      anchorNames.some(x => !safeAnchor.test(x))) {
-      setRefusal("invalid");
+    const anchorNames = marksFromInput(raw("marks"));
+    const tags = splitList(raw("tags"));
+    const aliases = splitList(raw("aliases"));
+    const invalidMark = anchorNames.find(name => !safeAnchor.test(name));
+    const duplicateMark = anchorNames.find((name, index) => anchorNames.indexOf(name) < index);
+    const problem: FormProblem | null = !text("name") ? { field: "name", code: "empty" }
+      : !brief.trim() ? { field: "brief", code: "empty" }
+      : anchorNames.length > 16 ? { field: "marks", code: "limit" }
+      : invalidMark ? { field: "marks", code: "invalid", name: invalidMark }
+      : duplicateMark ? { field: "marks", code: "duplicate", name: duplicateMark }
+      : tags.length > 12 || tags.some(tag => Array.from(tag).length > 64) ? { field: "tags", code: "limit" }
+      : aliases.length > 12 || aliases.some(alias => Array.from(alias).length > 64) ? { field: "aliases", code: "limit" }
+      : null;
+    setFormProblem(problem);
+    if (problem) {
+      const control = event.currentTarget.elements.namedItem(problem.field);
+      if (control instanceof HTMLElement) control.focus();
       return;
     }
     setView(null);
     setRefusal(null);
     setReview({ brief, constraints: { width: Number(raw("width")), height: Number(raw("height")),
       anchorNames, metadata: { name: text("name"), role: text("role"), category: text("category"),
-        style: text("style"), description: text("description"), tags: split("tags"), aliases: split("aliases") } } });
+        style: text("style"), description: text("description"), tags, aliases } } });
     lock(true);
   }
 
   function accept(op: Operation, value: GenerationStatus) {
     if (current.current !== op) return;
+    if (value.outcome.state === "pending") {
+      setRetryExhausted(value.outcome.retryExhausted === true);
+      if (value.outcome.failure) setFailure(value.outcome.failure);
+    } else {
+      setRetryExhausted(false);
+      setFailure(null);
+    }
     switch (value.outcome.state) {
       case "committed":
         current.current = null;
@@ -103,12 +144,13 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
   }
 
   async function start(op: Operation, fresh = false) {
-    if (!op.request || submitting.current || current.current !== op) return;
+    if (!op.request || retryExhausted || submitting.current || current.current !== op) return;
     const prior = view;
     submissionEpoch.current++;
     submitting.current = true;
     setView("active");
     setRefusal(null);
+    setFailure(null);
     setPosting(true);
     lock(true);
     try {
@@ -117,7 +159,11 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     } catch (error) {
       if (current.current !== op) return;
       const reason = error instanceof ApiError ? refusalCodes[error.code] : undefined;
-      if (reason) {
+      if (error instanceof ApiError && error.code === "generation_attempts_exhausted") {
+        setRetryExhausted(true);
+        setView("inactive");
+        lock(true);
+      } else if (reason) {
         setRefusal(reason);
         if (fresh) {
           setView("refused");
@@ -184,25 +230,42 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     }
   }
 
+  const problemText = !formProblem ? null : formProblem.code === "empty"
+    ? (formProblem.field === "name" ? copy.nameRequired : copy.briefRequired)
+    : formProblem.code === "limit" ? (formProblem.field === "marks" ? copy.markLimit : copy.listLimit)
+    : formProblem.code === "duplicate" ? copy.markDuplicate(formProblem.name) : copy.markInvalid(formProblem.name);
+  const fieldError = (name: FormProblem["field"]) => formProblem?.field === name;
+  const inputStatus = (name: FormProblem["field"], helpId?: string) => ({
+    "aria-invalid": fieldError(name) || undefined,
+    "aria-describedby": [helpId, fieldError(name) ? `${inputId}-error` : undefined].filter(Boolean).join(" ") || undefined,
+  });
+  const errorFor = (name: FormProblem["field"]) => fieldError(name) &&
+    <small id={`${inputId}-error`} className="ed-status ed-status-error" role="alert">{problemText}</small>;
   const canReset = !posting && !checking && view !== "active" && view !== "pending" && view !== "inactive" && view !== "unknown";
   const target = workId ? `${copy.story}${storyTitle ? ` (${storyTitle})` : ""}` : copy.local;
   return <section className="ed-panel lf-asset-form" aria-label={copy.generate}>
-    {!operation && <form onSubmit={prepare} hidden={!!review}>
+    {!operation && <form onSubmit={prepare} hidden={!!review} onChange={event => {
+      if (formProblem && event.target === event.currentTarget.elements.namedItem(formProblem.field)) setFormProblem(null);
+    }}>
       <p>{copy.destination}: <strong>{target}</strong></p>
       <p>{copy.limits}</p>
       <div className="lf-library-fields">
-        <label>{fields.name}<input name="name" maxLength={80} required /></label>
+        <div><label>{fields.name}<input name="name" maxLength={80} required {...inputStatus("name")} /></label>{errorFor("name")}</div>
         <label>{fields.role}<select name="role">{roles.map(role => <option value={role} key={role}>{fields[role]}</option>)}</select></label>
         <label>{copy.width}<input name="width" type="number" min={1} max={1600} step={1} defaultValue={640} required /></label>
         <label>{copy.height}<input name="height" type="number" min={1} max={1600} step={1} defaultValue={400} required /></label>
         <label>{fields.category}<input name="category" maxLength={64} /></label>
         <label>{fields.style}<input name="style" maxLength={64} /></label>
-        <label>{fields.tags}<input name="tags" maxLength={780} /></label>
-        <label>{fields.aliases}<input name="aliases" maxLength={780} /></label>
+        <div><label>{fields.tags}<input name="tags" maxLength={780} {...inputStatus("tags")} /></label>{errorFor("tags")}</div>
+        <div><label>{fields.aliases}<input name="aliases" maxLength={780} {...inputStatus("aliases")} /></label>{errorFor("aliases")}</div>
       </div>
       <label>{fields.description}<textarea name="description" maxLength={400} /></label>
-      <label>{copy.marks}<input name="marks" placeholder={copy.labels} maxLength={1040} /></label>
-      <label>{copy.brief}<textarea name="brief" maxLength={2000} required rows={4} /></label>
+      <div>
+        <label>{copy.marks}<input name="marks" maxLength={1040} {...inputStatus("marks", `${inputId}-marks-help`)} /></label>
+        <small id={`${inputId}-marks-help`}>{copy.labels}</small>
+        {errorFor("marks")}
+      </div>
+      <div><label>{copy.brief}<textarea name="brief" maxLength={2000} required rows={4} {...inputStatus("brief")} /></label>{errorFor("brief")}</div>
       {refusal && <p role="alert">{copy[refusal]}</p>}
       <button className="lf-product-button lf-product-primary" type="submit">{copy.review}</button>
     </form>}
@@ -220,7 +283,10 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     </div>}
     {operation && <div>
       <p>{copy.reference}: <code>{operation.id}</code></p>
-      {view && view !== "refused" && <p role={view === "unknown" ? "alert" : "status"}>{copy[view]}</p>}
+      {view && view !== "refused" && <p role={view === "unknown" ? "alert" : "status"}>
+        {view === "inactive" && retryExhausted ? copy.exhausted : copy[view]}
+      </p>}
+      {view === "inactive" && failure && <p className="ed-status">{copy.failures[failure]}</p>}
       {refusal && <p role="alert">{copy[refusal]}</p>}
       <div className="lf-library-actions">
         {current.current && <>
@@ -228,12 +294,12 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
             onClick={() => void recover(operation, false)}>{copy.status}</button>
           <button type="button" className="lf-product-button" disabled={checking}
             onClick={() => void recover(operation, true)}>{copy.cancel}</button>
-          {operation.request && (view === "inactive" || view === "missing") &&
+          {operation.request && !retryExhausted && (view === "inactive" || view === "missing") &&
             <button type="button" className="lf-product-button" disabled={checking || posting}
               onClick={() => void start(operation)}>{copy.retry}</button>}
         </>}
         {canReset && <button type="button" className="lf-product-button" onClick={() => {
-          current.current = null; setOperation(null); setView(null); setRefusal(null); lock(false);
+          current.current = null; setOperation(null); setView(null); setRefusal(null); setRetryExhausted(false); setFailure(null); lock(false);
         }}>{copy.other}</button>}
       </div>
     </div>}

@@ -96,14 +96,21 @@ func (r *Runtime) GenerateVector(ctx context.Context, intent assets.GenerationIn
 	if err != nil {
 		return err
 	}
-	_, err = WaitTerminal(ctx, handle)
+	result, err := WaitTerminal(ctx, handle)
 	if err != nil {
 		handle.Cancel()
 		cleanup, stop := context.WithTimeout(context.Background(), 4*time.Second)
 		defer stop()
 		_, _ = handle.Wait(cleanup)
+		return err
 	}
-	return err
+	if result.Status != domain.RunStatusCompleted {
+		if result.Failure != nil {
+			return result.Failure
+		}
+		return errors.New("vector generation did not complete")
+	}
+	return nil
 }
 
 // WithGenerationSession couples a short authorization/publication

@@ -37,7 +37,7 @@ func (s *Server) assetError(w http.ResponseWriter, err error) {
 		status = http.StatusUnsupportedMediaType
 	case "generation_unavailable":
 		status = http.StatusServiceUnavailable
-	case "capacity_exceeded":
+	case "capacity_exceeded", "generation_attempts_exhausted", "generation_busy", "generation_library_full", "generation_history_full":
 		status = http.StatusTooManyRequests
 	}
 	s.writeError(w, newAPIError(status, code, "asset library request could not be completed"))

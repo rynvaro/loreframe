@@ -65,9 +65,11 @@ func (in GenerationIntent) ModelInput() (string, error) {
 }
 
 type GenerationOutcome struct {
-	State   string  `json:"state"`
-	Attempt string  `json:"attempt,omitempty"`
-	Asset   *Detail `json:"asset,omitempty"`
+	State          string  `json:"state"`
+	Attempt        string  `json:"attempt,omitempty"`
+	RetryExhausted bool    `json:"retryExhausted,omitempty"`
+	Failure        string  `json:"failure,omitempty"`
+	Asset          *Detail `json:"asset,omitempty"`
 }
 
 type GenerationStatus struct {
@@ -156,6 +158,8 @@ func (g *Generator) statusLocked(ctx context.Context, q libraryQuerier, id strin
 		out.Outcome.Attempt = "inactive"
 		if g.active[id] != nil {
 			out.Outcome.Attempt = "active"
+		} else {
+			out.Outcome.RetryExhausted = row.attempts >= MaxGenerationAttempts
 		}
 	case "committed":
 		asset, err := loadRecord(ctx, q, row.workID, row.assetID)
@@ -170,6 +174,10 @@ func (g *Generator) statusLocked(ctx context.Context, q libraryQuerier, id strin
 func (g *Generator) Status(ctx context.Context, workID, id string) (GenerationStatus, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	return g.scopedStatusLocked(ctx, workID, id)
+}
+
+func (g *Generator) scopedStatusLocked(ctx context.Context, workID, id string) (GenerationStatus, error) {
 	row, err := loadGenerationRow(ctx, g.lib.db, id)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && (row.kind != "generation" || row.workID != workID)) {
 		return GenerationStatus{}, libraryError("asset_operation_not_found")
@@ -212,20 +220,20 @@ func (g *Generator) begin(ctx context.Context, workID, sessionID, id string, int
 			return status, nil, err
 		}
 		if row.attempts >= MaxGenerationAttempts {
-			return GenerationStatus{}, nil, libraryError("capacity_exceeded")
+			return GenerationStatus{}, nil, libraryError("generation_attempts_exhausted")
 		}
 	}
 	if g.produce == nil {
 		return GenerationStatus{}, nil, libraryError("generation_unavailable")
 	}
 	if len(g.active) >= MaxActiveGenerations {
-		return GenerationStatus{}, nil, libraryError("capacity_exceeded")
+		return GenerationStatus{}, nil, libraryError("generation_busy")
 	}
 	release := func() {}
 	if g.acquireRun != nil {
 		permit, ok := g.acquireRun()
 		if !ok {
-			return GenerationStatus{}, nil, libraryError("capacity_exceeded")
+			return GenerationStatus{}, nil, libraryError("generation_busy")
 		}
 		release = permit
 	}
@@ -235,14 +243,14 @@ func (g *Generator) begin(ctx context.Context, workID, sessionID, id string, int
 			return libraryError("storage_failed")
 		}
 		if assetsCount >= MaxLibraryRows || bytes >= MaxLibrarySize {
-			return libraryError("capacity_exceeded")
+			return libraryError("generation_library_full")
 		}
 		if fresh {
 			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM library_operations WHERE kind='generation'`).Scan(&operations); err != nil {
 				return libraryError("storage_failed")
 			}
 			if operations >= MaxGenerationOperations {
-				return libraryError("capacity_exceeded")
+				return libraryError("generation_history_full")
 			}
 			owner := sql.NullString{String: workID, Valid: workID != ""}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO library_operations(request_id,kind,fingerprint,destination_work_id,state,attempts)
@@ -302,18 +310,31 @@ func (g *Generator) Generate(ctx context.Context, workID, sessionID, id string, 
 	}
 	defer attempt.cancel()
 	defer attempt.release()
-	_ = g.produce(attempt.ctx, intent, func(toolCtx context.Context, drawing VectorDrawing) (Detail, error) {
+	produceErr := g.produce(attempt.ctx, intent, func(toolCtx context.Context, drawing VectorDrawing) (Detail, error) {
 		return g.publish(toolCtx, attempt, drawing)
 	})
+	// Do not infer publication from a provider outcome or disconnect.
+	// Associate transient diagnostics with this attempt before another
+	// retry can be admitted. Never persist or echo a provider error.
+	verifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	if g.active[id] == attempt {
 		delete(g.active, id)
 	}
-	g.mu.Unlock()
-	// Do not infer publication from a provider outcome or disconnect.
-	verifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	defer cancel()
-	return g.Status(verifyCtx, workID, id)
+	status, err = g.scopedStatusLocked(verifyCtx, workID, id)
+	if err == nil && status.Outcome.State == "pending" && status.Outcome.Attempt == "inactive" {
+		switch {
+		case errors.Is(attempt.ctx.Err(), context.DeadlineExceeded), errors.Is(produceErr, context.DeadlineExceeded):
+			status.Outcome.Failure = "timed_out"
+		case produceErr != nil:
+			status.Outcome.Failure = "attempt_failed"
+		default:
+			status.Outcome.Failure = "no_valid_drawing"
+		}
+	}
+	return status, err
 }
 
 func (g *Generator) publish(ctx context.Context, attempt *generationAttempt, drawing VectorDrawing) (Detail, error) {

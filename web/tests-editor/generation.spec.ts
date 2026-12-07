@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
+import { choosePreference } from "./shell-helpers";
 
 test("explicit generation keeps one SVG and recovers a lost response by operation ID", async ({ page, request }) => {
   const name = `Vector illustration ${randomUUID()}`;
@@ -71,6 +72,88 @@ test("explicit generation keeps one SVG and recovers a lost response by operatio
   expect((await index.json()).items.map((item: { catalogId: string }) => item.catalogId)).toEqual([accepted]);
 });
 
+test("the Chinese forest request reviews and saves without including sentence punctuation in object marks", async ({ page, request }) => {
+  await page.goto("/assets");
+  await page.getByRole("button", { name: "Shared library", exact: true }).click();
+  await page.getByRole("button", { name: "Generate SVG", exact: true }).click();
+  await choosePreference(page, "Language", "zh-CN");
+  const panel = page.getByRole("region", { name: "生成 SVG", exact: true });
+  const marks = panel.getByLabel("物体标记名称（可选）");
+  await panel.getByLabel("图片名称").fill("森林");
+  await panel.getByLabel("类别").fill("森林");
+  await panel.getByLabel("风格").fill("唯美");
+  await panel.getByLabel(/标签/).fill("森林，绿树");
+  await panel.getByLabel(/别名/).fill("森林，树林");
+  await panel.getByLabel("描述").fill("小树林");
+  await panel.getByLabel("绘图需求").fill("绘制一个森林");
+  let posts = 0;
+  page.on("request", req => { if (req.method() === "POST" && req.url().endsWith("/generations")) posts++; });
+  const review = panel.getByRole("button", { name: "检查生成请求", exact: true });
+
+  await marks.fill("树木，花朵，石板 路。");
+  await review.click();
+  await expect(marks).toBeFocused();
+  await expect(marks).toHaveAttribute("aria-invalid", "true");
+  await expect(panel.getByRole("alert")).toContainText("「石板 路」不是有效的物体标记");
+  await marks.fill("树木、树木。");
+  await review.click();
+  await expect(panel.getByRole("alert")).toContainText("「树木」重复了");
+
+  await marks.fill("树木, 花朵，石板路。");
+  await review.click();
+  await expect(panel.getByText("树木, 花朵, 石板路", { exact: true })).toBeVisible();
+  expect(posts).toBe(0);
+  const generated = page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith("/generations"));
+  await panel.getByRole("button", { name: "确认并生成", exact: true }).click();
+  const response = await generated;
+  expect(response.ok(), await response.text()).toBeTruthy();
+  expect(response.request().postDataJSON()).toMatchObject({
+    brief: "绘制一个森林",
+    constraints: { width: 640, height: 400, anchorNames: ["树木", "花朵", "石板路"], metadata: { tags: ["森林", "绿树"], aliases: ["森林", "树林"] } },
+  });
+  const { outcome } = await response.json();
+  expect(outcome.state).toBe("committed");
+  expect(Object.keys(outcome.asset.anchors).sort()).toEqual(["树木", "花朵", "石板路"].sort());
+  const svg = await request.get(outcome.asset.imageUrl);
+  expect(svg.ok()).toBeTruthy();
+  expect(svg.headers()["content-type"]).toBe("image/svg+xml");
+  expect(posts).toBe(1);
+});
+
+test("generation distinguishes a failed drawing and exhausted attempts without losing recovery", async ({ page, request }) => {
+  await page.goto("/assets");
+  await page.getByRole("button", { name: "Shared library", exact: true }).click();
+  await page.getByRole("button", { name: "Generate SVG", exact: true }).click();
+  const panel = page.getByRole("region", { name: "Generate SVG", exact: true });
+  await panel.getByLabel("Image name").fill("Exhausted generation test");
+  await panel.getByLabel("Drawing brief").fill("Fixture: do not draw.");
+  const payloads: string[] = [];
+  page.on("request", req => {
+    if (req.method() === "POST" && req.url().endsWith("/generations")) payloads.push(req.postData()!);
+  });
+  await panel.getByRole("button", { name: "Review generation" }).click();
+  await panel.getByRole("button", { name: "Confirm and generate" }).click();
+  await expect(panel.getByText(/did not produce a usable SVG drawing/)).toBeVisible();
+  const retry = panel.getByRole("button", { name: "Retry same generation" });
+  for (let attempt = 2; attempt <= 3; attempt++) {
+    const completed = page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith("/generations"));
+    await retry.click();
+    const outcome = (await (await completed).json()).outcome;
+    expect(outcome.retryExhausted).toBe(attempt === 3 ? true : undefined);
+  }
+  await expect(panel.getByRole("status")).toContainText("used all three attempts");
+  await expect(retry).toHaveCount(0);
+  expect(payloads).toEqual([payloads[0], payloads[0], payloads[0]]);
+  const id = JSON.parse(payloads[0]).generationOperationId;
+  const status = await request.get(`/api/asset-library/generations/${id}`);
+  expect((await status.json()).outcome).toEqual({ state: "pending", attempt: "inactive", retryExhausted: true });
+  await panel.getByRole("button", { name: "Check status", exact: true }).click();
+  await expect(panel.getByRole("status")).toContainText("used all three attempts");
+  await panel.getByRole("button", { name: "Cancel generation", exact: true }).click();
+  await expect(panel.getByRole("status")).toHaveText("Generation cancelled.");
+  await expect(panel.getByRole("button", { name: "Start another", exact: true })).toBeEnabled();
+});
+
 test("a typed refusal of an inactive retry keeps the original operation recoverable", async ({ page, request }) => {
   let id = "";
   const requests: string[] = [];
@@ -125,7 +208,7 @@ test("Studio retains the generation recovery owner from the first held status re
     constraints: { width: 320, height: 200, metadata: { name: "Pending image", role: "background" } },
   } });
   expect(pending.ok(), await pending.text()).toBeTruthy();
-  expect((await pending.json()).outcome).toEqual({ state: "pending", attempt: "inactive" });
+  expect((await pending.json()).outcome).toEqual({ state: "pending", attempt: "inactive", failure: "no_valid_drawing" });
 
   await page.goto(`/studio/works/${workId}`);
   await page.getByRole("button", { name: "Advanced", exact: true }).click();
