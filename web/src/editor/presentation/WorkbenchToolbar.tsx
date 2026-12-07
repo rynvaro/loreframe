@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import { studioStatus, useStudioText } from "../studio-copy";
 import type { WorkSummary } from "../../api";
 
+type Receipt = { notice: string; label: string };
+
 interface ToolbarProps {
   works: readonly WorkSummary[];
   openWorkId: string | null;
@@ -24,26 +26,28 @@ interface ToolbarProps {
   onPreview: () => void;
   viewBlocked: boolean;
   versionsActive: boolean;
-  appliedNotice: string | null;
+  revisionReceipt: Receipt | null;
 }
 
-function AppliedNotice({ receipt, onHistory, disabled }: { receipt: string; onHistory: () => void; disabled: boolean }) {
+function RevisionReceipt({ receipt, onHistory, disabled, inVersions }: {
+  receipt: Receipt; onHistory: () => void; disabled: boolean; inVersions: boolean;
+}) {
   const t = useStudioText();
   const [visible, setVisible] = useState(true);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   useEffect(() => {
-    if (hovered || focused) return;
+    if (!inVersions && (hovered || focused)) return;
     const timer = window.setTimeout(() => setVisible(false), 9000);
     return () => window.clearTimeout(timer);
-  }, [hovered, focused]);
-  if (!visible) return null;
-  return <div className="studio-applied-notice" onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
-    <span role="status" className="studio-visually-hidden">{studioStatus(t, receipt)}</span>
-    <span aria-hidden>{t("Proposal applied")}</span>
+  }, [hovered, focused, inVersions]);
+  if (!visible || inVersions) return null;
+  return <div className="studio-revision-receipt" onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
+    <span role="status" className="studio-visually-hidden">{studioStatus(t, receipt.notice)}</span>
+    <span aria-hidden>{t(receipt.label)}</span>
     <button type="button" className="ed-button" disabled={disabled}
       onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-      onClick={onHistory}>{t("View versions")}</button>
+      onClick={() => { setVisible(false); onHistory(); }}>{t("View versions")}</button>
   </div>;
 }
 
@@ -92,7 +96,7 @@ export function WorkbenchToolbar(props: ToolbarProps) {
         </div>
       </details>
     </div>
-    {props.appliedNotice && !versionsActive && <AppliedNotice key={props.appliedNotice}
-      receipt={props.appliedNotice} onHistory={onHistory} disabled={viewBlocked} />}
+    {props.revisionReceipt && <RevisionReceipt key={props.revisionReceipt.notice}
+      receipt={props.revisionReceipt} onHistory={onHistory} disabled={viewBlocked} inVersions={versionsActive} />}
   </div>;
 }

@@ -374,7 +374,7 @@
 .studio-version-detail .studio-rendered-preview { margin-top: .65rem; }
 .studio-proposal-pane-toggle { display: none; }
 .studio-work-header { position: relative; }
-.studio-applied-notice {
+.studio-revision-receipt {
   position: absolute; z-index: 1; inset-inline-end: 0; inset-block-start: calc(100% + .65rem);
   display: flex; gap: .55rem; align-items: center; padding: .3rem .55rem;
   border: 1px solid var(--lf-border); border-radius: var(--lf-radius);

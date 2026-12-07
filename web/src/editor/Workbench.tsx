@@ -1,5 +1,5 @@
 import { ChevronDown, Image, Sparkles } from "lucide-react";
-import { proposalLifecycleLabel, studioStatus, useStudioText } from "./studio-copy";
+import { proposalLifecycleLabel, revisionReceiptLabel, studioStatus, useStudioText } from "./studio-copy";
 import "./studio.css";
 import { createDepartureConsent } from "../application/departure-consent";
 import { playPath, studioWorkPath, type Navigation } from "../application/navigation";
@@ -690,10 +690,8 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
             />
   ) : null;
 
-  // Only acknowledged applies get a compact receipt. Keep head advances,
-  // recovery and validation messages in the ordinary status surface.
-  const appliedNotice = recovery.kind === "none" && notice && /^Proposal applied as revision \S+\.$/.test(notice)
-    ? notice : null;
+  const receiptLabel = notice && !error && recovery.kind === "none" ? revisionReceiptLabel(notice) : null;
+  const revisionReceipt = notice && receiptLabel ? { notice, label: receiptLabel } : null;
 
   return (
     <AppShell
@@ -720,7 +718,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
                switchWorkspaceView("preview");
              }
            }}
-          viewBlocked={assetLocked || guideHasInput} versionsActive={view === "versions"} appliedNotice={appliedNotice}
+          viewBlocked={assetLocked || guideHasInput} versionsActive={view === "versions"} revisionReceipt={revisionReceipt}
           onDiscard={() => {
             if (pendingGuideRef.current !== null) return;
             setConfirm({
@@ -789,7 +787,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
         <>
           <RevisionStatus
             head={head} bufferBase={bufferBase}
-            notice={appliedNotice ? null : notice} error={error} inspectedHead={inspectedHead}
+            notice={revisionReceipt ? null : notice} error={error} inspectedHead={inspectedHead}
             recovery={recovery} busy={busy || assetLocked || guideHasInput} formInvalid={formInvalid} staleHead={staleHead}
             committedRevisionId={committedRevisionId} cleanupFailure={cleanupFailure}
             abandonArmed={abandonArmed} onSetAbandonArmed={setAbandonArmed}
@@ -950,7 +948,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
 
           <div ref={historyRegion} tabIndex={-1} className="studio-section studio-history" hidden={view !== "versions"}>
             {view === "versions" && <div className="ed-panel studio-version-diagnostics">
-              {appliedNotice && <p className="ed-status ed-status-success">{studioStatus(t, appliedNotice)}</p>}
+              {revisionReceipt && <p className="ed-status ed-status-success">{studioStatus(t, revisionReceipt.notice)}</p>}
               <RevisionDetails head={head} operationCount={buffer.length} bufferBase={bufferBase} recovery={recovery} />
             </div>}
             <HistoryPanel

@@ -53,6 +53,8 @@ export const zhStudio: Readonly<Record<string, string>> = {
   "Add page or scene": "添加页面或场景",
   "Preview and proposal history": "预览和提案历史",
   "Proposal applied": "已应用提案",
+  "Changes saved": "已保存修改",
+  "Version restored": "已恢复版本",
   "View versions": "查看版本",
   "Applied": "已应用",
   "Pending approval": "待审阅",

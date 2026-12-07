@@ -78,6 +78,44 @@ test("Studio opens a real story card by keyboard and opens pinned play in a new 
   expect(played).toHaveLength(2);
 });
 
+test("a manual save receipt never takes space from the AI workspace", async ({ page, request }) => {
+  const { workId, revisionId } = await seed(request, "Save receipt fixture");
+  await page.setViewportSize({ width: 1440, height: 760 });
+  await page.goto(`/studio/works/${workId}`);
+  const log = page.getByRole("log");
+  const ai = page.getByRole("button", { name: "AI Create", exact: true });
+  const dock = page.locator(".studio-compose-dock");
+  // Keep the same selected resource on both sides of the save so the
+  // legitimate editing-context row in the composer is present in both.
+  const title = page.getByRole("button", { name: "Title", exact: true });
+  await title.click();
+  await ai.click();
+  await expect(page.getByText("Editing context: Work title", { exact: true })).toBeVisible();
+  const before = { log: (await log.boundingBox())!, dock: (await dock.boundingBox())! };
+
+  await title.click();
+  await page.getByRole("textbox", { name: "Title", exact: true }).fill("Manually saved title");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const receipt = page.locator(".studio-revision-receipt");
+  await expect(receipt.getByText("Changes saved", { exact: true })).toBeVisible();
+  const { headRevisionId } = await (await request.get(`/api/works/${workId}`)).json();
+  expect(headRevisionId).not.toBe(revisionId);
+  await ai.click();
+
+  await expect(receipt.getByText("Changes saved", { exact: true })).toBeVisible();
+  await expect(page.locator("main").getByText(/Saved as revision/)).toHaveCount(0);
+  const after = { log: (await log.boundingBox())!, dock: (await dock.boundingBox())! };
+  expect(after.log.y).toBeCloseTo(before.log.y);
+  expect(after.log.height).toBeCloseTo(before.log.height);
+  expect(after.dock.y).toBeCloseTo(before.dock.y);
+
+  await receipt.getByRole("button", { name: "View versions" }).click();
+  await expect(page.getByRole("region", { name: "Versions", exact: true })).toBeVisible();
+  await expect(page.getByText(`Saved as revision ${headRevisionId}.`, { exact: true })).toBeVisible();
+  await ai.click();
+  await expect(receipt).toHaveCount(0);
+});
+
 test.describe("Studio on a touch viewport", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
