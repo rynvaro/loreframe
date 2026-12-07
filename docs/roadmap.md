@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: D1–D8 accepted in PR #1; D9/D10 merged in PR #46. T01–T13, T16 and T15.1–T15.3 are merged at b8549ca. T15 remains open; #62 is closed and #82 is the next design gate. T14 remains final real-provider acceptance and delivery. Optional T17 is a design gate, not a delivery dependency.
+Status: T01–T13 and T16 merged; product implementation through #112 is available. T15 remains open: #83, #68, #75 and #64 are closed; #63, #65 and #45 remain open. T14/#23 remains final real-provider acceptance and delivery. T17 is optional and not a delivery dependency.
 
 ## Milestone 0 — design baseline
 
@@ -74,7 +74,7 @@ Related implementation issues: [T08 / #17](https://github.com/rynvaro/loreframe/
 - [x] Creator tools locate pinned saved resources and stage typed candidate changes (T08).
 - [ ] Display affected resources, server-side diff, validation report and approval/rejection.
 - [x] Work service and HTTP proposal apply/reject, optimistic revision check and atomic transaction preserving prior playable revisions (T04/T09).
-- [ ] Actual editor approval workflow (T12).
+- [x] Actual editor approval workflow implemented (T12); integrated acceptance remains T14.
 - [ ] Validate candidate errors, rejected/stale proposal, no candidate on failed Run, duplicate apply, and corrected proposal; verify remaining editor checks E-06 through E-15, including shared preview and historical play.
 
 Gate: author adds a scene and interaction, subsequently moves its binding without replacing the action, and adds/updates conditional worldbook data using natural-language instructions with actual model tool calls.
@@ -99,15 +99,27 @@ Related issue: [T15 / #45](https://github.com/rynvaro/loreframe/issues/45). See 
 - [x] [T15.3 / #54](https://github.com/rynvaro/loreframe/issues/54) — Immersive player, localization completion and integrated visual acceptance.
 - [x] [T15.4 / #62](https://github.com/rynvaro/loreframe/issues/62) — Actual Creator editing/early playable scene proof, including same-action mobile hotspot follow-up. Closed; retain Issue evidence.
 - [x] [T15.8 / #82](https://github.com/rynvaro/loreframe/issues/82) — Review product map, light SVGs, presentation migration and scoped asset contract; design only.
-- [ ] [T15.9 / #83](https://github.com/rynvaro/loreframe/issues/83) — Implement the reviewed [shared visual system](design/visual-system.md) and application shell.
-- [ ] [T15.4a / #68](https://github.com/rynvaro/loreframe/issues/68) — Implement [D11](design/asset-library.md) scoped catalog, upload/generation, standalone library and reusable tested contextual picker/grounded choice components.
+- [x] [T15.9 / #83](https://github.com/rynvaro/loreframe/issues/83) — Implement the reviewed [shared visual system](design/visual-system.md) and application shell.
+- [x] [T15.4a / #68](https://github.com/rynvaro/loreframe/issues/68) — Implement [D11](design/asset-library.md) scoped catalog, upload/generation, standalone library and reusable tested contextual picker/grounded choice components.
 - [ ] [T15.5 / #63](https://github.com/rynvaro/loreframe/issues/63) — Migrate AI-first existing-work workspace, contextual editing and versions; connect #68 picker and verified AI choices; prove production end-to-end flow.
-- [ ] [T15.4b / #75](https://github.com/rynvaro/loreframe/issues/75) — Implement [durable story drafts and new/resume initialization](design/story-initialization.md), backend and UI.
-- [ ] [T15.6 / #64](https://github.com/rynvaro/loreframe/issues/64) — Guided operations, contextual preview and inline validation using the #68 picker and existing owners.
+- [x] [T15.4b / #75](https://github.com/rynvaro/loreframe/issues/75) — Implement [durable story drafts and new/resume initialization](design/story-initialization.md), backend and UI.
+- [x] [T15.6 / #64](https://github.com/rynvaro/loreframe/issues/64) — Guided operations, contextual preview and inline validation using the #68 picker and existing owners.
 - [ ] [T15.7 / #65](https://github.com/rynvaro/loreframe/issues/65) — Hands-on usability rehearsal from AI/manual story initialization, actual product visual-quality review and integrated acceptance.
 - [ ] Maintainer visual/usability acceptance and full regression before T14.
 
 Historical baseline: PR #61 reported 256 Vitest, 33 Chromium, Go/build/race and binary startup at reviewed `582c521` (same merged tree). #62 later closed the early real-provider scene gate; see that Issue and #81 for evidence rather than reinterpreting earlier budget symptoms. Design gate #82 is complete (PR #84); retire obsolete presentation before #65. Dynamic media and style choice in #68 are chosen product refinements, not additional original assessment requirements. #23 still requires actual final configured-provider evidence.
+
+### Current delivery baseline (2026-12-07)
+
+The shell (#86), asset library (#87–#91), Studio workspace (#93/#94/#103),
+draft initialization (#96/#98–#100/#106), guided editing (#101/#102),
+Creator activity (#107/#108), retrieval improvements (#110/#111) and
+standalone release (#112) are merged. Issue state confirms #83, #68, #75 and
+#64 are closed; #63 is still open. #112 reports Linux amd64 empty-directory
+startup, frontend/assets, SQLite restart, and tagged Go checks passing.
+These are PR-reported checks; the complete integrated regression and
+acceptance gates are not marked passed here. See the
+[evaluation guide](evaluation-guide.md).
 
 ## Optional session continuity — T17
 
@@ -131,7 +143,7 @@ Local verification through reproducible Makefile targets and PR evidence (no Git
 
 The T10 [PR #41](https://github.com/rynvaro/loreframe/pull/41) is merged at [3caffb3](https://github.com/rynvaro/loreframe/commit/3caffb3e7c9b6057bdcfb1ed83298ecaecd70840). Its Git tree was independently verified identical to reviewed head `61fffd7`. The PR reports 513 Go tests, scoped agent/admission/player/httpapi race checks, 95 Vitest tests, 9 Playwright tests, build/vet/lint and 22+9 actual-binary/SQLite/fake-provider startup and restart smoke checks passing. Separately, the maintainer reported on 2026-12-05 that the requested post-merge regression on main `3caffb3` completed without errors: Go build/vet, `go test ./... -count=3`, `go test -race ./...`, lint, production web build, Vitest and Playwright. This is maintainer-reported execution evidence; raw logs were not independently captured and the reviewer did not rerun the commands. Configured real-provider and integrated product acceptance remain T14.
 
-T12 [#43](https://github.com/rynvaro/loreframe/pull/43) and T13 [#44](https://github.com/rynvaro/loreframe/pull/44) are merged. The T13 reviewed and merged trees match; PR reports 213 Vitest and 17 Chromium cases, Go test/vet and build passing. The maintainer reported combined-main regression passed at b177a06; no independent logs or live-provider acceptance. Current remaining order: #82 (complete) → #83 → #68 → #63 → #75 → #64 → #65 → [T15/#45](https://github.com/rynvaro/loreframe/issues/45) acceptance → [T14/#23](https://github.com/rynvaro/loreframe/issues/23). T14 verifies AC-01–07 with real models and actual Creator Studio and Player Experience demo flows. No history compaction or additional infrastructure required.
+T12 [#43](https://github.com/rynvaro/loreframe/pull/43) and T13 [#44](https://github.com/rynvaro/loreframe/pull/44) are merged. The T13 reviewed and merged trees match; PR reports 213 Vitest and 17 Chromium cases, Go test/vet and build passing. The maintainer reported combined-main regression passed at b177a06; no independent logs or live-provider acceptance. Current remaining acceptance: #63 (implementation merged in #93/#94/#103, issue still open) → #65 → [T15/#45](https://github.com/rynvaro/loreframe/issues/45) acceptance → [T14/#23](https://github.com/rynvaro/loreframe/issues/23). T14 verifies AC-01–07 with real models and actual Creator Studio and Player Experience demo flows. No history compaction or additional infrastructure required.
 
 ## Deferred
 
