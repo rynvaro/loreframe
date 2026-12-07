@@ -132,6 +132,34 @@ test("the Chinese forest request reviews and saves without including sentence pu
   expect(posts).toBe(1);
 });
 
+test("changing the interface language leaves the same Chinese drawing request unchanged", async ({ page }) => {
+  const title = `森林 ${randomUUID()}`;
+  const submissions: unknown[] = [];
+  for (const locale of ["en-US", "zh-CN"]) {
+    const zh = locale === "zh-CN";
+    await page.goto("/assets");
+    if (zh) await choosePreference(page, "Language", locale);
+    await page.getByRole("button", { name: zh ? "共享素材库" : "Shared library", exact: true }).click();
+    const generate = zh ? "生成 SVG" : "Generate SVG";
+    await page.getByRole("button", { name: generate, exact: true }).click();
+    const panel = page.getByRole("region", { name: generate, exact: true });
+    await panel.getByLabel(zh ? "图片名称" : "Image name").fill(title);
+    await panel.getByLabel(zh ? "绘图需求" : "Drawing brief").fill("绘制一个森林");
+    await panel.getByLabel(zh ? "物体标记名称（可选）" : "Named object marks (optional)").fill("树木，花朵，石板路。");
+    await panel.getByRole("button", { name: zh ? "检查生成请求" : "Review generation", exact: true }).click();
+    const completed = page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith("/generations"));
+    await panel.getByRole("button", { name: zh ? "确认并生成" : "Confirm and generate", exact: true }).click();
+    const response = await completed;
+    expect(response.ok(), await response.text()).toBeTruthy();
+    expect((await response.json()).outcome.state).toBe("committed");
+    const { generationOperationId, ...request } = response.request().postDataJSON();
+    expect(generationOperationId).toBeTruthy();
+    submissions.push(request);
+  }
+  expect(submissions[1]).toEqual(submissions[0]);
+  expect(submissions[0]).toMatchObject({ brief: "绘制一个森林", constraints: { anchorNames: ["树木", "花朵", "石板路"] } });
+});
+
 test("generation distinguishes a failed drawing and exhausted attempts without losing recovery", async ({ page, request }) => {
   await page.goto("/assets");
   await page.getByRole("button", { name: "Shared library", exact: true }).click();

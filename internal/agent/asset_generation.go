@@ -105,12 +105,23 @@ func (r *Runtime) GenerateVector(ctx context.Context, intent assets.GenerationIn
 		return err
 	}
 	if result.Status != domain.RunStatusCompleted {
-		if result.Failure != nil {
-			return result.Failure
-		}
-		return errors.New("vector generation did not complete")
+		return vectorRunFailure(result.Failure)
 	}
 	return nil
+}
+
+func vectorRunFailure(failure *domain.RunError) error {
+	if failure == nil {
+		return errors.New("vector generation did not complete")
+	}
+	// The pinned kernel packs invocation deadlines into ErrorModel and
+	// run deadlines into ErrorLimitExceeded, which also cover non-timeout
+	// failures. Match only the kernel's fixed deadline diagnostics.
+	if (failure.Code == domain.ErrorModel && failure.Message == "model invocation timed out") ||
+		(failure.Code == domain.ErrorLimitExceeded && failure.Message == "run deadline exceeded") {
+		return context.DeadlineExceeded
+	}
+	return failure
 }
 
 // WithGenerationSession couples a short authorization/publication

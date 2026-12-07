@@ -11,8 +11,28 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/rynvaro/axiom/domain"
 	"github.com/rynvaro/loreframe/internal/assets"
 )
+
+func TestVectorRunFailureDistinguishesKernelDeadlines(t *testing.T) {
+	for _, tc := range []struct {
+		code     domain.ErrorCode
+		message  string
+		timedOut bool
+	}{
+		{domain.ErrorModel, "model invocation timed out", true},
+		{domain.ErrorLimitExceeded, "run deadline exceeded", true},
+		{domain.ErrorModel, "model invocation failed", false},
+		{domain.ErrorLimitExceeded, "step limit exceeded", false},
+		{domain.ErrorTool, "model invocation timed out", false},
+	} {
+		failure := &domain.RunError{Code: tc.code, Message: tc.message}
+		if got := errors.Is(vectorRunFailure(failure), context.DeadlineExceeded); got != tc.timedOut {
+			t.Errorf("%s: %q, deadline = %t, want %t", tc.code, tc.message, got, tc.timedOut)
+		}
+	}
+}
 
 func TestGenerationInputBoundBeforeAdmissionAndExactProviderEncoding(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
