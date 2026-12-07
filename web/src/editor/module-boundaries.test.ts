@@ -38,7 +38,7 @@ describe("editor dependency direction", () => {
     const allowed = new Set([
       "react", "lucide-react", "../../api", "../../sessions/cleanup", "../domain/head-operation", "../domain/workbench-state",
       "../domain/editor-contracts", "../PropertyForms", "../resource-selection", "../studio-copy",
-      "../../application/chrome", "../../application/navigation", "../../application/locale",
+      "../../application/chrome", "../../application/navigation", "../../application/locale", "./ProposalCardMetadata",
     ]);
     const files = productionSources("presentation");
     expect(files.length).toBeGreaterThan(0);

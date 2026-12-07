@@ -560,6 +560,13 @@ func TestProposals(t *testing.T) {
 		if len(list.Items) != 1 || list.Items[0].ProposalID != prop.ID || list.Items[0].Status != "pending" {
 			t.Fatalf("list = %+v, want one pending proposal %s", list, prop.ID)
 		}
+		if item := list.Items[0]; item.ChangeCount != 1 || item.Headline == nil || item.Headline.Kind != work.KindWork || item.Headline.Status != "updated" {
+			t.Fatalf("list headline = %+v, want a single work update", item)
+		}
+		status, data, _ = ts.do(t, http.MethodGet, "/api/works/"+w+"/proposals?order=bogus", nil, nil)
+		if status != http.StatusBadRequest {
+			t.Fatalf("bad list order: status = %d, body = %s", status, data)
+		}
 		// Status filter.
 		status, data, _ = ts.do(t, http.MethodGet, "/api/works/"+w+"/proposals?status=applied", nil, nil)
 		var filtered listResponse[proposalSummary]

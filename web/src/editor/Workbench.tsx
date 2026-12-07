@@ -144,12 +144,13 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
   }, [guide]);
   const [railExpanded, setRailExpanded] = useState(true);
   const historyRegion = useRef<HTMLDivElement>(null);
+  const proposalReviewRegion = useRef<HTMLDivElement>(null);
   const previewRegion = useRef<HTMLDivElement>(null);
   const propertiesRegion = useRef<HTMLDivElement>(null);
   const [coordinator] = useState(() => new WorkbenchCoordinator(client));
   const {
     workGen, openWorkId, head, headError, buffer, bufferBase, workingDefinition, operationsText, selection,
-    proposals, proposalsHasMore, selectedProposal, previewChoice, formInvalid, formEpoch,
+    proposals, proposalIndex, proposalsHasMore, selectedProposal, previewChoice, formInvalid, formEpoch,
     dirty, staleDraft, busy, editsBlocked, saving, recovery, retrySignal, staleHead,
     committedRevisionId, inspectedHead, notice, error, draftProblems,
   } = useSyncExternalStore(coordinator.subscribe, coordinator.getSnapshot);
@@ -364,21 +365,14 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
       // pending) is ignored instead of reopening the proposal in
       // the new session.
       if (!isCurrent(gen, workId)) return;
+      // Refresh the list without interrupting an explicit selection or a review.
+      const opening = openProposal(proposalId, gen, workId, true);
       await loadProposals(workId, gen);
-      if (!isCurrent(gen, workId)) return;
-      // A decision is active (a mutation in flight or an
-      // unresolved operation): do not yank the author out of the
-      // review panel with an automatic selection, including a
-      // creator-driven one. The new proposal waits in the list.
-      if (coordinator.getSnapshot().editsBlocked) {
-        setNotice(
-          "A new proposal was saved; review it from the proposals list.",
-        );
-        return;
+      if (!await opening && isCurrent(gen, workId)) {
+        setNotice("A new proposal was saved; review it from the proposals list.");
       }
-      await openProposal(proposalId, gen, workId);
     },
-    [loadProposals, openProposal, isCurrent, coordinator, setNotice],
+    [loadProposals, openProposal, isCurrent, setNotice],
   );
 
   const handleRejected = useCallback(
@@ -387,13 +381,14 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
       // The panel closes first (the proposal is terminal; its
       // buttons must not stay enabled during the reload), and the
       // notice is written only if this session is still current.
+      coordinator.markProposalRejected();
       setSelectedProposal(null);
       await loadProposals(workId, gen);
       if (isCurrent(gen, workId)) {
         setNotice("Proposal rejected; the work is unchanged.");
       }
     },
-    [loadProposals, isCurrent],
+    [loadProposals, isCurrent, coordinator, setSelectedProposal],
   );
 
   const retryCleanupClose = useCallback(async () => {
@@ -500,11 +495,21 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
     previewChoice ??
     (dirty || !head ? { kind: "manual" } : { kind: "revision", revisionId: head.revisionId });
 
+  const reviewBlocked = busy || recovery.kind === "unknown";
+  const revealProposal = async (proposalId: string, target: "review" | "preview") => {
+    if (!await openProposal(proposalId)) return;
+    requestAnimationFrame(() => {
+      if (!openWorkId || !isCurrent(workGen, openWorkId) ||
+        coordinator.getSnapshot().selectedProposal?.proposalId !== proposalId) return;
+      jumpTo(target === "preview" ? previewRegion.current : proposalReviewRegion.current);
+    });
+  };
+
   const proposalPanel =
         head && openWorkId ? (
           <>
             {selectedProposal ? (
-              <>
+              <div ref={proposalReviewRegion} tabIndex={-1} className="studio-current-proposal">
                 <button
                   type="button"
                   className="ed-button"
@@ -574,7 +579,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
                   onAcquireMutation={acquireMutation}
                   onReleaseMutation={releaseMutation}
                 />
-              </>
+              </div>
             ) : null}
           </>
         ) : undefined;
@@ -610,14 +615,17 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
                 )
               }
               onProposalSaved={handleProposalSaved}
-              review={selectedProposal ? proposalPanel : undefined}
+              proposalIndex={proposalIndex}
+              reviewBlocked={reviewBlocked}
+              onReviewProposal={(id, target) => void revealProposal(id, target)}
               onCleanupFailed={cleanup.report}
             />
   ) : null;
-  const proposalsPanel = (<ProposalList
-              proposals={proposals} proposalsHasMore={proposalsHasMore}
-              reviewBlocked={busy || recovery.kind === "unknown"}
-              onReview={(proposalId) => void openProposal(proposalId)}
+  const proposalsPanel = (<ProposalList key={workGen}
+              proposals={proposals.map(proposal => proposalIndex.get(proposal.proposalId) ?? proposal)}
+              proposalsHasMore={proposalsHasMore} selectedId={selectedProposal?.proposalId}
+              reviewBlocked={reviewBlocked}
+              onReview={(proposalId) => void revealProposal(proposalId, "review")}
               onMore={() => void loadMoreProposals()}
             />);
   const advancedSelection = selection?.kind === "asset" || selection?.kind === "action" || selection?.kind === "variable";
@@ -849,8 +857,8 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
           <div className="studio-context" data-view={view} data-phone-pane={phonePane} data-scene={Boolean(pageId)}>
           <div className="studio-conversation" hidden={view !== "create"}>
             {assistantPanel}
-            {proposalsPanel}
           </div>
+          <div className="studio-preview-column">
           {view === "create" && !showCanvas && <aside className="ed-panel studio-workspace-empty studio-review"
             aria-label={t("Candidate preview")} ref={previewRegion} tabIndex={-1}>
             <Image size={26} aria-hidden />
@@ -859,12 +867,6 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
             <p>{t(candidateShown ? "This proposal does not change a page. Open View changes to inspect its fields."
               : "Preview a proposal here before approving it. Your saved story stays unchanged.")}</p>
           </aside>}
-          {view === "advanced" && <fieldset disabled={editsBlocked || assetLocked || guideHasInput} className="ed-freeze studio-advanced-fieldset">
-            <AdvancedResources definition={workingDefinition} selection={selection}
-              onSelect={selectWorkspaceResource} onAdd={addWorkspaceResource} />
-            {selection && !advancedSelection && <button type="button" className="ed-button"
-              onClick={() => switchWorkspaceView("edit")}>{t("Back to editor")}</button>}
-          </fieldset>}
           <div ref={view === "create" && showCanvas ? previewRegion : undefined} tabIndex={-1} className="studio-section studio-preview" hidden={!showCanvas}>
             {view === "preview" && <PreviewSource
               choice={contextualPreview}
@@ -883,6 +885,17 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
                 </SceneTools>
               : showCanvas ? renderPreview(contextualPreview) : null}
           </div>
+          <aside className="studio-proposal-stack" hidden={view !== "create"} aria-label={t("Proposal workspace")}>
+            {proposalPanel}
+            {proposalsPanel}
+          </aside>
+          </div>
+          {view === "advanced" && <fieldset disabled={editsBlocked || assetLocked || guideHasInput} className="ed-freeze studio-advanced-fieldset">
+            <AdvancedResources definition={workingDefinition} selection={selection}
+              onSelect={selectWorkspaceResource} onAdd={addWorkspaceResource} />
+            {selection && !advancedSelection && <button type="button" className="ed-button"
+              onClick={() => switchWorkspaceView("edit")}>{t("Back to editor")}</button>}
+          </fieldset>}
           <div ref={propertiesRegion} tabIndex={-1} className="studio-section studio-properties" hidden={view !== "edit" && !(view === "advanced" && advancedSelection)}>
             <ResourceInspector
               selection={selection}

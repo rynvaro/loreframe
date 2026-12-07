@@ -2344,23 +2344,23 @@ describe("workbench", () => {
 
       if (selectionSource === "manual") {
         await propose();
-        await waitFor(() =>
-          expect(screen.getByText(/Proposal prop_2 — status/)).toBeInTheDocument(),
-        );
+        await screen.findByTestId("proposal-prop_2");
         await user.click(within(screen.getByTestId("proposal-prop_1")).getByRole("button", { name: /Review proposal/ }));
         await waitFor(() =>
           expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument(),
         );
       }
 
-      const held = holdNextRead("/api/proposals/prop_2");
+      const held = selectionSource === "manual" ? holdNextRead("/api/proposals/prop_2") : null;
       try {
         if (selectionSource === "manual") {
           await user.click(within(screen.getByTestId("proposal-prop_2")).getByRole("button", { name: /Review proposal/ }));
+          await held!.requested;
         } else {
           await propose();
+          await screen.findByTestId("proposal-prop_2");
+          expect(calls.some(call => call.url === "/api/proposals/prop_2")).toBe(false);
         }
-        await held.requested;
         expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument();
 
         backend.applyTransportFailures = 1;
@@ -2373,8 +2373,8 @@ describe("workbench", () => {
         // The earlier P2 read is now stale, despite being the most recent
         // selection request before P1 acquired the exclusive token.
         await act(async () => {
-          held.release();
-          await held.returned;
+          held?.release();
+          await held?.returned;
         });
         expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument();
         expect(screen.queryByText(/Proposal prop_2 — status/)).not.toBeInTheDocument();
@@ -2390,7 +2390,7 @@ describe("workbench", () => {
         expect(decisions[0].url).toBe("/api/proposals/prop_1/apply");
         expect(decisions[1]).toEqual(decisions[0]);
       } finally {
-        held.release();
+        held?.release();
       }
     },
   );
@@ -2408,9 +2408,10 @@ describe("workbench", () => {
       await user.click(screen.getByRole("button", { name: "AI Create" }));
       await user.click(screen.getByRole("button", { name: "Send" }));
       await waitFor(() =>
-        expect(screen.getByText(new RegExp("Proposal " + id + " — status"))).toBeInTheDocument(),
+        expect(screen.getByTestId("proposal-" + id)).toBeInTheDocument(),
       );
     }
+    await screen.findByText(/Proposal prop_1 — status/);
     const held = holdNextRead("/api/proposals/prop_1");
     try {
       await user.click(within(screen.getByTestId("proposal-prop_1")).getByRole("button", { name: /Review proposal/ }));

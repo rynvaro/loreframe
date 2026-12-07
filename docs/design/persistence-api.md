@@ -75,7 +75,7 @@ Use ordinary same-origin HTTP + JSON, except asset bytes. Default browser flow i
 | POST | /api/works/{id}/revisions | Manual save |
 | POST | /api/works/{id}/restore | Restore snapshot as new head |
 | POST | /api/works/{id}/preview | Project saved/manual/proposal candidate without writes |
-| GET | /api/works/{id}/proposals | Durable proposal summaries |
+| GET | /api/works/{id}/proposals | Durable proposal summaries; optional `order=newest` for Studio history |
 | POST | /api/works/{id}/creator-sessions | Create work-scoped creator conversation |
 | GET | /api/creator-sessions/{id} | Active conversation, committed history and outcomes |
 | POST | /api/creator-sessions/{id}/messages | Creator instruction against saved base |
@@ -93,6 +93,8 @@ Use ordinary same-origin HTTP + JSON, except asset bytes. Default browser flow i
 | GET | /api/assets | Approved catalog metadata |
 | GET | /api/assets/{id} | Approved immutable image bytes |
 | GET | /healthz | Local service health |
+
+Studio's `order=newest` reverses proposal creation order, with an order-specific cursor that must be reused in the same mode. The default order is unchanged. The compact headline and change count in proposal summaries are derived from the validated diff, not assistant prose.
 
 The creator message route supersedes the earlier POST /api/works/{id}/proposals outline; not every message creates a proposal. Work/proposal resources are durable; creator and play conversations are not. No publish or arbitrary action-ID execution endpoint.
 

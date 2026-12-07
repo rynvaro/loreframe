@@ -1,5 +1,14 @@
 // Studio chrome only; story text, model output, DTOs and IDs never pass here.
 export const zhStudio: Readonly<Record<string, string>> = {
+  "Proposal history": "提案历史",
+  "Proposal workspace": "提案工作区",
+  "Review changes": "查看改动",
+  "Open proposal preview": "打开提案预览",
+  "Proposal saved": "提案已保存",
+  "Changes: {count}": "{count} 项改动",
+  "Expand full reply": "展开全文",
+  "Collapse reply": "收起回复",
+  "worldbook_entry": "世界书条目",
   "Discard the unfinished form and all unsaved edits before continuing?": "放弃未完成的表单和所有未保存的编辑，再继续吗？",
   "Discard the unfinished form before continuing?": "放弃未完成的表单，再继续吗？",
   "Finish or cancel this form before switching resources or saving.": "请先完成或取消此表单，再切换资源或保存。",

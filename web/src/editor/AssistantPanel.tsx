@@ -1,14 +1,17 @@
-import type { ReactNode } from "react";
+import type { ProposalSummary } from "../api";
 import { CreatorAssetChoiceCards } from "../application/assets";
-import { AssistantMarkdown } from "./AssistantMarkdown";
+import { AssistantReply } from "./AssistantReply";
+import { ProposalCardMetadata } from "./presentation/ProposalCardMetadata";
 import { studioStatus, useStudioText } from "./studio-copy";
 import { useSessionAttachment } from "../sessions/use-session-attachment";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createCreatorConversation, type CreatorConversationProps } from "./creator-conversation";
 
 export type AssistantPanelProps = CreatorConversationProps & {
   contextLabel?: string;
-  review?: ReactNode;
+  proposalIndex: ReadonlyMap<string, ProposalSummary>;
+  reviewBlocked: boolean;
+  onReviewProposal: (id: string, target: "review" | "preview") => void;
   onSessionReader?: (read: (() => string | null) | null) => void;
 };
 
@@ -25,6 +28,12 @@ export function AssistantPanel(props: AssistantPanelProps) {
     onSessionReader?.(() => conversation.getSnapshot().sessionId);
     return () => onSessionReader?.(null);
   }, [conversation, onSessionReader]);
+  const threadRef = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
+  useLayoutEffect(() => {
+    const thread = threadRef.current;
+    if (thread && followLatest.current) thread.scrollTop = thread.scrollHeight;
+  }, [messages]);
   const composerDisabled = pending || lostFrozen !== null || creationLost;
   const offer = messages.slice().reverse().find(message => message.role === "assistant")?.offer;
   const activeOffer = offer && offer.baseRevisionId === props.headRevisionId &&
@@ -49,7 +58,11 @@ export function AssistantPanel(props: AssistantPanelProps) {
           {t("The creator is unavailable: no model is configured (offline mode). Manual editing still works.")}
         </p>
       ) : null}
-      <div className="ed-chat-log studio-thread" role="log" aria-label={t("AI Copilot")} tabIndex={0}>
+      <div className="ed-chat-log studio-thread" role="log" aria-label={t("AI Copilot")} tabIndex={0}
+        ref={threadRef} onScroll={event => {
+          const thread = event.currentTarget;
+          followLatest.current = thread.scrollHeight - thread.clientHeight - thread.scrollTop < 48;
+        }}>
         {messages.length === 0 ? (
           <p className="ed-status">
             {t("Ask for a change, for example “Add a reading nook page”. The creator proposes; nothing applies without your approval.")}
@@ -61,12 +74,26 @@ export function AssistantPanel(props: AssistantPanelProps) {
             className={`ed-chat-message ed-chat-message-${message.role}`}
           >
             <strong>{t({ user: "You", assistant: "Copilot", system: "System" }[message.role])}:</strong>
-            {message.role === "assistant" ? <AssistantMarkdown text={message.text} /> :
+            {message.role === "assistant" ? <AssistantReply text={message.text} /> :
               <div className="studio-message-plain">{message.role === "system" ? studioStatus(t, message.text) : message.text}</div>}
+            {message.proposalId && (() => {
+              const proposalId = message.proposalId;
+              const proposal = props.proposalIndex.get(proposalId);
+              return <div className="studio-proposal-card studio-chat-proposal" data-testid={`chat-proposal-${proposalId}`}>
+                <ProposalCardMetadata proposal={proposal} />
+                {proposal?.changeCount !== undefined &&
+                  <span className="ed-status">{t("Changes: {count}", { count: proposal.changeCount })}</span>}
+                <div className="ed-actions">
+                  <button type="button" className="ed-button" disabled={props.reviewBlocked}
+                    onClick={() => props.onReviewProposal(proposalId, "review")}>{t("Review changes")}</button>
+                  <button type="button" className="ed-button" disabled={props.reviewBlocked}
+                    onClick={() => props.onReviewProposal(proposalId, "preview")}>{t("Open proposal preview")}</button>
+                </div>
+              </div>;
+            })()}
           </div>
         ))}
       </div>
-      {props.review && <div className="studio-current-proposal">{props.review}</div>}
       <div className="studio-compose-dock">
       {activeOffer && sessionId && <div className="studio-active-choices">
         <CreatorAssetChoiceCards answer={activeOffer.answer} workId={props.workId} sessionId={sessionId}

@@ -1002,6 +1002,37 @@ func TestPagination(t *testing.T) {
 	}
 }
 
+func TestProposalNewestPagination(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	w, base := mustCreate(t, s, "proposal-order")
+	var ids []string
+	for i := 0; i < 4; i++ {
+		key := fmt.Sprintf("order-%d", i)
+		p := mustProposal(t, s, w.ID, base.ID, key, key, key, key, titleOps(key))
+		ids = append(ids, p.ID)
+	}
+	asc, older, err := s.ListProposals(ctx, w.ID, "", 1, "")
+	if err != nil || len(asc) != 1 || asc[0].ID != ids[0] || older == "" {
+		t.Fatalf("default page = %v, cursor %q, err %v", asc, older, err)
+	}
+	newest, cursor, err := s.ListProposals(ctx, w.ID, "", 2, "", true)
+	if err != nil || len(newest) != 2 || newest[0].ID != ids[3] || newest[1].ID != ids[2] || cursor == "" {
+		t.Fatalf("newest page = %v, cursor %q, err %v", newest, cursor, err)
+	}
+	later := mustProposal(t, s, w.ID, base.ID, "later", "later", "later", "later", titleOps("Later"))
+	next, end, err := s.ListProposals(ctx, w.ID, "", 2, cursor, true)
+	if err != nil || len(next) != 2 || next[0].ID != ids[1] || next[1].ID != ids[0] || end != "" {
+		t.Fatalf("second newest page = %v, cursor %q, err %v (new proposal %s)", next, end, err, later.ID)
+	}
+	if _, _, err = s.ListProposals(ctx, w.ID, "", 2, older, true); repoCode(t, err) != work.CodeInvalidInput {
+		t.Fatalf("newest accepted a forward cursor: %v", err)
+	}
+	if _, _, err = s.ListProposals(ctx, w.ID, "", 2, cursor); repoCode(t, err) != work.CodeInvalidInput {
+		t.Fatalf("default accepted a newest cursor: %v", err)
+	}
+}
+
 // TestUnsupportedWorkSchema (S-13) verifies that a stored revision
 // with an unsupported schema version fails clearly on read.
 func TestUnsupportedWorkSchema(t *testing.T) {

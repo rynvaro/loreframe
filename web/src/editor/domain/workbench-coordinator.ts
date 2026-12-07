@@ -21,6 +21,8 @@ export class WorkbenchCoordinator {
   private listeners = new Set<() => void>();
   private token: object | null = null;
   private proposalSequence = 0;
+  private pendingProposalSelection: number | null = null;
+  private proposalListSequence = 0;
   private retryNonce = 0;
 
   constructor(private readonly client: EditorAPI) {}
@@ -34,6 +36,17 @@ export class WorkbenchCoordinator {
   private change(patch: Partial<EditorSnapshot>) {
     const previous = this.state;
     const next = { ...previous, ...patch };
+    if ((patch.proposals || patch.selectedProposal) && next.workGen === previous.workGen) {
+      const index = new Map(next.proposalIndex);
+      for (const summary of [...(patch.proposals ?? []), ...(patch.selectedProposal ? [patch.selectedProposal] : [])]) {
+        const known = index.get(summary.proposalId);
+        // Late pending reads cannot reopen an immutable terminal outcome.
+        if (known?.status !== "pending" && summary.status === "pending" && known) continue;
+        const { proposalId, workId, baseRevisionId, status, createdAt, resolvedAt, appliedRevisionId, headline, changeCount } = summary;
+        index.set(proposalId, { proposalId, workId, baseRevisionId, status, createdAt, resolvedAt, appliedRevisionId, headline, changeCount });
+      }
+      next.proposalIndex = index;
+    }
     if (next.buffer.length === 0 && previous.buffer.length !== 0) {
       next.bufferBase = null;
       next.baseDefinition = null;
@@ -69,6 +82,8 @@ export class WorkbenchCoordinator {
 
   private resetScope(workId: string | null) {
     this.proposalSequence += 1;
+    this.proposalListSequence += 1;
+    this.pendingProposalSelection = null;
     this.change({ ...emptyScope(), openWorkId: workId,
       workGen: this.state.workGen + 1, formEpoch: this.state.formEpoch + 1 });
   }
@@ -207,15 +222,21 @@ export class WorkbenchCoordinator {
   };
 
   loadProposals = async (workId: string, gen: number, cursor?: string) => {
+    const seq = cursor ? this.proposalListSequence : ++this.proposalListSequence;
+    const current = () => this.isCurrent(gen, workId) && seq === this.proposalListSequence &&
+      (!cursor || cursor === this.state.proposalsCursor);
     try {
-      const page = await this.client.listProposals(workId, LIST_PAGE_SIZE, cursor);
-      if (!this.isCurrent(gen, workId)) return;
+      const page = await this.client.listProposals(workId, LIST_PAGE_SIZE, cursor, "newest");
+      if (!current()) return;
+      const proposals = cursor
+        ? [...new Map([...this.state.proposals, ...page.items].map(item => [item.proposalId, item])).values()]
+        : page.items;
       this.change({
-        proposals: cursor ? [...this.state.proposals, ...page.items] : page.items,
+        proposals,
         proposalsCursor: page.nextCursor, proposalsHasMore: Boolean(page.nextCursor),
       });
     } catch (error) {
-      if (this.isCurrent(gen, workId)) this.setError(describeApiError(error));
+      if (current()) this.setError(describeApiError(error));
     }
   };
 
@@ -308,25 +329,33 @@ export class WorkbenchCoordinator {
     });
   };
 
-  openProposal = async (proposalId: string, gen?: number, workId?: string) => {
+  openProposal = async (proposalId: string, gen?: number, workId?: string, automatic = false) => {
     const g = gen ?? this.state.workGen;
     const wid = workId ?? this.state.openWorkId;
-    if (!wid || !this.isCurrent(g, wid) || this.proposalSelectionBlocked()) return;
+    if (!wid || !this.isCurrent(g, wid) || this.proposalSelectionBlocked()) return false;
+    if (automatic && (this.state.selectedProposal || this.pendingProposalSelection !== null || this.state.editsBlocked)) return false;
     // Only the latest selection read may update the panel. Admission
     // and Back also invalidate this sequence, so an earlier read cannot
     // replace the operation's owner even after the operation completes.
     const seq = (this.proposalSequence += 1);
+    this.pendingProposalSelection = seq;
     const canSelect = () =>
       this.isCurrent(g, wid) &&
       this.proposalSequence === seq &&
       !this.proposalSelectionBlocked();
     try {
       const detail = await this.client.getProposal(proposalId);
-      if (!canSelect()) return;
+      if (!canSelect()) return false;
+      if (detail.proposalId !== proposalId || detail.workId !== wid) {
+        throw new Error("The proposal response did not match the selected proposal.");
+      }
       this.change({ selectedProposal: detail, previewChoice: { kind: "proposal", proposalId } });
+      return true;
     } catch (err) {
-      if (!canSelect()) return;
-      this.setError(describeApiError(err));
+      if (canSelect()) this.setError(describeApiError(err));
+      return false;
+    } finally {
+      if (this.pendingProposalSelection === seq) this.pendingProposalSelection = null;
     }
   };
 
@@ -337,8 +366,18 @@ export class WorkbenchCoordinator {
 
   };
 
-  handleApplied = (gen: number, workId: string, revisionId: string, token: object) =>
-    refreshCommittedHead(this.headCommands(), "apply", gen, workId, revisionId, token);
+  markProposalRejected = () => {
+    const selected = this.state.selectedProposal;
+    if (selected) this.setSelectedProposal({ ...selected, status: "rejected" });
+  };
+
+  handleApplied = (gen: number, workId: string, revisionId: string, token: object) => {
+    const selected = this.state.selectedProposal;
+    if (selected && this.isCurrent(gen, workId) && this.token === token) {
+      this.setSelectedProposal({ ...selected, status: "applied", appliedRevisionId: revisionId });
+    }
+    return refreshCommittedHead(this.headCommands(), "apply", gen, workId, revisionId, token);
+  };
 
   handleRestored = (gen: number, workId: string, revisionId: string, token: object) =>
     refreshCommittedHead(this.headCommands(), "restore", gen, workId, revisionId, token);

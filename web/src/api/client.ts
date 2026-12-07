@@ -303,10 +303,12 @@ export class LoreFrameClient {
     workId: string,
     limit?: number,
     cursor?: string,
+    order?: "newest",
   ): Promise<ListPage<ProposalSummary>> {
     const params = new URLSearchParams();
     if (limit !== undefined) params.set("limit", String(limit));
     if (cursor) params.set("cursor", cursor);
+    if (order) params.set("order", order);
     const query = params.toString();
     return this.transport.get<ListPage<ProposalSummary>>(
       `/api/works/${encodeURIComponent(workId)}/proposals${query ? `?${query}` : ""}`,

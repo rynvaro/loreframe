@@ -162,3 +162,72 @@ test("two navigation-only actions have distinct labels and preserve the exact ch
   expect(definition.actions).toEqual(actions);
   expect(definition.pages.room.elements).toMatchObject([{ id: "door", kind: "hotspot", actionId: "action_to_kitchen" }]);
 });
+
+test("keeps each proposal with its reply and the newest history below the unchanged canvas", async ({ page, request }) => {
+  const created = await request.post("/api/works", { data: {
+    requestId: randomUUID(), title: "Conversation history fixture", opening: "Welcome.",
+    character: { name: "Mira", persona: "Host." },
+  } });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const { workId, revisionId } = await created.json();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/studio/works/${workId}`);
+  const longTail = "Only the expanded reply shows this last sentence.";
+  await page.route("**/api/creator-sessions/*/messages", async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    if (body.outcome === "proposal_saved") {
+      body.reply = `This is the proposed scene.\n\n${"An extended explanation of the reading room. ".repeat(25)}\n\n${longTail}`;
+    }
+    await route.fulfill({ response, json: body });
+  }, { times: 1 });
+  const composer = page.getByLabel("Message to the creator");
+  const log = page.getByRole("log");
+  const send = async (input: string) => {
+    const done = page.waitForResponse(res => new URL(res.url()).pathname.endsWith("/messages") && res.ok());
+    await composer.fill(input);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    return (await done).json();
+  };
+  const first = await send("fixture proposal first");
+  const oldCard = log.getByTestId(`chat-proposal-${first.proposalId}`);
+  const firstReply = oldCard.locator("..");
+  await expect(oldCard).toBeVisible();
+  await expect(firstReply.getByText(longTail)).toBeHidden();
+  await firstReply.getByText("Expand full reply", { exact: true }).click();
+  await expect(firstReply.getByText(longTail)).toBeVisible();
+  await firstReply.getByText("Collapse reply", { exact: true }).click();
+  await expect(firstReply.getByText(longTail)).toBeHidden();
+  await expect(oldCard.getByRole("button", { name: "Open proposal preview" })).toBeVisible();
+  const review = page.getByRole("region", { name: "Proposal review" });
+  await expect(review).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const dock = await page.locator(".studio-compose-dock").boundingBox();
+  expect(dock!.y + dock!.height).toBeLessThanOrEqual(900);
+
+  const second = await send("fixture proposal second");
+  expect(second.proposalId).toBeTruthy();
+  expect(second.proposalId).not.toBe(first.proposalId);
+  const newCard = log.getByTestId(`chat-proposal-${second.proposalId}`);
+  const history = page.getByRole("region", { name: "Proposal history" });
+  await expect(history.getByRole("listitem").first()).toHaveAttribute("data-testid", `proposal-${second.proposalId}`);
+  await expect(history.getByTestId(`proposal-${first.proposalId}`)).toHaveAttribute("data-selected", "true");
+  await expect(newCard).toContainText("Second Reading Room");
+  await expect(oldCard).toContainText("First Reading Room");
+  await expect(newCard.locator("time")).toBeVisible();
+  await expect(newCard.getByRole("button", { name: /Apply|Reject/ })).toHaveCount(0);
+
+  await newCard.getByRole("button", { name: "Open proposal preview" }).click();
+  const canvas = page.getByRole("region", { name: "Candidate preview", exact: true });
+  await expect(history.getByTestId(`proposal-${second.proposalId}`)).toHaveAttribute("data-selected", "true");
+  await expect(canvas.getByRole("heading", { name: "Second Reading Room" })).toBeVisible();
+  const canvasBounds = await canvas.boundingBox();
+  const historyBounds = await history.boundingBox();
+  expect(historyBounds!.y).toBeGreaterThan(canvasBounds!.y + canvasBounds!.height);
+  await oldCard.getByRole("button", { name: "Review changes" }).click();
+  await expect(history.getByTestId(`proposal-${first.proposalId}`)).toHaveAttribute("data-selected", "true");
+  await review.getByRole("button", { name: "Reject proposal" }).click();
+  await expect(oldCard.getByText("Rejected", { exact: true })).toBeVisible();
+  await expect(newCard.getByText("Pending approval", { exact: true })).toBeVisible();
+  expect((await (await request.get(`/api/works/${workId}`)).json()).headRevisionId).toBe(revisionId);
+});

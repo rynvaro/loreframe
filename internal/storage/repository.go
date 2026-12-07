@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/rynvaro/loreframe/internal/work"
 )
@@ -955,7 +956,7 @@ func (s *Store) ProposalByOrigin(ctx context.Context, sourceSessionID, requestID
 
 // ListProposals lists a work's proposals in creation order with
 // bounded pagination, optionally filtered by lifecycle status.
-func (s *Store) ListProposals(ctx context.Context, workID string, status work.ProposalStatus, limit int, cursor string) ([]work.Proposal, string, error) {
+func (s *Store) ListProposals(ctx context.Context, workID string, status work.ProposalStatus, limit int, cursor string, newestFirst ...bool) ([]work.Proposal, string, error) {
 	if err := s.requireWork(ctx, nil, workID); err != nil {
 		return nil, "", err
 	}
@@ -963,18 +964,37 @@ func (s *Store) ListProposals(ctx context.Context, workID string, status work.Pr
 		status != work.ProposalRejected && status != work.ProposalConflicted {
 		return nil, "", work.NewRepositoryError(work.CodeInvalidInput, "unknown proposal status")
 	}
-	after, err := decodeCursor(cursor)
+	newest := len(newestFirst) > 0 && newestFirst[0]
+	const reverseCursor = "newest."
+	if cursor != "" && strings.HasPrefix(cursor, reverseCursor) != newest {
+		return nil, "", work.NewRepositoryError(work.CodeInvalidInput, "proposal cursor does not match the requested order")
+	}
+	if newest && cursor == reverseCursor {
+		return nil, "", work.NewRepositoryError(work.CodeInvalidInput, "invalid list cursor")
+	}
+	after, err := decodeCursor(strings.TrimPrefix(cursor, reverseCursor))
 	if err != nil {
 		return nil, "", err
 	}
 	n := listLimit(limit)
-	query := "SELECT rowid, id, work_id, base_revision_id, candidate_json, operations_json, diff_json, validation_json, status, applied_revision_id, source_session_id, source_run_id, request_id, request_hash, created_at, resolved_at FROM change_proposals WHERE work_id = ? AND rowid > ?"
-	args := []any{workID, after}
+	query := "SELECT rowid, id, work_id, base_revision_id, candidate_json, operations_json, diff_json, validation_json, status, applied_revision_id, source_session_id, source_run_id, request_id, request_hash, created_at, resolved_at FROM change_proposals WHERE work_id = ?"
+	args := []any{workID}
+	if !newest {
+		query += " AND rowid > ?"
+		args = append(args, after)
+	} else if cursor != "" {
+		query += " AND rowid < ?"
+		args = append(args, after)
+	}
 	if status != "" {
 		query += " AND status = ?"
 		args = append(args, string(status))
 	}
-	query += " ORDER BY rowid ASC LIMIT ?"
+	if newest {
+		query += " ORDER BY rowid DESC LIMIT ?"
+	} else {
+		query += " ORDER BY rowid ASC LIMIT ?"
+	}
 	args = append(args, n+1)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -1041,6 +1061,9 @@ func (s *Store) ListProposals(ctx context.Context, workID string, status work.Pr
 	if next == "" && len(out) > n {
 		out = out[:n]
 		next = encodeCursor(rowids[n-1])
+	}
+	if newest && next != "" {
+		next = reverseCursor + next
 	}
 	if out == nil {
 		out = []work.Proposal{}
