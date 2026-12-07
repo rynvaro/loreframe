@@ -81,7 +81,7 @@ var (
 		"properties": {
 			"kind": {"type": "string", "enum": ["character", "page", "element", "action", "variable", "worldbook_entry", "asset", "catalog_asset"], "description": "Resource kind to enumerate. element requires pageId; asset lists bounded work-local references; use search_assets for catalog discovery."},
 			"pageId": {"type": "string", "description": "Required when kind is element: the page whose elements to list."},
-			"filter": {"type": "string", "description": "Optional case-insensitive substring filter over IDs and resource summaries. Use known names or IDs as written, not translations. If a filtered result is empty, consider a bounded unfiltered lookup in the same scope before treating a resource as absent."}
+			"filter": {"type": "string", "description": "Optional case-insensitive substring filter over IDs and resource summaries. Use known names or IDs as written, not translations. An empty or truncated result does not prove absence. After an empty filtered result, consider a bounded unfiltered lookup in the same scope; for a truncated result, consider a more specific filter or read_resource if the ID is known."}
 		},
 		"required": ["kind"],
 		"additionalProperties": false

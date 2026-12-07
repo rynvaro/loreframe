@@ -128,6 +128,15 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 			default:
 				reply = sseTextAnswer("Proposed the pixel room using its door mark.")
 			}
+		case strings.HasPrefix(req.lastUserText(), "找一个城镇广场背景"):
+			switch len(results) {
+			case 0:
+				reply = sseToolCallAnswer("square-zh", ToolSearchAssets, `{"q":"城镇广场","role":"background"}`)
+			case 1:
+				reply = sseToolCallAnswer("square-en", ToolSearchAssets, `{"q":"town square","role":"background"}`)
+			default:
+				reply = sseTextAnswer("找到了一个城镇广场素材。")
+			}
 		case strings.HasPrefix(req.lastUserText(), "Find absent art"):
 			if len(results) == 0 {
 				reply = sseToolCallAnswer("find-missing", ToolSearchAssets, `{"q":"unmatched-ice-fortress","role":"background"}`)
@@ -139,6 +148,9 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 				t.Errorf("expected original author request on wire; got %q", req.lastUserText())
 			}
 			if len(results) == 0 {
+				assertCreatorStorySample(t, req.lastUserText(), creatorStoryLanguageSample{
+					TitleExcerpt: "Amber", OpeningExcerpt: "Welcome.",
+				})
 				assertWireLanguageGuidance(t, req.Messages,
 					"language of the author's request for replies",
 					"explicitly requested story language",
@@ -271,6 +283,18 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 		!strings.Contains(results["find-missing"].Text, `"items":[]`) {
 		t.Fatalf("missing results did not end in a real clarification: %+v / %+v", out, results)
 	}
+	fallback := query
+	fallback.SessionID, fallback.RequestID, fallback.Input = otherSession, "english-fallback", "找一个城镇广场背景"
+	out, results = send(fallback)
+	miss, hit := results["square-zh"], results["square-en"]
+	var found creatorSearchPage
+	if out.Kind != CreatorOutcomeAnswer || out.Proposal != nil ||
+		miss.Failure != nil || !strings.Contains(miss.Text, `"items":[]`) ||
+		hit.Failure != nil || json.Unmarshal([]byte(hit.Text), &found) != nil ||
+		len(found.Items) != 1 || found.Items[0].CatalogID != unoffered.CatalogID {
+		t.Fatalf("English-only catalog record was not found after the Chinese miss: %+v", results)
+	}
+
 	head, err := f.works.Work(ctx, amber.WorkID)
 	if err != nil || head.HeadRevisionID != amber.ID {
 		t.Fatalf("discovery and selection must not mutate the saved head: %+v %v", head, err)

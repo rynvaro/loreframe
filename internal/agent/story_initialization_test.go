@@ -108,6 +108,12 @@ func TestStoryInitializerStagesOnlyTheFinalSuccessfulAttempt(t *testing.T) {
 				}
 				return
 			}
+			if err == nil && tc.include && len(got.InitialWorldbook) == 1 {
+				entry := got.InitialWorldbook[0]
+				if !slices.Equal(entry.Keywords, []string{"old pier"}) || entry.Content != "Low tide reveals a hidden door." {
+					t.Fatalf("unexpected staged trigger or setting: %+v", entry)
+				}
+			}
 			wantCalls := int32(2)
 			if tc.repair {
 				wantCalls = 3
