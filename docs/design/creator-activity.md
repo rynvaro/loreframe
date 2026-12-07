@@ -32,3 +32,21 @@ POST is still the authority for chat and proposal cards. The stream never
 includes prompts, model text, reasoning, tool arguments/results, raw error
 messages or resource identifiers. An interrupted or incomplete feed is not a
 failed creator request.
+
+## Local step diagnostics
+
+Set `LOREFRAME_CREATOR_DIAGNOSTICS=1` when starting the server. After the host
+reconciles a run, the existing `CREATOR_DIAG` summary is followed by bounded
+`CREATOR_DIAG_STEP` rows keyed by run ID and step ordinal. The local log and
+the live Studio panel are separate. Neither admits or changes an invocation.
+
+Rows report elapsed milliseconds (or `unknown`), tool/model outcomes, and
+allowlisted rejection categories. Model rows count tool calls and text bytes,
+not provider tokens. Lookup rows show resource kinds or search controls and
+returned counts where available. `repeat_of` points to the first matching
+lookup or identical proposal arguments in the same run. Search comparison
+includes filters, effective limit and cursor, so a different page is not a
+repeat. `query_ref` groups equal trimmed nonempty search queries even if their
+filters differ. These are conservative in-memory comparisons; raw queries,
+facets, tool payloads, model text, credentials, and comparison hashes are
+never emitted. No tool call is suppressed by these diagnostics.

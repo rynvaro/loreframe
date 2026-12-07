@@ -194,9 +194,9 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		}
 		var creatorOptions []agent.CreatorServiceOption
 		if cfg.CreatorDiagnostics {
-			creatorOptions = append(creatorOptions, agent.WithCreatorDiagnostics(func(summary string) {
-				logger.Print(summary)
-			}))
+			logDiagnostic := func(line string) { logger.Print(line) }
+			creatorOptions = append(creatorOptions,
+				agent.WithCreatorDiagnostics(logDiagnostic), agent.WithCreatorStepDiagnostics(logDiagnostic))
 		}
 		creatorSvc, err := agent.NewCreatorService(rt, svc, store, catalog, creatorOptions...)
 		if err != nil {

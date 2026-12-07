@@ -122,10 +122,11 @@ Makefile targets.
 
 To diagnose a failing Studio creator turn on the actual work, start with
 `LOREFRAME_CREATOR_DIAGNOSTICS=1 make run-app`, reproduce the turn, and look
-for the terminal line starting with `CREATOR_DIAG`. It contains the Run ID,
+for the terminal lines starting with `CREATOR_DIAG` and `CREATOR_DIAG_STEP`.
+The summary contains the Run ID,
 step budget, ordered model/tool outcomes, the last observed model outcome,
 lookup kinds/counts and equivalent-query markers, and bounded proposal shape
-and validation categories. It does not contain prompts, tool arguments
+and validation categories. The [per-step rows](docs/design/creator-activity.md#local-step-diagnostics) add timing and first-occurrence references. Neither contains prompts, tool arguments
 or results, provider payloads, credentials, or work resource IDs. This is
 separate from player request tracing and is off by default.
 

@@ -10,9 +10,10 @@ import (
 
 func TestCreatorDiagnosticsReportsActionableRejection(t *testing.T) {
 	env := newCreatorTestEnv(t)
-	var summaries []string
+	var summaries, steps []string
 	svc, err := NewCreatorService(env.rt, env.works, env.store, testCreatorCatalog(t),
-		WithCreatorDiagnostics(func(line string) { summaries = append(summaries, line) }))
+		WithCreatorDiagnostics(func(line string) { summaries = append(summaries, line) }),
+		WithCreatorStepDiagnostics(func(line string) { steps = append(steps, line) }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,8 +28,15 @@ func TestCreatorDiagnosticsReportsActionableRejection(t *testing.T) {
 			t.Errorf("summary %q missing %q", summaries[0], token)
 		}
 	}
+	if len(steps) != 5 ||
+		!strings.Contains(steps[1], "step=2 kind=propose_changes status=failed code=tool_error") ||
+		!strings.Contains(steps[1], "model_step=1 rejection=missing_operation_id") ||
+		!strings.Contains(steps[3], "step=4 kind=propose_changes status=succeeded") ||
+		!strings.Contains(steps[0], "tool_calls=1") {
+		t.Fatalf("unexpected step diagnostics: %q", steps)
+	}
 	for _, secret := range []string{"diagnostic-session", "diagnostic-request", "Brook", "bookseller", "operations["} {
-		if strings.Contains(summaries[0], secret) {
+		if strings.Contains(summaries[0], secret) || strings.Contains(strings.Join(steps, "\n"), secret) {
 			t.Fatalf("summary leaks %q", secret)
 		}
 	}

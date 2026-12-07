@@ -19,11 +19,28 @@ func WithCreatorDiagnostics(sink func(string)) CreatorServiceOption {
 	return func(s *CreatorService) { s.diagnostics = sink }
 }
 
+// WithCreatorStepDiagnostics adds bounded, redacted rows for individual steps
+// after reconciliation. The sink receives no arguments, results, or model text.
+func WithCreatorStepDiagnostics(sink func(string)) CreatorServiceOption {
+	return func(s *CreatorService) { s.stepDiagnostics = sink }
+}
+
 type creatorDiagnosticKey struct{ modelStep, callID string }
 
+type creatorDiagnosticsReport struct {
+	summary string
+	steps   []string
+}
+
 func creatorDiagnosticLine(snap domain.RunSnapshot, outcome *CreatorOutcome, err error, proposals []creatorProposalDiagnostic) string {
+	return buildCreatorDiagnostics(snap, outcome, err, proposals, false).summary
+}
+
+func buildCreatorDiagnostics(snap domain.RunSnapshot, outcome *CreatorOutcome, err error, proposals []creatorProposalDiagnostic, withSteps bool) creatorDiagnosticsReport {
 	calls := make(map[creatorDiagnosticKey]domain.ToolCall)
 	results := make(map[creatorDiagnosticKey]*domain.ToolResult)
+	modelMessages := make(map[string]domain.Message)
+	modelOrdinals := make(map[string]int)
 	for _, message := range snap.Transcript {
 		for _, call := range message.ToolCalls {
 			calls[creatorDiagnosticKey{message.ModelStepID, call.ID}] = call
@@ -31,9 +48,15 @@ func creatorDiagnosticLine(snap domain.RunSnapshot, outcome *CreatorOutcome, err
 		if r := message.ToolResult; r != nil {
 			results[creatorDiagnosticKey{r.ModelStepID, r.CallID}] = r
 		}
+		if withSteps && message.Role == domain.MessageRoleAssistant {
+			modelMessages[message.ModelStepID] = message
+		}
 	}
 	proposalSteps := correlateProposalDiagnostics(snap.Steps, calls, results, proposals)
-	lookups := make(map[creatorLookupKey]bool)
+	lookups := make(map[creatorLookupKey]int)
+	searches := make(map[creatorSearchDiagnosticKey]int)
+	queries := make(map[string]int)
+	batches := make(map[string]int)
 	result := "unknown"
 	var creatorErr *CreatorError
 	if errors.As(err, &creatorErr) {
@@ -41,6 +64,7 @@ func creatorDiagnosticLine(snap domain.RunSnapshot, outcome *CreatorOutcome, err
 	} else if outcome != nil {
 		result = string(outcome.Kind)
 	}
+	var report creatorDiagnosticsReport
 	var line strings.Builder
 	fmt.Fprintf(&line, "CREATOR_DIAG run=%s steps=%d/%d terminal=%s code=%s outcome=%s last_model=%s sequence=",
 		snap.Ref.RunID, len(snap.Steps), snap.Config.Limits.MaxSteps, snap.Status, creatorDiagnosticCode(snap.Failure), result, creatorLastModelDiagnostic(snap))
@@ -53,48 +77,78 @@ func creatorDiagnosticLine(snap domain.RunSnapshot, outcome *CreatorOutcome, err
 			line.WriteByte(',')
 		}
 		key := creatorDiagnosticKey{step.ModelStepID, step.ToolCallID}
-		call := calls[key]
+		call, toolResult := calls[key], results[key]
 		name := string(step.Kind)
 		if step.Kind == domain.StepKindTool {
-			switch call.Name {
-			case ToolListResources, ToolReadResource, ToolProposeChanges:
-				name = call.Name
-			default:
+			name = safeCreatorActivityTool(call.Name)
+			if name == "" {
 				name = "unknown_tool"
 			}
+		} else if withSteps && step.Kind == domain.StepKindModel {
+			modelOrdinals[step.ID] = step.Ordinal
 		}
-		fmt.Fprintf(&line, "%d:%s:%s", step.Ordinal, name, step.Status)
 		failure := step.Failure
-		if r := results[key]; step.Kind == domain.StepKindTool && r != nil && r.Failure != nil {
-			failure = r.Failure
+		if toolResult != nil && toolResult.Failure != nil {
+			failure = toolResult.Failure
 		}
+
+		var failureTags, tags strings.Builder
+		rejection := ""
 		if failure != nil {
-			fmt.Fprintf(&line, ":%s", failure.Code)
+			fmt.Fprintf(&failureTags, ":%s", failure.Code)
 			if name == ToolProposeChanges {
-				fmt.Fprintf(&line, ":%s", creatorProposalRejection(failure))
+				rejection = creatorProposalRejection(failure)
+				fmt.Fprintf(&failureTags, ":%s", rejection)
 			}
 		}
+		var repeatOf, queryRef int
+		repeatedLookup := false
 		switch name {
 		case ToolListResources, ToolReadResource:
-			identity, d, ok := lookupDiagnostic(call, results[key])
-			if ok {
-				d.format(&line)
-				if lookups[identity] {
-					line.WriteString(":repeat_lookup")
-				}
-				lookups[identity] = true
+			if identity, d, ok := lookupDiagnostic(call, toolResult); ok {
+				d.format(&tags)
+				repeatOf = rememberDiagnosticCall(lookups, identity, step.Ordinal)
+				repeatedLookup = repeatOf > 0
 			} else {
-				line.WriteString(":lookup=unknown")
+				tags.WriteString(":lookup=unknown")
+			}
+		case ToolSearchAssets:
+			if identity, d, ok := searchDiagnostic(call, toolResult); ok {
+				d.format(&tags)
+				repeatOf = rememberDiagnosticCall(searches, identity, step.Ordinal)
+				repeatedLookup = repeatOf > 0
+				if withSteps && d.query {
+					queryRef = rememberDiagnosticCall(queries, identity.query, step.Ordinal)
+					if queryRef == 0 {
+						queryRef = step.Ordinal
+					}
+				}
+			} else {
+				tags.WriteString(":search=unknown")
 			}
 		case ToolProposeChanges:
 			if note, ok := proposalSteps[key]; ok {
-				note.format(&line)
+				note.format(&tags)
 			} else {
-				line.WriteString(":ops=unknown")
+				tags.WriteString(":ops=unknown")
+			}
+			if withSteps {
+				if identity, ok := proposalArgumentIdentity(call); ok {
+					repeatOf = rememberDiagnosticCall(batches, identity, step.Ordinal)
+				}
 			}
 		}
+		fmt.Fprintf(&line, "%d:%s:%s%s%s", step.Ordinal, name, step.Status, failureTags.String(), tags.String())
+		if repeatedLookup {
+			line.WriteString(":repeat_lookup")
+		}
+		if withSteps {
+			report.steps = append(report.steps, creatorStepDiagnosticLine(snap.Ref.RunID, step, name, failure, rejection, tags.String(),
+				repeatOf, queryRef, modelOrdinals[step.ModelStepID], modelMessages[step.ID], toolResult))
+		}
 	}
-	return line.String()
+	report.summary = line.String()
+	return report
 }
 
 // ToolCall IDs are only per model invocation. Match the complete ordered
