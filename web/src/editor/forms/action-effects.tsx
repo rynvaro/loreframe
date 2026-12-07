@@ -2,7 +2,7 @@ import { useStudioText } from "../studio-copy";
 import { useEffect, useState } from "react";
 import type { Action, Effect, EffectKind, Variable, VariableType, WorkDefinition } from "../../api";
 import { literalText, parseLiteral } from "../operations";
-import { Field, useReportValidity, type ValidityReport } from "./fields";
+import { Field, useReportValidity, type ValidityReport, type FieldFeedback } from "./fields";
 import { ConditionEditor } from "./conditions";
 
 export function ActionForm({
@@ -11,12 +11,14 @@ export function ActionForm({
   pages,
   effectKinds,
   onChange,
+  feedback,
   onValidityChange,
 }: {
   action: Action;
   variables: Record<string, Variable>;
   pages: Record<string, WorkDefinition["pages"][string]>;
   effectKinds: EffectKind[];
+  feedback?: FieldFeedback;
   onChange: (next: Action) => void;
   onValidityChange?: ValidityReport;
 }) {
@@ -41,7 +43,7 @@ export function ActionForm({
       ) : null}
       {action.effects.map((effect, index) => (
         <div key={index} className="ed-panel">
-          <Field label={t("Effect kind")}>
+          <Field label={t("Effect kind")} error={feedback?.(`effects[${index}].kind`)}>
             <select
               value={effect.kind}
               onChange={(event) =>
@@ -59,7 +61,7 @@ export function ActionForm({
           </Field>
           {effect.kind === "set" && (
             <>
-              <Field label={t("Variable")}>
+              <Field label={t("Variable")} error={feedback?.(`effects[${index}].variable`)}>
                 <select
                   value={effect.variable ?? ""}
                   onChange={(event) =>
@@ -87,6 +89,7 @@ export function ActionForm({
                     : undefined
                 }
                 validityKey={`action:effect:${index}`}
+                feedback={feedback?.(`effects[${index}].value`)}
                 onValidityChange={onValidityChange}
                 onChange={(value) =>
                   updateEffect(index, { ...effect, value })
@@ -95,7 +98,7 @@ export function ActionForm({
             </>
           )}
           {effect.kind === "navigate" && (
-            <Field label={t("Target page")}>
+            <Field label={t("Target page")} error={feedback?.(`effects[${index}].pageId`)}>
               <select
                 value={effect.pageId ?? ""}
                 onChange={(event) =>
@@ -114,7 +117,7 @@ export function ActionForm({
             </Field>
           )}
           {effect.kind === "notify" && (
-            <Field label={t("Message")}>
+            <Field label={t("Message")} error={feedback?.(`effects[${index}].text`)}>
               <input
                 type="text"
                 value={effect.text ?? ""}
@@ -158,12 +161,14 @@ function EffectValueField({
   value,
   onChange,
   expectedType,
+  feedback,
   validityKey,
   onValidityChange,
 }: {
   value: unknown;
   onChange: (value: unknown) => void;
   expectedType?: VariableType;
+  feedback?: string;
   validityKey?: string;
   onValidityChange?: ValidityReport;
 }) {
@@ -183,7 +188,7 @@ function EffectValueField({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expectedType]);
   return (
-    <Field label={t("Value (JSON literal)")} error={error}>
+    <Field label={t("Value (JSON literal)")} error={error ?? feedback}>
       <input
         type="text"
         value={text}

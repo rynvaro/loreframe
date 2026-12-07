@@ -1,5 +1,5 @@
 import { studioStatus, useStudioText } from "../studio-copy";
-import { useEffect, useState } from "react";
+import { cloneElement, isValidElement, useEffect, useId, useState } from "react";
 import type { AssetRef, AssetSummary } from "../../api";
 import { literalText, rawNumber, validateRawNumber, type RawNumber } from "../operations";
 
@@ -15,14 +15,21 @@ export function Field({
   hint?: string;
 }) {
   const t = useStudioText();
+  const detail = useId();
+  const input = isValidElement<{ "aria-invalid"?: boolean; "aria-describedby"?: string }>(children) &&
+    typeof children.type === "string" && /^(select|textarea|input)$/.test(children.type) && (error || hint)
+    ? cloneElement(children, {
+        "aria-invalid": error ? true : children.props["aria-invalid"],
+        "aria-describedby": [children.props["aria-describedby"], detail].filter(Boolean).join(" "),
+      }) : children;
   return (
     <div className="ed-field">
       <label>
         {label}
-        {children}
+        {input}
       </label>
-      {error ? <span className="ed-field-error">{studioStatus(t, error)}</span> : null}
-      {hint && !error ? <span className="ed-field-hint">{hint}</span> : null}
+      {error ? <span id={detail} className="ed-field-error">{studioStatus(t, error)}</span> : null}
+      {hint && !error ? <span id={detail} className="ed-field-hint">{hint}</span> : null}
     </div>
   );
 }
@@ -70,6 +77,7 @@ export function AssetKeySelect({
   catalog,
   allowEmpty,
   emptyLabel,
+  feedback,
   onChange,
 }: {
   label: string;
@@ -78,6 +86,7 @@ export function AssetKeySelect({
   catalog: AssetSummary[];
   allowEmpty: boolean;
   emptyLabel?: string;
+  feedback?: string;
   onChange: (value: string | undefined) => void;
 }) {
   const t = useStudioText();
@@ -85,7 +94,7 @@ export function AssetKeySelect({
   const keys = Object.keys(assetRefs).sort();
   const known = value !== undefined && value !== "" && keys.includes(value);
   return (
-    <Field label={label}>
+    <Field label={label} error={feedback}>
       <select
         value={value ?? ""}
         onChange={(event) => {
@@ -120,6 +129,7 @@ export function NumberField({
   onChange,
   hint,
   validityKey,
+  feedback,
   onValidityChange,
 }: {
   label: string;
@@ -127,6 +137,7 @@ export function NumberField({
   onChange: (value: RawNumber) => void;
   hint?: string;
   validityKey?: string;
+  feedback?: string;
   onValidityChange?: ValidityReport;
 }) {
   const initial = literalText(value);
@@ -138,7 +149,7 @@ export function NumberField({
     onValidityChange,
   );
   return (
-    <Field label={label} error={error} hint={hint}>
+    <Field label={label} error={error ?? feedback} hint={hint}>
       <input
         type="text"
         inputMode="decimal"
@@ -164,3 +175,5 @@ export function NumberField({
     </Field>
   );
 }
+
+export type FieldFeedback = (field: string) => string | undefined;

@@ -18,6 +18,7 @@ export interface ResourceNavProps {
   selection: ResourceSelection | null;
   onAdvanced?: () => void;
   onSelect: (selection: ResourceSelection) => void;
+  onAddChat?: () => void;
   onAddScene?: () => void;
   onAdd: (kind: AddKind, pageId?: string) => void;
 }
@@ -76,6 +77,7 @@ export function ResourceNav({
   onSelect,
   onAdd,
   onAddScene,
+  onAddChat,
   onAdvanced,
 }: ResourceNavProps) {
   const t = useStudioText();
@@ -135,9 +137,9 @@ export function ResourceNav({
       <button
         type="button"
         className="ed-button"
-        onClick={() => onAdd("page")}
+        onClick={onAddChat ?? (() => onAdd("page"))}
       >
-        {t("Add page")}</button>
+        {t(onAddChat ? "Add chat page" : "Add page")}</button>
       {onAddScene && <button type="button" className="ed-button" onClick={onAddScene}>{t("Add scene")}</button>}
       <p className="ed-nav-kind">{t("Worldbook")}</p>
       <ul className="ed-nav-list">

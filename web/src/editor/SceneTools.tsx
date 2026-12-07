@@ -26,9 +26,9 @@ export function SceneTools({ definition, pageId, selection, blocked, onSelect, o
       <div className="ed-actions">
         {page.layout.kind === "scene" && <button className="ed-button" type="button" disabled={blocked}
           onClick={onBackground ?? (() => onSelect({ kind: "page", id: pageId }))}><Image size={16} aria-hidden /> {t(onBackground ? "Replace background" : "Background")}</button>}
-        {page.layout.kind === "scene" && <button className="ed-button" type="button" disabled={blocked} onClick={() => onAdd("image")}>
+        <button className="ed-button" type="button" disabled={blocked} onClick={() => onAdd("image")}>
           <Image size={16} aria-hidden /> {t("Add image")}
-        </button>}
+        </button>
         <button className="ed-button" type="button" disabled={blocked} onClick={() => onAdd("text")}
           aria-label={t("Add text to {page}", { page: pageLabel })}><Type size={16} aria-hidden /> {t("Add text")}</button>
         <button className="ed-button" type="button" disabled={blocked} onClick={() => onAdd("button")}>
