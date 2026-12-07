@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/rynvaro/axiom"
@@ -26,7 +27,7 @@ import (
 const (
 	ToolStageStoryDraft             = "stage_story_draft"
 	initializerStageBytes           = 16 << 10
-	initializerOpeningRunes         = 320
+	initializerOpeningRunes         = 120
 	initializerOutputTokens         = 4096
 	DefaultInitializerContextTokens = 32768
 )
@@ -36,7 +37,7 @@ var stageStoryDraftSchema = []byte(`{
  "required":["title","characterName","characterPersona","opening"],
  "properties":{
    "title":{"type":"string"},"characterName":{"type":"string"},
-   "characterPersona":{"type":"string"},"opening":{"type":"string","description":"First spoken turn only: 1–2 short sentences, one paragraph, at most 320 characters."},
+   "characterPersona":{"type":"string"},"opening":{"type":"string","description":"First spoken turn only: one or two short sentences, one line, at most 120 characters including punctuation."},
    "avatarCatalogId":{"type":"string"},
    "initialWorldbook":{"type":"array","items":{"type":"object",
     "required":["keywords","content"],"additionalProperties":false,
@@ -44,7 +45,7 @@ var stageStoryDraftSchema = []byte(`{
  }
 }`)
 
-const storyInitializationPrompt = "You initialize an editable story draft from its brief. Do not create a work, modify existing resources or invent an asset ID. Stage a concise title, first character name and persona, and a player-visible opening in the brief's language. The opening is only the first character's first spoken turn: one short paragraph, one or two sentences, and at most 320 Unicode characters. Aim for at most 120 Chinese characters or 55 English words. Start the interaction with an invitation or question; do not retell the backstory or bundle worldbook lore into the opening. Avatar is optional; use only an ID from the supplied list. Use stage_story_draft as the only tool, then finish with a short acknowledgement. If rejected, correct at most once. "
+const storyInitializationPrompt = "You initialize an editable story draft from its brief. Do not create a work, modify existing resources or invent an asset ID. Stage a concise title, first character name and persona, and a player-visible opening in the brief's language. The opening is one line of direct dialogue from the first character: one or two short sentences and no more than 120 Unicode characters including spaces and punctuation. Prefer one brief greeting or observation followed by an invitation or question. Do not include narration, scene directions, backstory, or worldbook lore. Avatar is optional; use only an ID from the supplied list. Use stage_story_draft as the only tool, then finish with a short acknowledgement. If rejected, correct at most once. "
 
 type StoryInitializer struct {
 	provider      model.Model
@@ -208,6 +209,59 @@ func normalizeInitializerKeywords(rows []storydraft.InitialEntry) {
 	}
 }
 
+// validInitializerOpening bounds generated dialogue without rewriting it. The
+// sentence check uses common Chinese and English punctuation, not a parser.
+func validInitializerOpening(opening string) bool {
+	if opening == "" || utf8.RuneCountInString(opening) > initializerOpeningRunes ||
+		strings.ContainsAny(opening, "\r\n\v\f\u0085\u2028\u2029") {
+		return false
+	}
+	runes := []rune(opening)
+	sentences, hasText := 0, false
+	for i, r := range runes {
+		if strings.ContainsRune(".!?。！？．", r) {
+			if r == '.' && isInitializerInlinePeriod(runes, i) {
+				continue
+			}
+			if hasText {
+				sentences++
+				hasText = false
+			}
+			continue
+		}
+		if !unicode.IsSpace(r) && !unicode.IsPunct(r) {
+			hasText = true
+		}
+	}
+	if hasText {
+		sentences++
+	}
+	return sentences >= 1 && sentences <= 2
+}
+
+func isInitializerInlinePeriod(runes []rune, i int) bool {
+	if i == 0 || i+1 == len(runes) {
+		return false
+	}
+	if unicode.IsDigit(runes[i-1]) && unicode.IsDigit(runes[i+1]) {
+		return true
+	}
+	// A short honorific before a name isn't a separate sentence.
+	if !unicode.IsSpace(runes[i+1]) {
+		return false
+	}
+	start := i
+	for start > 0 && unicode.IsLetter(runes[start-1]) {
+		start--
+	}
+	switch string(runes[start:i]) {
+	case "Mr", "Mrs", "Ms", "Mx", "Dr", "Prof", "St":
+		next, _ := utf8.DecodeRuneInString(strings.TrimLeftFunc(string(runes[i+1:]), unicode.IsSpace))
+		return unicode.IsUpper(next)
+	}
+	return false
+}
+
 func (t *initializerTool) Execute(_ context.Context, call domain.ToolCall) (string, error) {
 	data := []byte(call.Arguments)
 	invalid := func() (string, error) {
@@ -229,8 +283,8 @@ func (t *initializerTool) Execute(_ context.Context, call domain.ToolCall) (stri
 		}
 	}
 	c.Opening = strings.TrimSpace(c.Opening)
-	if utf8.RuneCountInString(c.Opening) > initializerOpeningRunes || strings.ContainsAny(c.Opening, "\r\n") {
-		return "", &tool.PublicError{Message: "Write only the first spoken turn in one short paragraph, no more than 320 characters."}
+	if !validInitializerOpening(c.Opening) {
+		return "", &tool.PublicError{Message: fmt.Sprintf("Rewrite the opening as one or two short spoken sentences on one line, at most %d characters including punctuation. Do not include narration.", initializerOpeningRunes)}
 	}
 	if t.include {
 		normalizeInitializerKeywords(c.InitialWorldbook)
@@ -240,7 +294,7 @@ func (t *initializerTool) Execute(_ context.Context, call domain.ToolCall) (stri
 			}
 		}
 	}
-	if strings.TrimSpace(c.CharacterPersona) == "" || c.Opening == "" ||
+	if strings.TrimSpace(c.CharacterPersona) == "" ||
 		(c.AvatarCatalogID != "" && !t.allowed[c.AvatarCatalogID]) || storydraft.ValidateSuggestion(c, t.include) != nil {
 		return invalid()
 	}

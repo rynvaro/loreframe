@@ -24,10 +24,12 @@ func TestStoryInitializerStagesOnlyTheFinalSuccessfulAttempt(t *testing.T) {
 		include bool
 		later   string
 		invalid bool
+		repair  bool
 	}{
-		{"opt-in", true, "", false}, {"opt-out", false, "", false},
-		{"later schema rejection", true, `{"title":"bad"}`, true},
-		{"later executor rejection", true, `{"title":"Sea","characterName":"Ava","characterPersona":"Guide","opening":"Hi","avatarCatalogId":"unknown"}`, true},
+		{"opt-in", true, "", false, false}, {"opt-out", false, "", false, false},
+		{"rewrite rejected opening", false, "", false, true},
+		{"later schema rejection", true, `{"title":"bad"}`, true, false},
+		{"later executor rejection", true, `{"title":"Sea","characterName":"Ava","characterPersona":"Guide","opening":"Hi","avatarCatalogId":"unknown"}`, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -52,6 +54,10 @@ func TestStoryInitializerStagesOnlyTheFinalSuccessfulAttempt(t *testing.T) {
 					args = base + `,"initialWorldbook":[{"keywords":["海边"],"content":"Low tide reveals a hidden door."}]}`
 				}
 				switch {
+				case n == 1 && tc.repair:
+					fmt.Fprint(w, sseToolCallAnswer("init1", ToolStageStoryDraft, strings.Replace(args, "Welcome", "你来啦。雨停了。要去码头吗？", 1)))
+				case n == 2 && tc.repair:
+					fmt.Fprint(w, sseToolCallAnswer("init2", ToolStageStoryDraft, args))
 				case n == 1:
 					fmt.Fprint(w, sseToolCallAnswer("init1", ToolStageStoryDraft, args))
 				case n == 2 && tc.later != "":
@@ -83,7 +89,11 @@ func TestStoryInitializerStagesOnlyTheFinalSuccessfulAttempt(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || got.Title != "海边" || (len(got.InitialWorldbook) == 1) != tc.include || calls.Load() != 2 {
+			wantCalls := int32(2)
+			if tc.repair {
+				wantCalls = 3
+			}
+			if err != nil || got.Title != "海边" || got.Opening != "Welcome" || (len(got.InitialWorldbook) == 1) != tc.include || calls.Load() != wantCalls {
 				t.Fatalf("staged %+v calls=%d: %v", got, calls.Load(), err)
 			}
 		})
@@ -218,10 +228,10 @@ func TestInitializerEnforcesShortOpeningAndSeparatesGeneratedKeywords(t *testing
 	if got.Opening != content.Opening || !slices.Equal(got.InitialWorldbook[0].Keywords, want) {
 		t.Fatalf("unexpected staging: %+v", got)
 	}
-	for _, opening := range []string{strings.Repeat("海", 321), "第一段。\n第二段。"} {
+	for _, opening := range []string{strings.Repeat("海", initializerOpeningRunes+1), "第一段。\n第二段。", "你好。雨停了。一起去码头吗", "Hello! The rain stopped. Want to go?"} {
 		invalid := content.Clone()
 		invalid.Opening = opening
-		if _, err := execute(invalid); err == nil || !strings.Contains(err.Error(), "one short paragraph") {
+		if _, err := execute(invalid); err == nil || !strings.Contains(err.Error(), "one or two short spoken sentences") {
 			t.Fatalf("expected an actionable opening rejection: %v", err)
 		}
 	}
@@ -229,5 +239,25 @@ func TestInitializerEnforcesShortOpeningAndSeparatesGeneratedKeywords(t *testing
 	invalid.InitialWorldbook[0].Keywords = []string{"一，二，三，四，五，六"}
 	if _, err := execute(invalid); err == nil || !strings.Contains(err.Error(), "five distinct") {
 		t.Fatalf("excess keywords should be corrected, not silently truncated: %v", err)
+	}
+}
+
+func TestInitializerOpeningSentenceBound(t *testing.T) {
+	for _, tc := range []struct {
+		opening string
+		valid   bool
+	}{
+		{"要去旧码头吗？", true},
+		{"“你来啦！”要一起去码头吗？！", true},
+		{"Hey, Dr. Lee. Want to see Pier 2.5?", true},
+		{"The tide is out. Want to come", true},
+		{strings.Repeat("海", initializerOpeningRunes), true},
+		{"你好！你迟到了。要去码头吗？", false},
+		{"Hey! The tide is out. Want to come", false},
+		{"Come here.\u2028Look at the tide.", false},
+	} {
+		if got := validInitializerOpening(tc.opening); got != tc.valid {
+			t.Errorf("validInitializerOpening(%q) = %t, want %t", tc.opening, got, tc.valid)
+		}
 	}
 }
