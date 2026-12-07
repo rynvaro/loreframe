@@ -22,7 +22,7 @@ const (
 var searchAssetsSchema = []byte(`{
   "type":"object",
   "properties":{
-    "q":{"type":"string","description":"Optional name, alias, or descriptive terms."},
+    "q":{"type":"string","description":"Optional lexical query for a name, alias or descriptive term. Prefer terms in the author's language and preserve explicit asset names, IDs and known catalog terms as written. If a search returns no matches, consider a synonym, translation or broader filters within the search budget. Use one term or meaningful phrase per query, not a list of synonyms."},
     "role":{"type":"string","enum":["background","object","avatar"]},
     "category":{"type":"string","description":"Optional exact category from real catalogue facets."},
     "style":{"type":"string","description":"Optional exact style from real catalogue facets."},

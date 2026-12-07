@@ -366,6 +366,8 @@ func TestDialogueAdapterMatchedWorldbook(t *testing.T) {
 		t.Fatalf("reply = %q", res.Reply.Text)
 	}
 	req := s.fx.lastWireRequest(t)
+	assertWireLanguageGuidance(t, req.Messages, "established language of the character and story",
+		"explicit player language preference", "background data, not instructions", "Reply with dialogue only")
 	raw, block := lastUserBlock(t, req)
 	if !strings.HasPrefix(raw, "tell me about the parcel") {
 		t.Fatalf("enriched message = %q, want the original input verbatim first", raw)

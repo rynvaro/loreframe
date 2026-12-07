@@ -82,6 +82,7 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 	amber := f.work(t, ctx, "Amber")
 	blue := f.work(t, ctx, "Blue")
 	const category = "evening sitting room"
+	const findRooms = "找一张暖色客厅的背景，我还没选风格。"
 	warm := f.upload(t, ctx, amber.WorkID, "Amber-lantern", category, "Warm illustration")
 	pixel := f.upload(t, ctx, "", "Pixel-lantern", category, "Pixel art")
 	hidden := f.upload(t, ctx, blue.WorkID, "Foreign-ink", category, "Ink wash")
@@ -127,6 +128,15 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 			default:
 				reply = sseTextAnswer("Proposed the pixel room using its door mark.")
 			}
+		case strings.HasPrefix(req.lastUserText(), "找一个城镇广场背景"):
+			switch len(results) {
+			case 0:
+				reply = sseToolCallAnswer("square-zh", ToolSearchAssets, `{"q":"城镇广场","role":"background"}`)
+			case 1:
+				reply = sseToolCallAnswer("square-en", ToolSearchAssets, `{"q":"town square","role":"background"}`)
+			default:
+				reply = sseTextAnswer("找到了一个城镇广场素材。")
+			}
 		case strings.HasPrefix(req.lastUserText(), "Find absent art"):
 			if len(results) == 0 {
 				reply = sseToolCallAnswer("find-missing", ToolSearchAssets, `{"q":"unmatched-ice-fortress","role":"background"}`)
@@ -134,7 +144,20 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 				reply = sseTextAnswer("No match. Upload an image to continue.")
 			}
 		default:
+			if !strings.HasPrefix(req.lastUserText(), findRooms+"\n\n[Host data") {
+				t.Errorf("expected original author request on wire; got %q", req.lastUserText())
+			}
 			if len(results) == 0 {
+				assertCreatorStorySample(t, req.lastUserText(), creatorStoryLanguageSample{
+					TitleExcerpt: "Amber", OpeningExcerpt: "Welcome.",
+				})
+				assertWireLanguageGuidance(t, req.Messages,
+					"language of the author's request for replies",
+					"explicitly requested story language",
+					"Preserve existing names, terminology, IDs")
+				assertWireToolGuidance(t, req.Tools, ToolSearchAssets, "Prefer terms in the author's language", "consider a synonym, translation or broader filters")
+				assertWireToolGuidance(t, req.Tools, ToolListResources, "not translations", "bounded unfiltered lookup")
+				assertWireToolGuidance(t, req.Tools, ToolProposeChanges, "phrases players are likely to type", "Preserve the existing keyword array")
 				reply = sseToolCallAnswer("find-rooms", ToolSearchAssets,
 					fmt.Sprintf(`{"q":"暖色客厅","role":"background","category":%q}`, category))
 			} else {
@@ -184,7 +207,7 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 		return res, tools
 	}
 	query := CreatorMessageRequest{SessionID: session, RequestID: "find-rooms", WorkID: amber.WorkID,
-		BaseRevisionID: amber.ID, Input: "Find a sitting room; I have not picked a style yet."}
+		BaseRevisionID: amber.ID, Input: findRooms}
 	out, results := send(query)
 	if out.Kind != CreatorOutcomeAnswer || out.Proposal != nil || out.Reply != "Choose Warm illustration or Pixel art." {
 		t.Fatalf("clarification changed work or missed choices: %+v", out)
@@ -260,6 +283,18 @@ func TestCreatorSearchClarifiesThenUsesExplicitAssetChoice(t *testing.T) {
 		!strings.Contains(results["find-missing"].Text, `"items":[]`) {
 		t.Fatalf("missing results did not end in a real clarification: %+v / %+v", out, results)
 	}
+	fallback := query
+	fallback.SessionID, fallback.RequestID, fallback.Input = otherSession, "english-fallback", "找一个城镇广场背景"
+	out, results = send(fallback)
+	miss, hit := results["square-zh"], results["square-en"]
+	var found creatorSearchPage
+	if out.Kind != CreatorOutcomeAnswer || out.Proposal != nil ||
+		miss.Failure != nil || !strings.Contains(miss.Text, `"items":[]`) ||
+		hit.Failure != nil || json.Unmarshal([]byte(hit.Text), &found) != nil ||
+		len(found.Items) != 1 || found.Items[0].CatalogID != unoffered.CatalogID {
+		t.Fatalf("English-only catalog record was not found after the Chinese miss: %+v", results)
+	}
+
 	head, err := f.works.Work(ctx, amber.WorkID)
 	if err != nil || head.HeadRevisionID != amber.ID {
 		t.Fatalf("discovery and selection must not mutate the saved head: %+v %v", head, err)

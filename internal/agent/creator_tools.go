@@ -81,7 +81,7 @@ var (
 		"properties": {
 			"kind": {"type": "string", "enum": ["character", "page", "element", "action", "variable", "worldbook_entry", "asset", "catalog_asset"], "description": "Resource kind to enumerate. element requires pageId; asset lists bounded work-local references; use search_assets for catalog discovery."},
 			"pageId": {"type": "string", "description": "Required when kind is element: the page whose elements to list."},
-			"filter": {"type": "string", "description": "Optional case-insensitive substring filter over IDs and titles or names."}
+			"filter": {"type": "string", "description": "Optional case-insensitive substring filter over IDs and resource summaries. Use known names or IDs as written, not translations. An empty or truncated result does not prove absence. After an empty filtered result, consider a bounded unfiltered lookup in the same scope; for a truncated result, consider a more specific filter or read_resource if the ID is known."}
 		},
 		"required": ["kind"],
 		"additionalProperties": false
@@ -169,8 +169,8 @@ var (
 							"additionalProperties": false,
 							"properties": {
 								"enabled": {"type": "boolean", "description": "Whether the player can trigger this entry. Preserve the existing value when updating unrelated fields."},
-								"keywords": {"type": "array", "description": "Literal substrings of the player's current message, ignoring case. Use short terms the player would actually type, in the story's language. Add likely aliases as separate items, not a comma-separated string.", "items": {"type": "string"}},
-								"content": {"type": "string", "description": "Setting text supplied to the character on a matching player turn."},
+								"keywords": {"type": "array", "description": "Literal substrings of the player's current message, ignoring case. ` + worldbookKeywordLanguage + ` Preserve the existing keyword array unless the requested change affects it.", "items": {"type": "string"}},
+								"content": {"type": "string", "description": "Setting text in the intended story language, supplied to the character on a matching player turn."},
 								"when": {"type": "object", "description": "Optional condition with an all array of typed variable equality checks, in the same shape as action.when."}
 							}
 						},

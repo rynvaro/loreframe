@@ -45,7 +45,7 @@ var stageStoryDraftSchema = []byte(`{
  }
 }`)
 
-const storyInitializationPrompt = "You initialize an editable story draft from its brief. Do not create a work, modify existing resources or invent an asset ID. Stage a concise title, first character name and persona, and a player-visible opening in the brief's language. The opening is one line of direct dialogue from the first character: one or two short sentences and no more than 120 Unicode characters including spaces and punctuation. Prefer one brief greeting or observation followed by an invitation or question. Do not include narration, scene directions, backstory, or worldbook lore. Avatar is optional; use only an ID from the supplied list. Use stage_story_draft as the only tool, then finish with a short acknowledgement. If rejected, correct at most once. "
+const storyInitializationPrompt = "You initialize an editable story draft from its brief. Do not create a work, modify existing resources or invent an asset ID. Stage a concise title, first character name and persona, and a player-visible opening. " + storyLanguage + " The opening is one line of direct dialogue from the first character: one or two short sentences and no more than 120 Unicode characters including spaces and punctuation. Prefer one brief greeting or observation followed by an invitation or question. Do not include narration, scene directions, backstory, or worldbook lore. Avatar is optional; use only an ID from the supplied list. Use stage_story_draft as the only tool, then finish with a short acknowledgement. " + authorReplyLanguage + " If rejected, correct at most once. "
 
 type StoryInitializer struct {
 	provider      model.Model
@@ -153,7 +153,7 @@ func (a *StoryInitializer) Prepare(ctx context.Context, i storydraft.Intent) (st
 	}
 	instructions := storyInitializationPrompt
 	if i.IncludeInitialWorldbook {
-		instructions += "Optionally stage up to three complete initialWorldbook entries grounded in the brief, each with one to five distinct literal keywords or short phrases that a player is likely to type, plus short setting text. Put one keyword per array item. Do not join keywords with punctuation inside an item. Keep multiword names intact; do not split on spaces or into individual Chinese characters. Matching is literal against the player’s current message. Use short phrases in the brief’s language that a player would actually type, and keep likely alternate names as separate items. Prefer specific names, places and objects, not broad terms like story or world. Keep that setting text out of the player-facing opening."
+		instructions += "Optionally stage up to three complete initialWorldbook entries grounded in the brief, each with one to five distinct literal keywords or short phrases that a player is likely to type, plus short setting text. Put one keyword per array item. Do not join keywords with punctuation inside an item. Keep multiword names intact; do not split on spaces or into individual Chinese characters. Matching is literal against the player's current message. " + worldbookKeywordLanguage + " Write the setting text in the intended story language and keep it out of the player-facing opening."
 	} else {
 		instructions += "Do not return initialWorldbook."
 	}

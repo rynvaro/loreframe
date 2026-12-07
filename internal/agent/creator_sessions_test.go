@@ -323,7 +323,7 @@ func TestCreatorSessionsPendingFinalizesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("creatorRegistry: %v", err)
 	}
-	model := env.rt.CreatorModel(creatorEnricher("creator propose", creatorContextBlock(env.workID, env.baseRev.ID, nil)))
+	model := env.rt.CreatorModel(creatorEnricher("creator propose", creatorContextBlock(env.workID, env.baseRev.ID, nil, env.baseRev.Definition)))
 	handle, err := env.rt.StartRun(ctx, model, registry, domain.RunRequest{
 		SessionID: id,
 		Agent:     CreatorAgent(env.rt.Config().ModelRef, creatorInstructions(env.workID, env.baseRev.ID, nil), creatorToolNames),
@@ -791,7 +791,7 @@ func TestCreatorSessionsPendingFinalizedByAnotherRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("creatorRegistry: %v", err)
 	}
-	model := env.rt.CreatorModel(creatorEnricher("creator no proposal", creatorContextBlock(env.workID, env.baseRev.ID, nil)))
+	model := env.rt.CreatorModel(creatorEnricher("creator no proposal", creatorContextBlock(env.workID, env.baseRev.ID, nil, env.baseRev.Definition)))
 	handle, err := env.rt.StartRun(ctx, model, registry, domain.RunRequest{
 		SessionID: id,
 		Agent:     CreatorAgent(env.rt.Config().ModelRef, creatorInstructions(env.workID, env.baseRev.ID, nil), creatorToolNames),
@@ -919,7 +919,7 @@ func TestCreatorSessionsPendingFailedReleasesSlot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("creatorRegistry: %v", err)
 	}
-	model := env.rt.CreatorModel(creatorEnricher("fail please", creatorContextBlock(env.workID, env.baseRev.ID, nil)))
+	model := env.rt.CreatorModel(creatorEnricher("fail please", creatorContextBlock(env.workID, env.baseRev.ID, nil, env.baseRev.Definition)))
 	handle, err := env.rt.StartRun(ctx, model, registry, domain.RunRequest{
 		SessionID: id,
 		Agent:     CreatorAgent(env.rt.Config().ModelRef, creatorInstructions(env.workID, env.baseRev.ID, nil), creatorToolNames),
@@ -990,7 +990,7 @@ func TestCreatorSessionsPendingCancelledReleasesSlot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("creatorRegistry: %v", err)
 	}
-	model := env.rt.CreatorModel(creatorEnricher("creator block", creatorContextBlock(env.workID, env.baseRev.ID, nil)))
+	model := env.rt.CreatorModel(creatorEnricher("creator block", creatorContextBlock(env.workID, env.baseRev.ID, nil, env.baseRev.Definition)))
 	handle, err := env.rt.StartRun(ctx, model, registry, domain.RunRequest{
 		SessionID: id,
 		Agent:     CreatorAgent(env.rt.Config().ModelRef, creatorInstructions(env.workID, env.baseRev.ID, nil), creatorToolNames),
@@ -1079,7 +1079,7 @@ func TestCreatorSessionsPendingSaveErrorReleasesSlot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("creatorRegistry: %v", err)
 	}
-	model := env.rt.CreatorModel(creatorEnricher("creator propose", creatorContextBlock(env.workID, env.baseRev.ID, nil)))
+	model := env.rt.CreatorModel(creatorEnricher("creator propose", creatorContextBlock(env.workID, env.baseRev.ID, nil, env.baseRev.Definition)))
 	handle, err := env.rt.StartRun(ctx, model, registry, domain.RunRequest{
 		SessionID: id,
 		Agent:     CreatorAgent(env.rt.Config().ModelRef, creatorInstructions(env.workID, env.baseRev.ID, nil), creatorToolNames),
@@ -1340,7 +1340,7 @@ func TestCreatorSessionsPendingChangedPayloadConflicts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("creatorRegistry: %v", err)
 	}
-	model := env.rt.CreatorModel(creatorEnricher("creator block", creatorContextBlock(env.workID, env.baseRev.ID, nil)))
+	model := env.rt.CreatorModel(creatorEnricher("creator block", creatorContextBlock(env.workID, env.baseRev.ID, nil, env.baseRev.Definition)))
 	handle, err := env.rt.StartRun(context.Background(), model, registry, domain.RunRequest{
 		SessionID: id,
 		Agent:     CreatorAgent(env.rt.Config().ModelRef, creatorInstructions(env.workID, env.baseRev.ID, nil), creatorToolNames),
