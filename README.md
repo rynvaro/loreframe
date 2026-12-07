@@ -206,4 +206,4 @@ The executable loads the approved catalog, migrates SQLite, composes the applica
 
 ## License
 
-Loreframe is publicly viewable source under the limited [Loreframe Evaluation License](LICENSE), not an OSI-approved open-source license. Private non-commercial technical evaluation is permitted; commercial use, redistribution and other uses require separate permission, subject to applicable law, GitHub terms and third-party licenses.
+Loreframe is publicly viewable source under the limited [Loreframe Evaluation License](LICENSE), not an OSI-approved open-source license. Individuals and organizations may obtain, inspect, build and run the project locally for private technical evaluation, including internal hiring assessment. Production use, integration into other products or services, commercial exploitation beyond the permitted evaluation, public deployment and redistribution require separate permission, subject to applicable law, GitHub terms and third-party licenses.
