@@ -1,6 +1,6 @@
 # Architecture
 
-Status: **accepted design baseline (PR #1)**. Intended behavior; implementation verification remains outstanding. See [domain model](domain-model.md) and [roadmap](roadmap.md).
+Status: **accepted design baseline (PR #1), with subsequent implemented product refinements**. This document preserves the original architectural contracts and historical milestone details; see the [current architecture and evaluation guide](evaluation-guide.md) and [roadmap](roadmap.md) for the December 2026 implementation and remaining verification gates.
 
 ## 1. Scope and principles
 
@@ -38,9 +38,9 @@ Initial package boundaries (not an instruction to create empty packages): cmd/lo
 
 The [renderer design](design/renderer.md) specifies static layout/component registries, server-side visibility and enabled projection, normalized scene geometry, immutable asset references and shared editor/player presentation. PageView is a derived response, not persisted state. The player sends element activation intents and does not receive executable effects or duplicate domain condition rules.
 
-### Frontend evolution (proposed D9/D10)
+### Frontend evolution (D9/D10 historical design)
 
-The T12/T13 implementation is merged. [D10 frontend architecture](design/frontend-architecture.md) proposes a behavior-preserving T16 refactor: shared API boundary, one editor head coordinator, independent creator and play-entry lifecycle, and presentation-only forms. Preserve the existing PlayerController, feed and renderer. [D9 product UI](design/product-ui.md) follows in T15: one React application with independent player gallery and Studio, shared theme/localization, and explicit controller lifetime. These are proposed changes pending PR #46 review, not completed implementation; no Go package or Axiom boundary changes.
+The T12/T13 implementation is merged. [D10 frontend architecture](design/frontend-architecture.md) proposes a behavior-preserving T16 refactor: shared API boundary, one editor head coordinator, independent creator and play-entry lifecycle, and presentation-only forms. Preserve the existing PlayerController, feed and renderer. [D9 product UI](design/product-ui.md) follows in T15: one React application with independent player gallery and Studio, shared theme/localization, and explicit controller lifetime. PR #46 accepted these designs; T16 and initial T15 slices were subsequently merged. The current product map and asset/draft refinements are linked in the evaluation guide. No Go package or Axiom boundary changes were assumed by the original D9/D10 proposal.
 
 ![Proposed frontend ownership](assets/frontend-architecture.svg)
 

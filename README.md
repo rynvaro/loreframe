@@ -7,7 +7,7 @@
   <p>Imagine worlds. Shape stories. Play possibilities.</p>
 </div>
 
-> **Status:** T01–T11 merged (11 of 14 tasks). The work/revision services, player runtime, character dialogue/worldbook, creator proposals, shared renderer, work/preview and session APIs, shared admission and application composition are implemented. The loopback Go service serves the built frontend, which is still a renderer fixture harness rather than a complete editor/player. T12–T14 remain: editor, player and end-to-end acceptance. See the [roadmap](docs/roadmap.md) for verification evidence and outstanding checks.
+> **Status:** Playable product with a Creator Studio, Player, revision history, AI proposals and scoped asset library. The implementation baseline includes the standalone release build ([#112](https://github.com/rynvaro/loreframe/pull/112)); final integrated acceptance ([#65](https://github.com/rynvaro/loreframe/issues/65), [#45](https://github.com/rynvaro/loreframe/issues/45), [#23](https://github.com/rynvaro/loreframe/issues/23)) remains open. See the [roadmap](docs/roadmap.md).
 
 ## What is Loreframe?
 
@@ -41,26 +41,25 @@ See [Architecture](docs/architecture.md) for detailed boundaries and interaction
 
 ## Relationship to Axiom
 
-Loreframe is intended to build on [Axiom](https://github.com/rynvaro/axiom), an independently maintained, embeddable agent execution kernel.
+Loreframe builds on [Axiom](https://github.com/rynvaro/axiom), an independently maintained, embeddable agent execution kernel.
 
 Axiom handles generic model and tool execution. Loreframe owns storytelling-specific data, editing policy, scene rendering, and player state. The two projects evolve independently.
 
 ## Implementation status
 
-- [x] T01–T06: project initialization, authored work/catalog, change engine, SQLite work services, player runtime/PageView, Axiom foundation.
-- [x] T07–T09 and T11: character dialogue/worldbook ([#36](https://github.com/rynvaro/loreframe/pull/36)), creator proposals ([#37](https://github.com/rynvaro/loreframe/pull/37)), work/preview API ([#38](https://github.com/rynvaro/loreframe/pull/38)) and shared renderer ([#39](https://github.com/rynvaro/loreframe/pull/39)).
-- [x] T10: creator and player session API, shared admission, reconciliation and same-origin service composition ([#41](https://github.com/rynvaro/loreframe/pull/41)).
-- [ ] T12–T13: editor and player UI, with shared System/Light/Dark appearance.
-- [ ] T14: end-to-end playable example and real-provider acceptance.
+- T01–T13 and T16: core backend, editor/player, API and frontend boundaries implemented.
+- Product shell, bilingual UI and immersive player: [#59–#61](https://github.com/rynvaro/loreframe/issues/45), [#86](https://github.com/rynvaro/loreframe/pull/86).
+- Early real-provider scene rehearsal and mobile interaction: [#62](https://github.com/rynvaro/loreframe/issues/62), [#81](https://github.com/rynvaro/loreframe/pull/81).
+- Scoped asset library: upload, search, explicit sharing, confirmed SVG generation and grounded asset choices ([#68](https://github.com/rynvaro/loreframe/issues/68), [#87–#91](https://github.com/rynvaro/loreframe/issues/68), [#104](https://github.com/rynvaro/loreframe/pull/104), [#105](https://github.com/rynvaro/loreframe/pull/105), [#111](https://github.com/rynvaro/loreframe/pull/111)).
+- AI-first Studio, contextual editors, candidate preview and version navigation ([#93](https://github.com/rynvaro/loreframe/pull/93), [#94](https://github.com/rynvaro/loreframe/pull/94), [#103](https://github.com/rynvaro/loreframe/pull/103)); [#63](https://github.com/rynvaro/loreframe/issues/63) remains open for its complete acceptance.
+- Durable story drafts, optional initial worldbook, guided scene/chat editing and live Creator activity ([#75](https://github.com/rynvaro/loreframe/issues/75), [#64](https://github.com/rynvaro/loreframe/issues/64), [#106](https://github.com/rynvaro/loreframe/pull/106), [#107](https://github.com/rynvaro/loreframe/pull/107)).
+- Standalone embedded release build: [#112](https://github.com/rynvaro/loreframe/pull/112).
 
-Task completion means the scoped implementation PR is merged; it does not establish that later integration checks have passed. The remaining execution order is T12 → T13 → T14. See the linked issues in the implementation plan for the calibrated integration requirements.
-
-The earlier combined-main regression at `ce067e5` was maintainer-reported successful on 2026-12-05.
-
-The T10 [PR #41](https://github.com/rynvaro/loreframe/pull/41) is merged at [3caffb3](https://github.com/rynvaro/loreframe/commit/3caffb3e7c9b6057bdcfb1ed83298ecaecd70840). Its Git tree was independently verified identical to reviewed head `61fffd7`. The PR reports 513 Go tests, scoped agent/admission/player/httpapi race checks, 95 Vitest tests, 9 Playwright tests, build/vet/lint and 22+9 actual-binary/SQLite/fake-provider startup and restart smoke checks passing. Separately, the maintainer reported on 2026-12-05 that the requested post-merge regression on main `3caffb3` completed without errors: Go build/vet, `go test ./... -count=3`, `go test -race ./...`, lint, production web build, Vitest and Playwright. This is maintainer-reported execution evidence; raw logs were not independently captured and the reviewer did not rerun the commands. Configured real-provider and integrated product acceptance remain T14.
+Merged implementation is distinct from full product acceptance. Historical test evidence, remaining checks and deferred session continuity are tracked in the [roadmap](docs/roadmap.md). The [architecture and evaluation guide](docs/evaluation-guide.md) summarizes the current system, approval flow and extension example.
 
 ## Design documents
 
+- [Architecture and evaluation guide](docs/evaluation-guide.md)
 - [Product requirements](docs/requirements.md)
 - [Architecture](docs/architecture.md)
 - [Domain model](docs/domain-model.md)
@@ -104,7 +103,13 @@ make vet               # go vet
 make run               # build and start the backend without rebuilding the frontend
 make web-build         # frontend production build (web/dist)
 make web-check         # TypeScript check
+make release           # standalone binary at dist/loreframe
 ```
+
+For deployment, `make release` embeds the frontend and bundled assets into a
+standalone executable at `dist/loreframe`. SQLite data and model credentials
+remain external. See the [standalone deployment guide](docs/design/standalone-deployment.md)
+for configuration and verification.
 
 Configuration is environment based; the service never loads a `.env` file.
 `.env.example` lists the variables (loopback address, database path, LLM base
@@ -119,6 +124,15 @@ live credentials; `LLM_API_KEY` may stay empty for local builds and tests that
 do not call a live provider. Frontend dependencies install from the lockfile
 (`npm ci`); intentional dependency updates use `npm install` outside the
 Makefile targets.
+
+For live AI features set `LLM_BASE_URL`, `LLM_MODEL` and `LLM_API_KEY`
+as required by your provider. Leave `LLM_MODEL` empty for model-free local
+work/action checks; creator and character dialogue require a configured model.
+
+Verification: run `make test`, `make vet`, `make lint`, `make web-build`
+and `CGO_ENABLED=0 go test -tags loreframe_embed ./...` for the standalone
+build. See the [evaluation guide](docs/evaluation-guide.md#running-and-verifying)
+for interactive checks.
 
 To diagnose a failing Studio creator turn on the actual work, start with
 `LOREFRAME_CREATOR_DIAGNOSTICS=1 make run-app`, reproduce the turn, and look
@@ -141,7 +155,8 @@ capability descriptors and complete reference validation. Validation collects
 structured errors (`code`, JSON `path`, message) instead of failing fast.
 `internal/assets` owns the approved catalog: `assets/catalog.json` plus
 immutable SVG files, verified at load by path containment, SHA-256 digest,
-dimensions and anchors.
+dimensions and anchors, plus the scoped managed asset library described in
+[the asset design](docs/design/asset-library.md).
 
 The canonical fixture is `testdata/works/quiet-bookshop/work.json`; it
 validates against the repository catalog. Additional valid and invalid JSON
@@ -166,7 +181,7 @@ revision retention and DB schema versions are now implemented by T04.
 - `internal/admission`: shared creator/player session and Run admission, retention accounting and cleanup.
 - `internal/httpapi`: strict work/preview/session DTOs, canonical JSON fixtures, typed errors, paginated feed/traces and loopback Host/Origin protection.
 
-The executable loads the approved catalog, migrates SQLite, composes the application services and serves the built `web/dist` from the same loopback origin. The frontend provides the player gallery, Creator Studio and saved-work player. `/healthz` remains available. With no configured `LLM_MODEL`, backend work/action operations remain available without model calls; AI creator and character dialogue operations require a configured model. Keep API keys server-side.
+The executable loads the approved catalog, migrates SQLite, composes the application services and serves the built frontend from the same loopback origin (filesystem or embedded release). The frontend provides the player gallery, Creator Studio and saved-work player. `/healthz` remains available. With no configured `LLM_MODEL`, backend work/action operations remain available without model calls; AI creator and character dialogue operations require a configured model. Keep API keys server-side.
 
 ## Dependency pins
 
@@ -188,3 +203,7 @@ The executable loads the approved catalog, migrates SQLite, composes the applica
   need CGO throughput. The driver sits behind `database/sql`, so swapping it
   later is a one-line import change plus `go.mod`; revisit only if profiling
   shows SQLite as a bottleneck.
+
+## License
+
+Loreframe is publicly viewable source under the limited [Loreframe Evaluation License](LICENSE), not an OSI-approved open-source license. Individuals and organizations may obtain, inspect, build and run the project locally for private technical evaluation, including internal hiring assessment. Production use, integration into other products or services, commercial exploitation beyond the permitted evaluation, public deployment and redistribution require separate permission, subject to applicable law, GitHub terms and third-party licenses.
