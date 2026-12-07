@@ -432,7 +432,7 @@ test("generation review freezes the thinking choice and only active requests sho
   await panel.getByRole("button", { name: "Confirm and generate" }).click();
   try {
     await expect(panel.getByRole("status")).toHaveText("Generating…");
-    await expect(panel.getByText("Draw a rainy bookshop.", { exact: true })).toBeVisible();
+    await expect(panel.locator(".lf-generation-review-brief").getByText("Draw a rainy bookshop.", { exact: true })).toBeVisible();
     await expect(panel.getByText("640 × 400 · Landscape")).toBeVisible();
     await expect(panel.getByRole("button", { name: "Cancel generation" })).toBeEnabled();
     const spinner = panel.locator(".lf-generation-spinner");
@@ -475,4 +475,117 @@ test("adding assets is separate from collections and the review stacks on phones
   await page.setViewportSize({ width: 390, height: 844 });
   await expect.poll(() => grid.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(" ").length)).toBe(1);
   await expect(panel.getByRole("button", { name: "Confirm and generate" })).toBeVisible();
+});
+
+async function openStandaloneGenerator(page: import("@playwright/test").Page) {
+  await page.goto("/assets");
+  await page.getByRole("button", { name: "Shared library", exact: true }).click();
+  await page.getByRole("button", { name: "Add asset", exact: true }).click();
+  await page.getByRole("button", { name: "Generate SVG with AI", exact: true }).click();
+  return page.getByRole("region", { name: "Generate SVG", exact: true });
+}
+
+for (const refusal of ["unsupported thinking", "busy"] as const) {
+  test(`returning from ${refusal} preserves every advanced field and the next payload`, async ({ page, request }) => {
+    const panel = await openStandaloneGenerator(page);
+    const fields = {
+      brief: "Draw a small room.\nUse flat colors.",
+      name: `Room ${randomUUID()}`,
+      width: "400", height: "200",
+      category: "Interior", style: "Flat ink", description: "Bought at a flea market.",
+      tags: "Room，Ink", aliases: "Study、Office", marks: "Ⅳ桌",
+    };
+    const form = panel.locator("form.lf-generation-form");
+    await panel.getByText("Advanced settings", { exact: true }).click();
+    for (const [field, value] of Object.entries(fields)) {
+      await form.locator(`[name="${field}"]`).fill(value);
+    }
+    const role = panel.locator("select[name=role]");
+    await role.selectOption("object");
+    const thinking = panel.getByRole("checkbox", { name: "Enable thinking" });
+    if (refusal === "unsupported thinking") {
+      await thinking.uncheck();
+    } else {
+      await page.route("**/api/asset-library/generations", route => route.fulfill({
+        status: 429, json: { error: { code: "generation_busy", message: "Busy" } },
+      }), { times: 1 });
+    }
+    const review = panel.getByRole("button", { name: "Review generation", exact: true });
+    const confirm = panel.getByRole("button", { name: "Confirm and generate", exact: true });
+    const responseForGeneration = () => page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith("/generations"));
+    await review.click();
+    await panel.getByText("Additional metadata", { exact: true }).click();
+    for (const summary of ["Interior", "Flat ink", fields.description, "Room, Ink", "Study, Office"]) {
+      await expect(panel.locator(".lf-generation-review").getByText(summary, { exact: true })).toBeVisible();
+    }
+    const refused = responseForGeneration();
+    await confirm.click();
+    const first = await refused;
+    expect(first.status()).toBe(refusal === "busy" ? 429 : 400);
+    expect((await first.json()).error.code).toBe(refusal === "busy" ? "generation_busy" : "generation_thinking_unsupported");
+    const { generationOperationId: refusedID, disableThinking, ...frozen } = first.request().postDataJSON();
+    expect(disableThinking).toBe(refusal === "busy" ? undefined : true);
+    expect((await request.get(`/api/asset-library/generations/${refusedID}`)).status()).toBe(404);
+
+    await panel.getByRole("button", { name: "Edit brief", exact: true }).click();
+    for (const [field, value] of Object.entries(fields)) {
+      await expect(form.locator(`[name="${field}"]`)).toHaveValue(value);
+    }
+    await expect(role).toHaveValue("object");
+    await thinking.check();
+    await review.click();
+    const submitted = responseForGeneration();
+    await confirm.click();
+    const second = await submitted;
+    expect(second.ok(), await second.text()).toBeTruthy();
+    const { generationOperationId: acceptedID, ...actual } = second.request().postDataJSON();
+    expect(acceptedID).not.toBe(refusedID);
+    expect(actual).toEqual(frozen);
+    expect((await second.json()).outcome.state).toBe("committed");
+  });
+}
+
+test("generation shows field errors for invalid metadata while accepting Unicode number marks", async ({ page }) => {
+  const panel = await openStandaloneGenerator(page);
+  let posts = 0;
+  page.on("request", req => {
+    if (req.method() === "POST" && req.url().endsWith("/generations")) posts++;
+  });
+  const brief = panel.getByLabel("Drawing brief");
+  await brief.fill("Draw\u000b a room.");
+  await panel.getByText("Advanced settings", { exact: true }).click();
+  const description = panel.getByLabel("Description", { exact: true });
+  const style = panel.getByLabel("Style", { exact: true });
+  const tags = panel.getByLabel("Tags (comma-separated)", { exact: true });
+  const marks = panel.getByLabel("Named object marks (optional)", { exact: true });
+  await description.fill("First line\nSecond line");
+  await style.fill("ß".repeat(33));
+  await tags.fill("ink\troom");
+  await marks.fill("Ⅳ桌");
+  const review = panel.getByRole("button", { name: "Review generation", exact: true });
+  const confirm = panel.getByRole("button", { name: "Confirm and generate", exact: true });
+  await review.click();
+  for (const field of [brief, description, style, tags]) {
+    await expect(field).toHaveAttribute("aria-invalid", "true");
+  }
+  await expect(brief).toBeFocused();
+  await expect(panel.getByText(/Use one line without line breaks/)).toBeVisible();
+  await expect(panel.getByText(/normalized search label/)).toBeVisible();
+  await expect(marks).not.toHaveAttribute("aria-invalid", "true");
+  await expect(confirm).toHaveCount(0);
+  expect(posts).toBe(0);
+
+  await brief.fill("Draw a room.\nUse flat colors.");
+  await description.fill("One line");
+  await style.fill("ß".repeat(32));
+  await tags.fill("ink, room");
+  await review.click();
+  await expect(panel.getByText("Ⅳ桌", { exact: true })).toBeVisible();
+  const receipt = page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith("/generations"));
+  await confirm.click();
+  const response = await receipt;
+  expect(response.ok(), await response.text()).toBeTruthy();
+  const data = await response.json();
+  expect(data.outcome.state).toBe("committed");
+  expect(data.outcome.asset.anchors["Ⅳ桌"]).toBeTruthy();
 });

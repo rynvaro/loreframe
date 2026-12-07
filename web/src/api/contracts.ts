@@ -465,7 +465,7 @@ export type LibraryPage = {
 };
 export type FrozenAssetUpload = Readonly<{ requestId: string; metadata: string; file: File; workId?: string }>;
 
-export type GenerationFailure = "no_valid_drawing" | "attempt_failed" | "timed_out";
+export type GenerationFailure = "no_valid_drawing" | "attempt_failed" | "timed_out" | "registration_capacity";
 
 export type GenerationStatus = {
   generationOperationId: string;

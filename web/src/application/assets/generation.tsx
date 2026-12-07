@@ -25,15 +25,31 @@ const refusalCodes: Partial<Record<string, Refusal>> = {
   malformed_request: "invalid", asset_operation_conflict: "conflict", generation_input_too_large: "tooLong",
 };
 const safeId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-const safeAnchor = /^[\p{L}\p{Nd}][\p{L}\p{Nd}\p{M}_-]{0,63}$/u;
+const safeAnchor = /^[\p{L}\p{N}][\p{L}\p{N}\p{M}_-]{0,63}$/u;
+type MetadataField = "name" | "category" | "style" | "description";
 type FormProblem =
   | { field: "name" | "brief"; code: "empty" }
   | { field: "width" | "height"; code: "dimension" }
+  | { field: MetadataField | "brief"; code: "length"; max: number }
+  | { field: MetadataField | "brief" | "tags" | "aliases"; code: "control" }
+  | { field: "category" | "style"; code: "facet" }
   | { field: "tags" | "aliases" | "marks"; code: "limit" }
   | { field: "marks"; code: "invalid" | "duplicate"; name: string };
 
+const controlOrSurrogate = /[\p{Cc}\p{Cs}]/u;
+const scalarLength = (value: string) => Array.from(value).length;
+const trimSpace = (value: string) => value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+
+function facetFits(value: string): boolean {
+  // Check common compatibility and case-fold expansions locally; the
+  // server remains authoritative for its full Unicode case-fold table.
+  const folded = value.normalize("NFKC").replace(/[ßẞ]/gu, "ss").toUpperCase().toLowerCase().normalize("NFKC");
+  const normalized = trimSpace(folded);
+  return !controlOrSurrogate.test(normalized) && scalarLength(normalized) <= 64;
+}
+
 function splitList(value: string): string[] {
-  return value.split(/[,，、]/u).map(name => name.trim().normalize("NFC")).filter(Boolean);
+  return value.split(/[,，、]/u).map(name => trimSpace(name).normalize("NFC")).filter(Boolean);
 }
 
 function marksFromInput(value: string): string[] {
@@ -57,6 +73,7 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
   const [overrides, setOverrides] = useState<Partial<GenerationDefaults>>({});
   const defaults = generationDefaults(brief, copy.untitled);
   const effective = { ...defaults, ...overrides };
+  const editableForm = useRef<HTMLFormElement>(null);
   const advanced = useRef<HTMLDetailsElement>(null);
   const briefing = useRef<HTMLTextAreaElement>(null);
   const reviewRegion = useRef<HTMLDivElement>(null);
@@ -99,10 +116,10 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
 
   function prepare(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (canStart?.() === false) return;
+    if (review || operation || canStart?.() === false) return;
     const form = new FormData(event.currentTarget);
     const raw = (key: string) => String(form.get(key) ?? "");
-    const text = (key: string) => raw(key).trim();
+    const text = (key: string) => trimSpace(raw(key));
     const brief = raw("brief");
     const anchorNames = marksFromInput(raw("marks"));
     const tags = splitList(raw("tags"));
@@ -113,12 +130,22 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     const height = Number(raw("height"));
     const validSide = (side: number) => Number.isInteger(side) && side >= 1 && side <= 1600;
     const problems: FormProblem[] = [];
-    if (!brief.trim()) problems.push({ field: "brief", code: "empty" });
-    if (!text("name")) problems.push({ field: "name", code: "empty" });
+    if (controlOrSurrogate.test(brief.replace(/[\r\n\t]/gu, ""))) problems.push({ field: "brief", code: "control" });
+    else if (!trimSpace(brief)) problems.push({ field: "brief", code: "empty" });
+    else if (scalarLength(brief) > 2000) problems.push({ field: "brief", code: "length", max: 2000 });
+    for (const [field, max] of [["name", 80], ["category", 64], ["style", 64], ["description", 400]] as const) {
+      const value = text(field);
+      if (controlOrSurrogate.test(raw(field))) problems.push({ field, code: "control" });
+      else if (field === "name" && !value) problems.push({ field, code: "empty" });
+      else if (scalarLength(value) > max) problems.push({ field, code: "length", max });
+      else if ((field === "category" || field === "style") && !facetFits(value)) problems.push({ field, code: "facet" });
+    }
     if (!validSide(width)) problems.push({ field: "width", code: "dimension" });
     if (!validSide(height)) problems.push({ field: "height", code: "dimension" });
-    if (tags.length > 12 || tags.some(tag => Array.from(tag).length > 64)) problems.push({ field: "tags", code: "limit" });
-    if (aliases.length > 12 || aliases.some(alias => Array.from(alias).length > 64)) problems.push({ field: "aliases", code: "limit" });
+    for (const [field, items] of [["tags", tags], ["aliases", aliases]] as const) {
+      if (controlOrSurrogate.test(raw(field))) problems.push({ field, code: "control" });
+      else if (items.length > 12 || items.some(item => scalarLength(item) > 64)) problems.push({ field, code: "limit" });
+    }
     if (anchorNames.length > 16) problems.push({ field: "marks", code: "limit" });
     else if (invalidMark) problems.push({ field: "marks", code: "invalid", name: invalidMark });
     else if (duplicateMark) problems.push({ field: "marks", code: "duplicate", name: duplicateMark });
@@ -276,6 +303,9 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     switch (problem.code) {
       case "empty": return problem.field === "name" ? copy.nameRequired : copy.briefRequired;
       case "dimension": return copy.dimensionInvalid(problem.field === "width" ? copy.width : copy.height);
+      case "control": return problem.field === "description" ? copy.descriptionSingleLine : copy.controlInvalid;
+      case "length": return copy.lengthInvalid(problem.max);
+      case "facet": return copy.facetInvalid;
       case "limit": return problem.field === "marks" ? copy.markLimit : copy.listLimit;
       case "duplicate": return copy.markDuplicate(problem.name);
       case "invalid": return copy.markInvalid(problem.name);
@@ -297,16 +327,24 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
   const target = workId ? `${copy.story}${storyTitle ? ` (${storyTitle})` : ""}` : copy.local;
   const confirmed = review ?? operation?.draft;
   const dimensions = confirmed?.constraints;
+  const metadata = dimensions?.metadata;
+  const metadataRows = metadata ? [
+    [fields.category, metadata.category],
+    [fields.style, metadata.style],
+    [fields.description, metadata.description],
+    [fields.tags, metadata.tags?.join(", ")],
+    [fields.aliases, metadata.aliases?.join(", ")],
+  ].filter(([, value]) => value) : [];
   const shape = dimensions && (dimensions.width === dimensions.height ? copy.square
     : dimensions.width > dimensions.height ? copy.landscape : copy.portrait);
   return <section className="ed-panel lf-asset-form" aria-label={copy.generate}>
-    {!operation && <form className="lf-generation-form" noValidate onSubmit={prepare} hidden={!!review} onChange={event => {
+    <form ref={editableForm} className="lf-generation-form" noValidate onSubmit={prepare} hidden={!!(review || operation)} onChange={event => {
       const edited = formProblems.find(problem => event.target === event.currentTarget.elements.namedItem(problem.field));
       if (edited) setFormProblems(previous => previous.filter(problem => problem.field !== edited.field));
     }}>
       <p>{copy.destination}: <strong>{target}</strong></p>
       <p>{copy.quickHelp}</p>
-      <div><label>{copy.brief}<textarea ref={briefing} name="brief" maxLength={2000} required rows={4}
+      <div><label>{copy.brief}<textarea ref={briefing} name="brief" required rows={4}
         value={brief} onChange={event => setBrief(event.currentTarget.value)} {...inputStatus("brief")} /></label>{errorFor("brief")}</div>
       <div>
         <label className="lf-generation-thinking">
@@ -320,18 +358,22 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
         <summary>{copy.advanced}</summary>
         <p>{copy.limits}</p>
         <div className="lf-library-fields">
-          <div><label>{fields.name}<input name="name" maxLength={80} required {...suggestedInput("name")} {...inputStatus("name")} /></label>{errorFor("name")}</div>
+          <div><label>{fields.name}<input name="name" required {...suggestedInput("name")} {...inputStatus("name")} /></label>{errorFor("name")}</div>
           <label>{fields.role}<select name="role" defaultValue="background">{roles.map(role => <option value={role} key={role}>{fields[role]}</option>)}</select></label>
           <div><label>{copy.width}<input name="width" type="number" min={1} max={1600} step={1} required {...suggestedInput("width")} {...inputStatus("width")} /></label>{errorFor("width")}</div>
           <div><label>{copy.height}<input name="height" type="number" min={1} max={1600} step={1} required {...suggestedInput("height")} {...inputStatus("height")} /></label>{errorFor("height")}</div>
-          <label>{fields.category}<input name="category" maxLength={64} /></label>
-          <label>{fields.style}<input name="style" maxLength={64} /></label>
-          <div><label>{fields.tags}<input name="tags" maxLength={780} {...inputStatus("tags")} /></label>{errorFor("tags")}</div>
-          <div><label>{fields.aliases}<input name="aliases" maxLength={780} {...inputStatus("aliases")} /></label>{errorFor("aliases")}</div>
+          <div><label>{fields.category}<input name="category" {...inputStatus("category")} /></label>{errorFor("category")}</div>
+          <div><label>{fields.style}<input name="style" {...inputStatus("style")} /></label>{errorFor("style")}</div>
+          <div><label>{fields.tags}<input name="tags" {...inputStatus("tags")} /></label>{errorFor("tags")}</div>
+          <div><label>{fields.aliases}<input name="aliases" {...inputStatus("aliases")} /></label>{errorFor("aliases")}</div>
         </div>
-        <label>{fields.description}<textarea name="description" maxLength={400} /></label>
         <div>
-          <label>{copy.marks}<input name="marks" maxLength={1040} {...suggestedInput("marks")} {...inputStatus("marks", `${inputId}-marks-help`)} /></label>
+          <label>{fields.description}<textarea name="description" {...inputStatus("description", `${inputId}-description-help`)} /></label>
+          <small id={`${inputId}-description-help`}>{copy.descriptionHelp}</small>
+          {errorFor("description")}
+        </div>
+        <div>
+          <label>{copy.marks}<input name="marks" {...suggestedInput("marks")} {...inputStatus("marks", `${inputId}-marks-help`)} /></label>
           <small id={`${inputId}-marks-help`}>{copy.labels}</small>
           {errorFor("marks")}
         </div>
@@ -342,7 +384,7 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
       </details>
       {refusal && <p role="alert">{copy[refusal]}</p>}
       <button className="lf-product-button lf-product-primary" type="submit">{copy.review}</button>
-    </form>}
+    </form>
     {(review || operation) && <div ref={reviewRegion} tabIndex={-1} className="lf-generation-review">
       <header className="lf-generation-review-head">
         <p>{review ? copy.reviewTitle : copy.runTitle}</p>
@@ -366,6 +408,10 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
           </dl>
         </div>
       </div>}
+      {metadataRows.length > 0 && <details className="lf-generation-advanced lf-generation-review-spec">
+        <summary>{copy.reviewMetadata}</summary>
+        <dl>{metadataRows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+      </details>}
       {review && <footer className="lf-generation-review-footer">
         <p>{copy.consent}</p>
         <div className="lf-generation-review-actions">
@@ -397,9 +443,11 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
           {canReset && <button type="button" className="lf-product-button" onClick={() => {
             current.current = null; setOperation(null); setView(null); setRefusal(null); setRetryExhausted(false); setFailure(null);
             if (view !== "refused") {
-              setBrief(""); setThinking(true); setOverrides({});
+              editableForm.current?.reset();
+              setBrief(""); setThinking(true); setOverrides({}); setRecoverId("");
             }
             setFormProblems([]); lock(false);
+            requestAnimationFrame(() => briefing.current?.focus());
           }}>{view === "refused" ? copy.back : copy.other}</button>}
         </div>
         <p className="lf-generation-reference">{copy.reference}: <code>{operation.id}</code></p>

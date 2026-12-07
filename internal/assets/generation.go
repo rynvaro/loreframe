@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -341,9 +342,14 @@ func (g *Generator) Generate(ctx context.Context, workID, sessionID, id string, 
 		producerCtx = context.WithValue(producerCtx, svgDiagnosticKey{}, diagnostic)
 		defer func() { diagnostic.log(g.diagnosticLogger, id, attempt.number, timing, status, err) }()
 	}
+	var registrationCapacity atomic.Bool
 	produceErr := g.produce(producerCtx, intent, func(toolCtx context.Context, drawing VectorDrawing) (Detail, error) {
 		detail, publishErr := g.publish(toolCtx, attempt, drawing, diagnostic)
 		diagnostic.recordPublish(publishErr)
+		var problem *LibraryError
+		if errors.As(publishErr, &problem) && problem.Code == "capacity_exceeded" {
+			registrationCapacity.Store(true)
+		}
 		return detail, publishErr
 	})
 	if diagnostic != nil {
@@ -362,6 +368,8 @@ func (g *Generator) Generate(ctx context.Context, workID, sessionID, id string, 
 	status, err = g.scopedStatusLocked(verifyCtx, workID, id)
 	if err == nil && status.Outcome.State == "pending" && status.Outcome.Attempt == "inactive" {
 		switch {
+		case registrationCapacity.Load():
+			status.Outcome.Failure = "registration_capacity"
 		case errors.Is(attempt.ctx.Err(), context.DeadlineExceeded), errors.Is(produceErr, context.DeadlineExceeded):
 			status.Outcome.Failure = "timed_out"
 		case produceErr != nil:
