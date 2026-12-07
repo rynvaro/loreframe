@@ -241,16 +241,25 @@ type revisionDetail struct {
 	Definition *work.WorkDefinition `json:"definition"`
 }
 
+// proposalHeadline identifies one changed resource without exposing the candidate.
+type proposalHeadline struct {
+	Kind   string `json:"kind"`
+	Status string `json:"status"`
+	Label  string `json:"label,omitempty"`
+}
+
 // proposalSummary is one durable proposal in a list. The candidate
 // itself is only in the detail endpoint.
 type proposalSummary struct {
-	ProposalID        string `json:"proposalId"`
-	WorkID            string `json:"workId"`
-	BaseRevisionID    string `json:"baseRevisionId"`
-	Status            string `json:"status"`
-	AppliedRevisionID string `json:"appliedRevisionId,omitempty"`
-	CreatedAt         string `json:"createdAt"`
-	ResolvedAt        string `json:"resolvedAt,omitempty"`
+	Headline          *proposalHeadline `json:"headline,omitempty"`
+	ChangeCount       int               `json:"changeCount"`
+	ProposalID        string            `json:"proposalId"`
+	WorkID            string            `json:"workId"`
+	BaseRevisionID    string            `json:"baseRevisionId"`
+	Status            string            `json:"status"`
+	AppliedRevisionID string            `json:"appliedRevisionId,omitempty"`
+	CreatedAt         string            `json:"createdAt"`
+	ResolvedAt        string            `json:"resolvedAt,omitempty"`
 }
 
 // proposalDetail is one exact durable proposal (D7 section 7): the

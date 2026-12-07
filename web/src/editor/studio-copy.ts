@@ -35,6 +35,15 @@ export function proposalLifecycleLabel(status: string, t: StudioText): string {
   }
 }
 
+// Only an uncomplicated, acknowledged revision write belongs in the
+// transient toolbar. Head changes, read failures and other notices stay inline.
+export function revisionReceiptLabel(notice: string): string | null {
+  if (/^Saved as revision \S+\.$/.test(notice)) return "Changes saved";
+  if (/^Proposal applied as revision \S+\.$/.test(notice)) return "Proposal applied";
+  if (/^Restored as new head revision \S+\.$/.test(notice)) return "Version restored";
+  return null;
+}
+
 type Values = Record<string, string>;
 type Template = [RegExp, string, (match: RegExpExecArray, t: StudioText) => Values];
 const id = (match: RegExpExecArray): Values => ({ id: match[1] });

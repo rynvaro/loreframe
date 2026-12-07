@@ -49,6 +49,11 @@ for (const [width, height, locale, theme] of [
       if (width === 390) await workspace.click();
     };
 
+    if (width === 390) {
+      const proposalPane = page.getByRole("button", { name: zh ? "预览和提案历史" : "Preview and proposal history", exact: true });
+      await expect(proposalPane).toHaveAttribute("aria-expanded", "false");
+      await expect(page.getByRole("region", { name: zh ? "提案历史" : "Proposal history", exact: true })).toBeHidden();
+    }
     await page.getByLabel(zh ? "发给创作助手的消息" : "Message to the creator").fill("creator propose page: add a quiet shop");
     await page.getByRole("button", { name: zh ? "发送" : "Send", exact: true }).click();
     await page.getByRole("button", { name: zh ? "预览提案" : "Preview candidate", exact: true }).click();
@@ -161,4 +166,169 @@ test("two navigation-only actions have distinct labels and preserve the exact ch
   const { definition } = await revision.json();
   expect(definition.actions).toEqual(actions);
   expect(definition.pages.room.elements).toMatchObject([{ id: "door", kind: "hotspot", actionId: "action_to_kitchen" }]);
+});
+
+test("keeps each proposal with its reply and the newest history below the unchanged canvas", async ({ page, request }) => {
+  const created = await request.post("/api/works", { data: {
+    requestId: randomUUID(), title: "Conversation history fixture", opening: "Welcome.",
+    character: { name: "Mira", persona: "Host." },
+  } });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const { workId, revisionId: initial } = await created.json();
+  const expanded = await request.post(`/api/works/${workId}/revisions`, { data: {
+    requestId: randomUUID(), baseRevisionId: initial,
+    operations: Array.from({ length: 24 }, (_, n) => ({
+      op: "upsert_character", id: `cast_${n}`, character: { name: `Character ${n}`, persona: "Cast member." },
+    })),
+  } });
+  expect(expanded.ok(), await expanded.text()).toBeTruthy();
+  const { revisionId } = await expanded.json();
+  await page.setViewportSize({ width: 1440, height: 760 });
+  await page.goto(`/studio/works/${workId}`);
+  const tree = page.getByRole("button", { name: "Story structure", exact: true });
+  const characters = page.getByRole("button", { name: "Characters", exact: true });
+  const firstCharacter = page.getByRole("button", { name: "Character 0", exact: true });
+  await tree.click();
+  await expect(tree).toHaveAttribute("aria-expanded", "false");
+  await expect(characters).toBeHidden();
+  await tree.press("Enter");
+  await characters.click();
+  await expect(firstCharacter).toBeHidden();
+  const add = page.getByRole("button", { name: "Add character", exact: true });
+  await add.hover();
+  await expect(add.locator("+ .studio-resource-tip")).toBeVisible();
+  await characters.press("Enter");
+  await expect(firstCharacter).toBeVisible();
+  const rail = page.locator(".studio-rail .ed-freeze");
+  await firstCharacter.hover();
+  await page.mouse.wheel(0, 320);
+  await expect.poll(() => rail.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  const longTail = "Only the expanded reply shows this last sentence.";
+  await page.route("**/api/creator-sessions/*/messages", async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    if (body.outcome === "proposal_saved") {
+      body.reply = [
+        "### 当前内容总览", "", "", "", "这是一个场景提案。", "", "", "",
+        "> 这是一条补充说明。", "", "", "", "- 第一项", "", "- 第二项", "", "",
+        "```text", "alpha", "", "  beta", "```", "", "",
+        "An extended explanation of the reading room. ".repeat(40), "", longTail,
+      ].join("\n");
+    }
+    await route.fulfill({ response, json: body });
+  }, { times: 1 });
+  const composer = page.getByLabel("Message to the creator");
+  const log = page.getByRole("log");
+  const send = async (input: string) => {
+    const done = page.waitForResponse(res => new URL(res.url()).pathname.endsWith("/messages") && res.ok());
+    await composer.fill(input);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    return (await done).json();
+  };
+  const first = await send("fixture proposal first");
+  const oldCard = log.getByTestId(`chat-proposal-${first.proposalId}`);
+  const firstReply = oldCard.locator("..");
+  await expect(oldCard).toBeVisible();
+  await expect(firstReply.getByText(longTail)).toBeHidden();
+  await firstReply.getByText("Expand full reply", { exact: true }).click();
+  await expect(firstReply.getByText(longTail)).toBeVisible();
+  const markdown = firstReply.locator(".studio-markdown");
+  await expect(markdown.getByRole("heading", { name: "当前内容总览" })).toBeVisible();
+  const spacing = await markdown.evaluate(node => {
+    const blocks = [...node.children].slice(0, 5);
+    const gaps = blocks.slice(1).map((block, i) =>
+      block.getBoundingClientRect().top - blocks[i].getBoundingClientRect().bottom);
+    const code = node.querySelector("pre")!;
+    return { gaps, code: code.textContent, whitespace: getComputedStyle(code).whiteSpace };
+  });
+  expect(spacing.gaps).toHaveLength(4);
+  for (const gap of spacing.gaps) {
+    expect(gap).toBeGreaterThan(0);
+    expect(gap).toBeLessThan(18);
+  }
+  expect(spacing.whitespace).toBe("pre");
+  expect(spacing.code).toBe("alpha\n\n  beta\n");
+  await expect(log.locator(".ed-chat-message-user .studio-message-plain")).toHaveCSS("white-space", "pre-wrap");
+  await log.evaluate(el => { el.scrollTop = 0; });
+  await log.hover({ position: { x: 12, y: 100 } });
+  await page.mouse.wheel(0, 360);
+  await expect.poll(() => log.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  await firstReply.getByText("Collapse reply", { exact: true }).click();
+  await expect(firstReply.getByText(longTail)).toBeHidden();
+  const review = log.getByRole("region", { name: "Proposal review" });
+  await expect(oldCard.getByRole("region", { name: "Proposal review" })).toBeVisible();
+  await expect(review.getByRole("button", { name: "Preview candidate" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Back to proposals" })).toHaveCount(0);
+  const colours = async () => log.evaluate(thread => {
+    const user = thread.querySelector(".ed-chat-message-user")!;
+    const assistant = thread.querySelector(".ed-chat-message-assistant")!;
+    return {
+      user: getComputedStyle(user).backgroundColor,
+      assistant: getComputedStyle(assistant).backgroundColor,
+      userRight: user.getBoundingClientRect().right,
+      assistantRight: assistant.getBoundingClientRect().right,
+      userLeft: user.getBoundingClientRect().left,
+      assistantLeft: assistant.getBoundingClientRect().left,
+    };
+  });
+  const light = await colours();
+  expect(light.user).not.toBe(light.assistant);
+  expect(light.userLeft).toBeGreaterThan(light.assistantLeft);
+  expect(light.userRight).toBeGreaterThan(light.assistantRight);
+  await choosePreference(page, "Appearance:", "dark");
+  const dark = await colours();
+  expect(dark.user).not.toBe(dark.assistant);
+  expect(dark.user).not.toBe(light.user);
+  await choosePreference(page, "Appearance:", "light");
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const dock = await page.locator(".studio-compose-dock").boundingBox();
+  expect(dock!.y + dock!.height).toBeLessThanOrEqual(760);
+
+  const second = await send("fixture proposal second");
+  expect(second.proposalId).toBeTruthy();
+  expect(second.proposalId).not.toBe(first.proposalId);
+  const newCard = log.getByTestId(`chat-proposal-${second.proposalId}`);
+  const history = page.getByRole("region", { name: "Proposal history", exact: true });
+  await expect(history.getByRole("listitem").first()).toHaveAttribute("data-testid", `proposal-${second.proposalId}`);
+  await expect(history.getByTestId(`proposal-${first.proposalId}`)).toHaveAttribute("data-selected", "true");
+  await expect(newCard).toContainText("Second Reading Room");
+  await expect(oldCard).toContainText("First Reading Room");
+  await expect(newCard.locator("time")).toBeVisible();
+  await expect(newCard.getByRole("button", { name: /Apply|Reject/ })).toHaveCount(0);
+
+  await newCard.getByRole("button", { name: "Open proposal preview" }).click();
+  const canvas = page.getByRole("region", { name: "Candidate preview", exact: true });
+  await expect(history.getByTestId(`proposal-${second.proposalId}`)).toHaveAttribute("data-selected", "true");
+  await expect(newCard.getByRole("region", { name: "Proposal review" })).toBeVisible();
+  await expect(oldCard.getByRole("region", { name: "Proposal review" })).toHaveCount(0);
+  await expect(history.getByRole("region", { name: "Proposal review" })).toHaveCount(0);
+  await expect(canvas.getByRole("heading", { name: "Second Reading Room" })).toBeVisible();
+  const canvasBounds = await canvas.boundingBox();
+  const historyBounds = await history.boundingBox();
+  expect(historyBounds!.y).toBeGreaterThan(canvasBounds!.y + canvasBounds!.height);
+  const right = page.getByRole("region", { name: "Preview and proposal history", exact: true });
+  const dockY = (await page.locator(".studio-compose-dock").boundingBox())!.y;
+  await right.hover({ position: { x: 16, y: 120 } });
+  await page.mouse.wheel(0, 450);
+  await expect.poll(() => right.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  expect((await page.locator(".studio-compose-dock").boundingBox())!.y).toBeCloseTo(dockY, 0);
+
+  await oldCard.getByRole("button", { name: "Review changes" }).click();
+  await expect(history.getByTestId(`proposal-${first.proposalId}`)).toHaveAttribute("data-selected", "true");
+  await review.getByRole("button", { name: "Reject proposal" }).click();
+  await expect(oldCard.getByText("Rejected", { exact: true })).toBeVisible();
+  await expect(newCard.getByText("Pending approval", { exact: true })).toBeVisible();
+  expect((await (await request.get(`/api/works/${workId}`)).json()).headRevisionId).toBe(revisionId);
+
+  await page.reload();
+  await expect(log.getByTestId(`chat-proposal-${second.proposalId}`)).toHaveCount(0);
+  await history.getByTestId(`proposal-${second.proposalId}`).getByRole("button", { name: /Review proposal/ }).click();
+  await expect(log.getByText("Reviewing a proposal from history", { exact: true })).toBeVisible();
+  await expect(review.getByRole("button", { name: "Apply proposal" })).toBeVisible();
+  await page.getByRole("button", { name: "Collapse review" }).click();
+  await expect(review).toHaveCount(0);
+  await expect(history).toBeVisible();
 });

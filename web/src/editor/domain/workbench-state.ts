@@ -16,6 +16,7 @@ export interface EditorSnapshot {
   operationsText: string;
   selection: ResourceSelection | null;
   proposals: ProposalSummary[];
+  proposalIndex: ReadonlyMap<string, ProposalSummary>;
   proposalsCursor: string | undefined;
   proposalsHasMore: boolean;
   selectedProposal: ProposalDetail | null;
@@ -41,7 +42,7 @@ export function emptyScope(): EditorSnapshot {
   return {
     workGen: 0, openWorkId: null, head: null, headError: null,
     buffer: [], bufferBase: null, baseDefinition: null, workingDefinition: null, operationsText: "[]",
-    selection: null, proposals: [], proposalsCursor: undefined, proposalsHasMore: false,
+    selection: null, proposals: [], proposalIndex: new Map(), proposalsCursor: undefined, proposalsHasMore: false,
     selectedProposal: null, previewChoice: null, formInvalid: false, formEpoch: 0,
     dirty: false, staleDraft: false, busy: false, editsBlocked: false, saving: false,
     recovery: { kind: "none" }, retrySignal: null, staleHead: null, committedRevisionId: null,

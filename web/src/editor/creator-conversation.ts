@@ -52,6 +52,7 @@ export interface AssistantMessage {
   role: "user" | "assistant" | "system";
   text: string;
   offer?: AssetOffer;
+  proposalId?: string;
 }
 
 export interface CreatorConversationProps {
@@ -233,10 +234,11 @@ export function createCreatorConversation({ client, workId, generation, onCreati
       if (response.outcome === "proposal_saved" && response.proposalId) {
         append({
           role: "assistant",
+          proposalId: response.proposalId,
           text:
             response.reply !== undefined && response.reply !== ""
               ? response.reply
-              : `Proposal saved (${response.proposalId}, status ${response.proposalStatus ?? "pending"}). The acknowledgement text was not returned; review the exact candidate below.`,
+              : `Proposal saved (${response.proposalId}, status ${response.proposalStatus ?? "pending"}). The acknowledgement text was not returned; open the exact candidate to review it.`,
         });
         onProposalSaved(gen, wid, response.proposalId);
       } else if (response.outcome === "answer") {

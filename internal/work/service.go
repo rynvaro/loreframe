@@ -449,6 +449,6 @@ func (s *WorkService) Proposal(ctx context.Context, proposalID string) (*Proposa
 
 // ListProposals lists a work's proposals in creation order, optionally
 // filtered by lifecycle status.
-func (s *WorkService) ListProposals(ctx context.Context, workID string, status ProposalStatus, limit int, cursor string) ([]Proposal, string, error) {
-	return s.repo.ListProposals(ctx, workID, status, limit, cursor)
+func (s *WorkService) ListProposals(ctx context.Context, workID string, status ProposalStatus, limit int, cursor string, newestFirst ...bool) ([]Proposal, string, error) {
+	return s.repo.ListProposals(ctx, workID, status, limit, cursor, newestFirst...)
 }

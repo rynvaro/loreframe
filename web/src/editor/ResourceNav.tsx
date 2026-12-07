@@ -1,3 +1,5 @@
+import { BookOpen, ChevronDown, Files, ListTree, Plus, Settings, Users } from "lucide-react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { actionChoiceLabels, contextualSelectionLabel } from "./resource-selection";
 import { useStudioText } from "./studio-copy";
 // Resource explorer (D5 section 1): locate and modify existing
@@ -71,95 +73,113 @@ function Item({
   );
 }
 
+type ResourceAction = { label: string; run: () => void };
+
+function ResourceGroup({ label, icon, actions = [], addLabel, children, onToggle, open }: {
+  label: string; icon: ReactNode; actions?: ResourceAction[]; addLabel?: string; children: ReactNode;
+  onToggle: () => void; open: boolean;
+}) {
+  const id = useId();
+  const [showActions, setShowActions] = useState(false);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const actionLabel = actions.length === 1 ? actions[0].label : addLabel ?? label;
+  const closeActions = () => {
+    setShowActions(false);
+    addButton.current?.focus();
+  };
+  return <section className="studio-resource-group" onKeyDown={event => {
+    if (event.key === "Escape" && showActions) {
+      event.stopPropagation();
+      closeActions();
+    }
+  }} onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setShowActions(false);
+  }}>
+    <div className="studio-resource-group-heading">
+      <button type="button" className="studio-resource-toggle" aria-expanded={open} aria-controls={id}
+        onClick={() => { setShowActions(false); onToggle(); }}>
+        <ChevronDown size={14} aria-hidden />{icon}<span>{label}</span>
+      </button>
+      {actions.length > 0 && <div className="studio-resource-action">
+        <button ref={addButton} type="button" aria-label={actionLabel} className="studio-resource-add"
+          aria-expanded={actions.length > 1 ? showActions : undefined}
+          aria-controls={actions.length > 1 ? `${id}-actions` : undefined}
+          onClick={actions.length === 1 ? actions[0].run : () => setShowActions(visible => !visible)}>
+          <Plus size={16} aria-hidden />
+        </button>
+        {!showActions && <span className="studio-resource-tip" aria-hidden>{actionLabel}</span>}
+      </div>}
+    </div>
+    {actions.length > 1 && <div id={`${id}-actions`} hidden={!showActions} className="studio-resource-choices">
+      {actions.map(action => <button key={action.label} type="button" className="ed-button"
+        onClick={() => { closeActions(); action.run(); }}>{action.label}</button>)}
+    </div>}
+    <ul id={id} hidden={!open} className="ed-nav-list studio-resource-items">{children}</ul>
+  </section>;
+}
+
 export function ResourceNav({
-  definition,
-  selection,
-  onSelect,
-  onAdd,
-  onAddScene,
-  onAddChat,
-  onAdvanced,
+  definition, selection, onSelect, onAdd, onAddScene, onAddChat, onAdvanced,
 }: ResourceNavProps) {
   const t = useStudioText();
-  const label = (item: ResourceSelection) => contextualSelectionLabel(item, definition, t);
-  const sorted = (ids: string[]) => [...ids].sort();
+  const id = useId();
+  const [treeOpen, setTreeOpen] = useState(true);
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const [previousSelection, setPreviousSelection] = useState(selection);
+  if (selection !== previousSelection) {
+    setPreviousSelection(selection);
+    if (selection) {
+      const group = selection.kind === "character" ? "characters" : selection.kind === "worldbook" ? "worldbook"
+        : selection.kind === "page" || selection.kind === "element" ? "pages"
+        : ["work", "opening", "entryPage"].includes(selection.kind) ? "settings" : undefined;
+      if (group) {
+        setTreeOpen(true);
+        setCollapsed(previous => new Set([...previous].filter(key => key !== group)));
+      }
+    }
+  }
+  const group = (key: string) => ({
+    open: !collapsed.has(key),
+    onToggle: () => setCollapsed(previous => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    }),
+  });
+  const item = (candidate: ResourceSelection, label?: string) => <Item
+    key={"id" in candidate ? candidate.id : candidate.kind}
+    label={label ?? contextualSelectionLabel(candidate, definition, t)}
+    selected={isSelected(selection, candidate)} onSelect={() => onSelect(candidate)} />;
   return (
-    <div className="ed-panel">
-      <h2>{t("Story structure")}</h2>
-      <p className="ed-nav-kind">{t("Story settings")}</p>
-      <ul className="ed-nav-list">
-        <Item
-          label={t("Title")}
-          selected={isSelected(selection, { kind: "work" })}
-          onSelect={() => onSelect({ kind: "work" })}
-        />
-        <Item
-          label={t("Opening")}
-          selected={isSelected(selection, { kind: "opening" })}
-          onSelect={() => onSelect({ kind: "opening" })}
-        />
-        <Item
-          label={t("Entry page")}
-          selected={isSelected(selection, { kind: "entryPage" })}
-          onSelect={() => onSelect({ kind: "entryPage" })}
-        />
-      </ul>
-
-      <p className="ed-nav-kind">{t("Characters")}</p>
-      <ul className="ed-nav-list">
-        {sorted(Object.keys(definition.characters)).map((id) => (
-          <Item
-            key={id}
-            label={label({ kind: "character", id })}
-            selected={isSelected(selection, { kind: "character", id })}
-            onSelect={() => onSelect({ kind: "character", id })}
-          />
-        ))}
-      </ul>
-      <button
-        type="button"
-        className="ed-button"
-        onClick={() => onAdd("character")}
-      >
-        {t("Add character")}</button>
-
-      <p className="ed-nav-kind">{t("Pages & scenes")}</p>
-      <ul className="ed-nav-list">
-        {sorted(Object.keys(definition.pages)).map((id) => (
-          <Item
-            key={id}
-            label={label({ kind: "page", id })}
-            selected={isSelected(selection, { kind: "page", id })}
-            onSelect={() => onSelect({ kind: "page", id })}
-          />
-        ))}
-      </ul>
-      <button
-        type="button"
-        className="ed-button"
-        onClick={onAddChat ?? (() => onAdd("page"))}
-      >
-        {t(onAddChat ? "Add chat page" : "Add page")}</button>
-      {onAddScene && <button type="button" className="ed-button" onClick={onAddScene}>{t("Add scene")}</button>}
-      <p className="ed-nav-kind">{t("Worldbook")}</p>
-      <ul className="ed-nav-list">
-        {sorted(Object.keys(definition.worldbook)).map((id) => (
-          <Item
-            key={id}
-            label={label({ kind: "worldbook", id })}
-            selected={isSelected(selection, { kind: "worldbook", id })}
-            onSelect={() => onSelect({ kind: "worldbook", id })}
-          />
-        ))}
-      </ul>
-      <button
-        type="button"
-        className="ed-button"
-        onClick={() => onAdd("worldbook")}
-      >
-        {t("Add worldbook entry")}</button>
-
-      <button type="button" className="ed-button studio-advanced-entry" onClick={onAdvanced}>{t("Advanced")}</button>
+    <div className="studio-resource-tree">
+      <h2><button type="button" className="studio-resource-toggle studio-tree-toggle"
+        aria-expanded={treeOpen} aria-controls={id} onClick={() => setTreeOpen(open => !open)}>
+        <ChevronDown size={14} aria-hidden /><ListTree size={17} aria-hidden /><span>{t("Story structure")}</span>
+      </button></h2>
+      <div id={id} hidden={!treeOpen} className="studio-resource-groups">
+        <ResourceGroup {...group("settings")} label={t("Story settings")} icon={<Settings size={15} aria-hidden />}>
+          {item({ kind: "work" }, t("Title"))}
+          {item({ kind: "opening" }, t("Opening"))}
+          {item({ kind: "entryPage" }, t("Entry page"))}
+        </ResourceGroup>
+        <ResourceGroup {...group("characters")} label={t("Characters")} icon={<Users size={15} aria-hidden />}
+          actions={[{ label: t("Add character"), run: () => onAdd("character") }]}>
+          {Object.keys(definition.characters).sort().map(id => item({ kind: "character", id }))}
+        </ResourceGroup>
+        <ResourceGroup {...group("pages")} label={t("Pages & scenes")} icon={<Files size={15} aria-hidden />}
+          addLabel={t("Add page or scene")} actions={[
+            { label: t(onAddChat ? "Add chat page" : "Add page"), run: onAddChat ?? (() => onAdd("page")) },
+            ...(onAddScene ? [{ label: t("Add scene"), run: onAddScene }] : []),
+          ]}>
+          {Object.keys(definition.pages).sort().map(id => item({ kind: "page", id }))}
+        </ResourceGroup>
+        <ResourceGroup {...group("worldbook")} label={t("Worldbook")} icon={<BookOpen size={15} aria-hidden />}
+          actions={[{ label: t("Add worldbook entry"), run: () => onAdd("worldbook") }]}>
+          {Object.keys(definition.worldbook).sort().map(id => item({ kind: "worldbook", id }))}
+        </ResourceGroup>
+      </div>
+      {onAdvanced && <button type="button" className="ed-button studio-advanced-entry" onClick={onAdvanced}>{t("Advanced")}</button>}
     </div>
   );
 }

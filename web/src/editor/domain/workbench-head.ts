@@ -135,7 +135,7 @@ export async function reloadHead(port: HeadCommands) {
     if (!current()) return;
     const proposal = port.snapshot().selectedProposal;
     const refreshed = proposal ? await port.api.getProposal(proposal.proposalId) : null;
-    const page = await port.api.listProposals(workId, port.pageSize);
+    const page = await port.api.listProposals(workId, port.pageSize, undefined, "newest");
     if (!current()) return;
     const scoped = port.snapshot();
     const stale = scoped.buffer.length > 0 && bufferBase !== detail.revisionId;

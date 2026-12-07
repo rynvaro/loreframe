@@ -244,7 +244,7 @@ type Repository interface {
 	ProposalByOrigin(ctx context.Context, sourceSessionID, requestID, sourceRunID, requestHash string) (*Proposal, error)
 	// ListProposals lists a work's proposals in creation order.
 	// status filters by lifecycle status; empty means all.
-	ListProposals(ctx context.Context, workID string, status ProposalStatus, limit int, cursor string) ([]Proposal, string, error)
+	ListProposals(ctx context.Context, workID string, status ProposalStatus, limit int, cursor string, newestFirst ...bool) ([]Proposal, string, error)
 	// ApplyProposal applies a pending proposal: it revalidates the
 	// immutable candidate, inserts a revision, compare-and-sets the
 	// head and marks the proposal applied in one transaction. A stale

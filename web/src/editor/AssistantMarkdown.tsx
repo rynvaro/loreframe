@@ -20,9 +20,6 @@ export function AssistantMarkdown({ text }: { text: string }) {
       components={{
         a: ({ children, href }) => href
           ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>,
-        h1: ({ children }) => <strong>{children}</strong>,
-        h2: ({ children }) => <strong>{children}</strong>,
-        h3: ({ children }) => <strong>{children}</strong>,
       }}
     >
       {text}

@@ -19,7 +19,7 @@ async function seed(request: APIRequestContext, title: string) {
   return await response.json() as { workId: string; revisionId: string };
 }
 
-test("Studio opens a real story card by keyboard and starts only the saved head through Play story", async ({ page, request }) => {
+test("Studio opens a real story card by keyboard and opens pinned play in a new tab without touching the draft or creator", async ({ page, request }) => {
   const { workId, revisionId } = await seed(request, "The Quiet Bookshop");
   const posts: string[] = [];
   page.on("request", req => {
@@ -42,26 +42,78 @@ test("Studio opens a real story card by keyboard and starts only the saved head 
   await page.evaluate(() => window.scrollTo(0, 0));
   await capture(page, "studio-editor-desktop");
 
+  await page.getByRole("textbox", { name: "Title", exact: true }).fill("The Unsaved Bookshop");
+  const [play] = await Promise.all([
+    page.waitForEvent("popup"),
+    page.getByRole("link", { name: /Play saved/ }).press("Enter"),
+  ]);
+  const played: string[] = [];
+  play.on("request", req => {
+    if (req.method() === "POST" && new URL(req.url()).pathname === "/api/play-sessions") played.push(req.postData() ?? "");
+  });
+  await expect(play).toHaveURL(new RegExp(`/play/${workId}\\?revision=${revisionId}$`));
+  await expect(play.getByRole("heading", { name: "The Quiet Bookshop" })).toBeVisible();
+  await expect(play.getByRole("region", { name: "Interactive player" })).toHaveCount(0);
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Interactive player" })).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("The Unsaved Bookshop");
+  await expect(page.getByLabel("Message to the creator")).toHaveValue("Create a new character");
+  expect((await request.get(`/api/works/${workId}`).then(response => response.json())).headRevisionId).toBe(revisionId);
   expect(posts).toHaveLength(0);
-  await page.getByRole("button", { name: "Play saved", exact: true }).press("Enter");
-  const session = page.getByText(/Play session .*dialogue session/);
-  await expect(session).toBeVisible();
-  expect(posts).toHaveLength(1);
-  expect(JSON.parse(posts[0])).toMatchObject({ workId, revisionId });
-  await page.getByRole("button", { name: "Play saved", exact: true }).click();
-  await expect(session).toBeVisible();
-  expect(posts).toHaveLength(1);
-  await page.getByRole("button", { name: "Close play session" }).click();
-  await expect(session).toHaveCount(0);
+  expect(played).toHaveLength(0);
 
-  await page.getByRole("textbox", { name: "Title", exact: true }).fill("The Saved Bookshop");
-  await page.getByRole("button", { name: "Play saved", exact: true }).click();
-  await page.getByRole("button", { name: "Save and continue" }).click();
-  await expect(session).toBeVisible();
-  const latest = await request.get(`/api/works/${workId}`).then(response => response.json());
-  expect(latest.headRevisionId).not.toBe(revisionId);
-  expect(posts).toHaveLength(2);
-  expect(JSON.parse(posts[1])).toMatchObject({ workId, revisionId: latest.headRevisionId });
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText(/Saved as revision/)).toBeVisible();
+  await expect(play.getByRole("button", { name: "Start", exact: true })).toBeVisible();
+  await play.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(play.getByRole("region", { name: "Interactive player" })).toBeVisible();
+  expect(played.map(body => JSON.parse(body).revisionId)).toEqual([revisionId]);
+  play.once("dialog", dialog => dialog.accept());
+  await play.getByRole("button", { name: "Restart", exact: true }).click();
+  await expect.poll(() => played.map(body => JSON.parse(body).revisionId)).toEqual([revisionId, revisionId]);
+  await expect(play.getByRole("region", { name: "Interactive player" })).toBeVisible();
+  await play.getByRole("button", { name: "Close play session" }).click();
+  await play.reload();
+  await expect(play.getByRole("heading", { name: "The Quiet Bookshop" })).toBeVisible();
+  expect(played).toHaveLength(2);
+});
+
+test("a manual save receipt never takes space from the AI workspace", async ({ page, request }) => {
+  const { workId, revisionId } = await seed(request, "Save receipt fixture");
+  await page.setViewportSize({ width: 1440, height: 760 });
+  await page.goto(`/studio/works/${workId}`);
+  const log = page.getByRole("log");
+  const ai = page.getByRole("button", { name: "AI Create", exact: true });
+  const dock = page.locator(".studio-compose-dock");
+  // Keep the same selected resource on both sides of the save so the
+  // legitimate editing-context row in the composer is present in both.
+  const title = page.getByRole("button", { name: "Title", exact: true });
+  await title.click();
+  await ai.click();
+  await expect(page.getByText("Editing context: Work title", { exact: true })).toBeVisible();
+  const before = { log: (await log.boundingBox())!, dock: (await dock.boundingBox())! };
+
+  await title.click();
+  await page.getByRole("textbox", { name: "Title", exact: true }).fill("Manually saved title");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const receipt = page.locator(".studio-revision-receipt");
+  await expect(receipt.getByText("Changes saved", { exact: true })).toBeVisible();
+  const { headRevisionId } = await (await request.get(`/api/works/${workId}`)).json();
+  expect(headRevisionId).not.toBe(revisionId);
+  await ai.click();
+
+  await expect(receipt.getByText("Changes saved", { exact: true })).toBeVisible();
+  await expect(page.locator("main").getByText(/Saved as revision/)).toHaveCount(0);
+  const after = { log: (await log.boundingBox())!, dock: (await dock.boundingBox())! };
+  expect(after.log.y).toBeCloseTo(before.log.y);
+  expect(after.log.height).toBeCloseTo(before.log.height);
+  expect(after.dock.y).toBeCloseTo(before.dock.y);
+
+  await receipt.getByRole("button", { name: "View versions" }).click();
+  await expect(page.getByRole("region", { name: "Versions", exact: true })).toBeVisible();
+  await expect(page.getByText(`Saved as revision ${headRevisionId}.`, { exact: true })).toBeVisible();
+  await ai.click();
+  await expect(receipt).toHaveCount(0);
 });
 
 test.describe("Studio on a touch viewport", () => {
@@ -165,41 +217,32 @@ test("Studio localizes invalid numeric and JSON input without changing the draft
   await expect(page.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
 });
 
-test("Studio asks about leaving a pending play entry in the current locale", async ({ page, request }) => {
-  const { workId } = await seed(request, "Pending play confirmation");
-  await page.goto("/studio");
-  await openStudioWork(page, workId);
-  let received!: () => void;
-  let release!: () => void;
-  const pending = new Promise<void>(resolve => { received = resolve; });
-  const hold = new Promise<void>(resolve => { release = resolve; });
-  await page.route("**/api/play-sessions", async route => {
-    const response = await route.fetch();
-    received();
-    await hold;
-    await route.fulfill({ response });
-  }, { times: 1 });
-  await page.getByRole("button", { name: "Play saved", exact: true }).click();
-  await pending;
-  try {
-    await choosePreference(page, "Language", "zh-CN");
-    let warning = "";
-    page.once("dialog", async dialog => { warning = dialog.message(); await dialog.dismiss(); });
-    await page.getByRole("button", { name: "我的故事", exact: true }).click();
-    expect(warning).toContain("会话可能已经创建成功");
-    expect(warning).toContain("确定离开吗");
-    await expect(page.getByText("正在创建游玩会话…", { exact: true })).toBeVisible();
-  } finally { release(); }
-  await expect(page.getByText(/游玩会话 .*对话会话/)).toBeVisible();
+test("a missing pinned revision never falls back to the latest version", async ({ page, request }) => {
+  const { workId } = await seed(request, "Pinned version fixture");
+  const response = page.waitForResponse(response => response.url().endsWith("/revisions/rev_missing"));
+  await page.goto(`/play/${workId}?revision=rev_missing`);
+  expect((await response).status()).toBe(404);
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start", exact: true })).toHaveCount(0);
 });
 
-test("Studio translates a committed-but-unread save and keeps the revision through locale change", async ({ page, request }) => {
-  const { workId } = await seed(request, "Unread head fixture");
+test("saved play waits for a committed but unread head and opens the reconciled revision", async ({ page, request }) => {
+  const { workId, revisionId } = await seed(request, "Unread head fixture");
+  const playMutations: string[] = [];
+  page.on("request", req => {
+    if (req.method() !== "GET" && new URL(req.url()).pathname.startsWith("/api/play-sessions")) playMutations.push(req.method());
+  });
   await page.goto("/studio");
   await openStudioWork(page, workId);
   await page.getByRole("button", { name: "Title", exact: true }).click();
   await page.getByRole("textbox", { name: "Title", exact: true }).fill("Committed by the server");
+  const savedPlay = page.getByRole("link", { name: /Play saved/ });
+  await expect(savedPlay).toHaveAttribute("href", `/play/${workId}?revision=${revisionId}`);
   let committed = "";
+  let releaseRead!: () => void;
+  let enteredRead!: () => void;
+  const readHeld = new Promise<void>(resolve => { releaseRead = resolve; });
+  const readStarted = new Promise<void>(resolve => { enteredRead = resolve; });
   let failedHeadRead = false;
   await page.route(`**/api/works/${workId}/revisions`, async route => {
     if (route.request().method() !== "POST") return route.continue();
@@ -207,20 +250,43 @@ test("Studio translates a committed-but-unread save and keeps the revision throu
     committed = (await response.json()).revisionId;
     await route.fulfill({ response });
   });
-  await page.route(`**/api/works/${workId}`, route => {
+  await page.route(`**/api/works/${workId}`, async route => {
     if (!committed || failedHeadRead) return route.continue();
     failedHeadRead = true;
+    enteredRead();
+    await readHeld;
     return route.fulfill({ status: 503, json: { error: { code: "execution_failed", message: "fixture read failure" } } });
   });
   await page.getByRole("button", { name: "Save", exact: true }).click();
+  const pendingPlay = page.getByRole("button", { name: "Play saved unavailable while confirming the current version" });
+  try {
+    await readStarted;
+    await expect(pendingPlay).toBeDisabled();
+    await expect(savedPlay).toHaveCount(0);
+  } finally {
+    releaseRead();
+  }
   await expect(page.getByText(/The save committed, but the current head could not be read/)).toBeVisible();
   expect(committed).toMatch(/^rev_/);
+  await expect(pendingPlay).toBeDisabled();
+  await expect(savedPlay).toHaveCount(0);
+  await page.getByRole("button", { name: "Versions", exact: true }).click();
+  const original = page.getByRole("listitem").filter({ hasText: "Unread head fixture" });
+  await original.getByRole("button", { name: "Inspect", exact: true }).click();
+  await expect(page.getByRole("link", { name: /Play this revision/ })).toHaveAttribute("href", `/play/${workId}?revision=${revisionId}`);
   await choosePreference(page, "Language", "zh-CN");
   await expect(page.getByText(/保存已提交，但无法读取当前版本/)).toBeVisible();
   await expect(page.getByRole("alert").filter({ hasText: committed })).toContainText("fixture read failure");
   await page.getByRole("button", { name: "重载当前版本", exact: true }).click();
   await expect(page.getByText(`已重载当前版本 ${committed}。`, { exact: true })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Committed by the server", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Committed by the server", exact: true }).first()).toBeVisible();
+  const currentPlay = page.getByRole("link", { name: "游玩已保存版本（在新标签页打开）", exact: true });
+  await expect(currentPlay).toHaveAttribute("href", `/play/${workId}?revision=${committed}`);
+  const [play] = await Promise.all([page.waitForEvent("popup"), currentPlay.click()]);
+  expect(new URL(play.url()).searchParams.get("revision")).toBe(committed);
+  await expect(play.getByRole("heading", { name: "Committed by the server", exact: true })).toBeVisible();
+  await expect(play.getByRole("region", { name: "Interactive player" })).toHaveCount(0);
+  expect(playMutations).toEqual([]);
 });
 
 test("AI Create identifies the current named resource and preserves draft text across views", async ({ page, request }) => {

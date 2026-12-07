@@ -36,8 +36,8 @@ async function readSavedHead(page: Page) {
 
 async function reopenTerminalCandidate(page: Page, status: "Applied" | "Rejected") {
   const head = await readSavedHead(page);
-  if (await page.getByRole("button", { name: "Back to proposals" }).isVisible()) {
-    await page.getByRole("button", { name: "Back to proposals" }).click();
+  if (await page.getByRole("button", { name: "Collapse review" }).isVisible()) {
+    await page.getByRole("button", { name: "Collapse review" }).click();
   }
   await page.getByRole("button", { name: /Review proposal/ }).click();
   const review = page.getByRole("region", { name: "Proposal review" });
@@ -74,7 +74,7 @@ test("creator proposes a new page; dirty guard discards before apply; preview sh
   ).toBeAttached();
   // The new page renders its scene background from the declared
   // asset key.
-  await page.getByLabel("Page").selectOption("shop");
+  await page.getByRole("region", { name: "Candidate preview" }).getByRole("combobox", { name: "Page", exact: true }).selectOption("shop");
   await expect(
     page.locator("img.lf-scene-background[src*='bookshop_v1']"),
   ).toBeVisible();
@@ -96,7 +96,12 @@ test("creator proposes a new page; dirty guard discards before apply; preview sh
   // Discard and continue: the dirty edit is dropped and the
   // proposal applies against its pinned base.
   await page.getByRole("button", { name: "Discard and continue" }).click();
-  await expect(page.getByText(/Proposal applied as revision rev_/)).toBeVisible();
+  await expect(page.getByText("Proposal applied", { exact: true })).toBeVisible();
+  await expect(page.getByText("Revision details", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "View versions" }).click();
+  await page.getByText("Revision details", { exact: true }).click();
+  await expect(page.getByText(/Head revision rev_/)).toBeVisible();
+  await page.getByRole("button", { name: "AI Create", exact: true }).click();
 
   // The applied page is now a real page of the work.
   await expect(

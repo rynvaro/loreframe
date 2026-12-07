@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createNavigation, parseRoute } from "./navigation";
+import { createNavigation, parseRoute, playPath } from "./navigation";
 import { resolveLocale } from "./locale";
 
 function browserHistory() {
@@ -49,6 +49,11 @@ describe("application route boundary", () => {
     expect(parseRoute("/studio/works/A_12")).toEqual({ kind: "work", workId: "A_12" });
     expect(parseRoute("/assets")).toEqual({ kind: "assets" });
     expect(parseRoute("/play/A_12")).toEqual({ kind: "play", workId: "A_12" });
+    expect(playPath("A_12", "rev_1")).toBe("/play/A_12?revision=rev_1");
+    expect(parseRoute("/play/A_12", "?revision=rev_1")).toEqual({ kind: "play", workId: "A_12", revisionId: "rev_1" });
+    for (const query of ["?revision=", "?revision=a%2Fb", "?revision=rev_1&revision=rev_2"]) {
+      expect(parseRoute("/play/A_12", query)).toEqual({ kind: "missing" });
+    }
     for (const malformed of ["/studio/", "/studio/drafts/a%2Fb", "/studio/drafts/abc/extra", "/studio/works/a%2Fb", "/studio/works/a/b", "/assets/missing.js", "/assets/", "/play/", "/play/a/b", "/play/a%2Fb", "/play/-a", "/play/" + "a".repeat(65)]) {
       expect(parseRoute(malformed)).toEqual({ kind: "missing" });
     }
@@ -62,7 +67,7 @@ describe("application route boundary", () => {
     const router = createNavigation(b.window);
     const detach = router.attach();
     router.navigate("/studio");
-    router.navigate("/play/abc");
+    router.navigate("/play/abc?revision=rev_2");
     b.back();
     await vi.waitFor(() => expect(router.getSnapshot()).toEqual({ kind: "studio" }));
     const approve = vi.fn<(proceed: () => void) => void>();
@@ -80,7 +85,7 @@ describe("application route boundary", () => {
     approve.mock.calls[0][0](); // Superseded approval cannot navigate.
     expect(router.getSnapshot()).toEqual({ kind: "studio" });
     approve.mock.calls[1][0]();
-    await vi.waitFor(() => expect(router.getSnapshot()).toEqual({ kind: "play", workId: "abc" }));
+    await vi.waitFor(() => expect(router.getSnapshot()).toEqual({ kind: "play", workId: "abc", revisionId: "rev_2" }));
 
     unsubscribe();
     b.back();

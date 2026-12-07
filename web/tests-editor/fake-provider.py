@@ -140,6 +140,18 @@ class Handler(BaseHTTPRequestHandler):
         elif user_text.startswith(("Where is the lighthouse?", "What is the weather?")):
             payload = text_answer("The worldbook reached the model." if "Low tide reveals a hidden door." in body
                                   else "This turn has no worldbook entry.")
+        elif user_text.startswith("fixture proposal ") and "propose_changes" in tools:
+            if last_message.get("role") == "tool":
+                payload = text_answer("The scene proposal is ready.")
+            else:
+                turn = "second" if user_text.startswith("fixture proposal second") else "first"
+                payload = tool_call_answer("propose_" + turn, "propose_changes", {"operations": [
+                    {"op": "upsert_asset", "id": "room_art", "asset": {"kind": "image", "catalogId": "bookshop_v1"}},
+                    {"op": "upsert_page", "id": turn + "_room", "page": {
+                        "title": turn.capitalize() + " Reading Room",
+                        "layout": {"kind": "scene", "backgroundAssetId": "room_art", "aspectRatio": 1.5},
+                    }},
+                ]})
         elif "candidateId" in body:
             payload = text_answer("Proposed.")
         elif "creator propose page" in body:

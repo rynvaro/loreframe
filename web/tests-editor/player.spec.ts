@@ -1,4 +1,4 @@
-import { choosePreference, openStudioWork } from "./shell-helpers";
+import { choosePreference } from "./shell-helpers";
 import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
@@ -26,11 +26,9 @@ test("plays a saved revision, navigates in the same session, and shows committed
   const saved = await edited.json();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/studio");
-  await openStudioWork(page, workId);
-  await page.getByRole("button", { name: "Versions", exact: true }).click();
-  await page.getByRole("listitem").filter({ hasText: "(head)" }).getByRole("button", { name: "Inspect" }).click();
-  await page.getByRole("button", { name: "Play this revision" }).click();
+  await page.goto(`/play/${workId}?revision=${saved.revisionId}`);
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await page.getByText("Session details", { exact: true }).click();
 
   const player = page.getByRole("region", { name: "Interactive player" });
   const session = page.getByText(/Play session .*dialogue session/);
@@ -95,15 +93,14 @@ test("dismisses removed sessions and recovers from a lost close response without
   } });
   expect(created.ok(), await created.text()).toBeTruthy();
   const { workId } = await created.json();
-  await page.goto("/studio");
-  await openStudioWork(page, workId);
-  await page.getByRole("button", { name: "Versions", exact: true }).click();
-  await page.getByRole("listitem").filter({ hasText: "(head)" }).getByRole("button", { name: "Inspect" }).click();
+  await page.goto(`/play/${workId}`);
   const player = page.getByRole("region", { name: "Interactive player" });
-  const play = page.getByRole("button", { name: "Play this revision" });
+  const play = page.getByRole("button", { name: /^(Start|Restart)$/ });
   const close = page.getByRole("button", { name: "Close play session" });
   const session = page.getByText(/Play session .*dialogue session/);
   await play.click();
+  await expect(player).toBeVisible();
+  await page.getByText("Session details", { exact: true }).click();
   await expect(session).toBeVisible();
   const first = (await session.innerText()).match(/Play session ([^;]+);/)?.[1];
   expect(first).toBeTruthy();
@@ -116,6 +113,8 @@ test("dismisses removed sessions and recovers from a lost close response without
   await expect(player).toBeHidden();
   await expect(page.getByText(/Could not close the play session/)).toHaveCount(0);
   await play.click();
+  await expect(player).toBeVisible();
+  await page.getByText("Session details", { exact: true }).click();
   await expect(session).toBeVisible();
   expect(await session.innerText()).not.toContain(first!);
 
@@ -140,11 +139,8 @@ test("does not resend a committed capacity-limited reply after a failed feed ref
   } });
   expect(created.ok(), await created.text()).toBeTruthy();
   const { workId } = await created.json();
-  await page.goto("/studio");
-  await openStudioWork(page, workId);
-  await page.getByRole("button", { name: "Versions", exact: true }).click();
-  await page.getByRole("listitem").filter({ hasText: "(head)" }).getByRole("button", { name: "Inspect" }).click();
-  await page.getByRole("button", { name: "Play this revision" }).click();
+  await page.goto(`/play/${workId}`);
+  await page.getByRole("button", { name: "Start", exact: true }).click();
   const player = page.getByRole("region", { name: "Interactive player" });
   await expect(player.getByText("Welcome.", { exact: false })).toBeVisible();
 

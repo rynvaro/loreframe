@@ -35,7 +35,6 @@ export interface HistoryPanelProps {
   /** Require save/discard before restoring (the restore pins the head). */
   onDirtyGuard: (proceed: (baseRevisionId: string) => void) => void;
   onPreviewRevision: (revisionId: string) => void;
-  onPlayRevision: (revisionId: string) => void;
   /** The generation and work are the ones captured when the restore started. */
   onRestored: (gen: number, workId: string, revisionId: string, token: object) => void;
   /** True while another head-changing operation holds the exclusive admission token. */

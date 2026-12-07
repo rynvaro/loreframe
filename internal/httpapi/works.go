@@ -2,8 +2,11 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/rynvaro/loreframe/internal/work"
 )
@@ -269,7 +272,12 @@ func (s *Server) handleWorkProposals(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, aerr)
 		return
 	}
-	props, next, err := s.svc.ListProposals(r.Context(), workID, status, limit, cursor)
+	order := r.URL.Query().Get("order")
+	if order != "" && order != "newest" {
+		s.writeError(w, invalidInput(fieldErr("order", work.CodeInvalidInput, "order must be newest when provided")))
+		return
+	}
+	props, next, err := s.svc.ListProposals(r.Context(), workID, status, limit, cursor, order == "newest")
 	if s.writeErrorOr(w, err) {
 		return
 	}
@@ -300,6 +308,13 @@ func summarizeProposal(p work.Proposal) proposalSummary {
 		Status:         string(p.Status),
 		CreatedAt:      formatTime(p.CreatedAt),
 	}
+	if p.Diff != nil {
+		sum.ChangeCount = len(p.Diff.Changes)
+		if sum.ChangeCount == 0 {
+			sum.ChangeCount = len(p.Diff.ElementOrder)
+		}
+		sum.Headline = summarizeProposalHeadline(p.Diff.Changes)
+	}
 	if p.AppliedRevisionID != "" {
 		sum.AppliedRevisionID = p.AppliedRevisionID
 	}
@@ -307,6 +322,38 @@ func summarizeProposal(p work.Proposal) proposalSummary {
 		sum.ResolvedAt = formatTime(p.ResolvedAt)
 	}
 	return sum
+}
+
+// Prefer a newly added page; otherwise name the first resource in the
+// deterministic diff. Only short display labels leave the detail view.
+func summarizeProposalHeadline(changes []work.ResourceChange) *proposalHeadline {
+	if len(changes) == 0 {
+		return nil
+	}
+	lead := changes[0]
+	for _, change := range changes {
+		if change.Kind == work.KindPage && change.Status == work.ChangeAdded {
+			lead = change
+			break
+		}
+	}
+	value := lead.After
+	if len(value) == 0 {
+		value = lead.Before
+	}
+	var labels struct{ Title, Name, Label, Alt string }
+	var label string
+	if json.Unmarshal(value, &labels) == nil {
+		for _, text := range []string{labels.Title, labels.Name, labels.Label, labels.Alt} {
+			if label = strings.TrimSpace(text); label != "" {
+				break
+			}
+		}
+	}
+	if utf8.RuneCountInString(label) > 80 {
+		label = string([]rune(label)[:80]) + "…"
+	}
+	return &proposalHeadline{Kind: lead.Kind, Status: string(lead.Status), Label: label}
 }
 
 // handleProposal serves GET /api/proposals/{id} (the exact durable

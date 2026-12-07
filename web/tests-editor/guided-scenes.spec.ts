@@ -23,10 +23,12 @@ async function selectImage(page: Page, panel: string, id: string) {
 test("guided scene uses real aspect ratios, opens a draft preview, and preserves saved history", async ({ page, request }) => {
   const { workId, revisionId } = await seed(request);
   await page.goto(`/studio/works/${workId}`);
+  await page.getByRole("button", { name: "Add page or scene", exact: true }).click();
   await page.getByRole("button", { name: "Add scene", exact: true }).click();
   await page.getByRole("region", { name: "Add scene", exact: true })
     .getByRole("button", { name: "Cancel", exact: true }).click();
   expect((await (await request.get(`/api/works/${workId}`)).json()).headRevisionId).toBe(revisionId);
+  await page.getByRole("button", { name: "Add page or scene", exact: true }).click();
   await page.getByRole("button", { name: "Add scene", exact: true }).click();
   await selectImage(page, "Add scene", "bookshop_v1");
   const canvas = page.locator(".studio-preview");
@@ -80,6 +82,7 @@ test("a late scene preview cannot replace a newer background; discarding a new s
     await held;
     await route.fulfill({ response: first });
   });
+  await page.getByRole("button", { name: "Add page or scene", exact: true }).click();
   await page.getByRole("button", { name: "Add scene", exact: true }).click();
   await selectImage(page, "Add scene", "bookshop_v1");
   try {
@@ -115,6 +118,7 @@ test("guided scene picker and canvas work on phone in Chinese and dark mode", as
   await choosePreference(page, "Language", "zh-CN");
   const workspace = page.getByRole("button", { name: "工作区", exact: true });
   if (await workspace.isVisible() && await workspace.getAttribute("aria-expanded") === "false") await workspace.click();
+  await page.getByRole("button", { name: "添加页面或场景", exact: true }).click();
   await page.getByRole("button", { name: "添加场景", exact: true }).click();
   const picker = page.getByRole("region", { name: "添加场景", exact: true });
   await picker.getByRole("searchbox").fill("parcel_v1");
@@ -135,6 +139,7 @@ test("one asset owner survives a committed upload with a lost response until exa
   await page.getByRole("button", { name: "Upload image", exact: true }).click();
   await expect(page.locator(".lf-asset-form")).toHaveCount(1);
 
+  await page.getByRole("button", { name: "Add page or scene", exact: true }).click();
   await page.getByRole("button", { name: "Add scene", exact: true }).click();
   await expect(page.locator(".lf-asset-form")).toHaveCount(0);
   const guide = page.getByRole("region", { name: "Add scene", exact: true });
@@ -171,7 +176,7 @@ test("one asset owner survives a committed upload with a lost response until exa
   try {
     await committed;
     await expect(guide.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
-    await expect(page.getByRole("button", { name: "Add scene", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Add page or scene", exact: true })).toBeDisabled();
     await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
     await page.getByRole("link", { name: "Assets", exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/studio/works/${workId}$`));

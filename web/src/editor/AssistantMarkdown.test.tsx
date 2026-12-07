@@ -5,6 +5,7 @@ import { AssistantMarkdown } from "./AssistantMarkdown";
 describe("Studio assistant Markdown", () => {
   it("renders structured writing and explicitly safe web links", () => {
     render(<AssistantMarkdown text={"# Proposal\n\n- **Add a page**\n- `library`\n\n[Design notes](https://example.com/notes)"} />);
+    expect(screen.getByRole("heading", { name: "Proposal" })).toBeVisible();
     expect(screen.getByRole("list")).toHaveTextContent("Add a page");
     expect(screen.getByText("library").tagName).toBe("CODE");
     const link = screen.getByRole("link", { name: "Design notes" });

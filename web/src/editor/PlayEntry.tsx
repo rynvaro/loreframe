@@ -12,10 +12,11 @@ export type PlayEntryProps = PlayEntryScope & {
   storyTitle?: string;
   presentation?: "public" | "studio";
   onRestart?: () => void;
+  pinned?: boolean;
 };
 
 export function PlayEntry(props: PlayEntryProps) {
-  const { client, revisionId, storyTitle, onRestart, presentation = "studio" } = props;
+  const { client, revisionId, storyTitle, onRestart, pinned, presentation = "studio" } = props;
   const { copy } = useLocale();
   const t = usePlayText();
   const statusText = props.statusText ?? (source => playStatus(t, source));
@@ -39,7 +40,7 @@ export function PlayEntry(props: PlayEntryProps) {
         </div>
         <div className="ed-actions lf-session-controls">
           {onRestart && result ? <button type="button" className="ed-button" onClick={() => {
-            if (window.confirm(t("Close this session and start a new one from the latest saved revision?"))) {
+            if (window.confirm(t(pinned ? "Close this session and start a new one from this saved revision?" : "Close this session and start a new one from the latest saved revision?"))) {
               void entry.close(message => window.confirm(statusText(message)), onRestart);
             }
           }}>{copy.restart}</button> : null}

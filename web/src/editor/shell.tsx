@@ -20,6 +20,7 @@ export interface AppShellProps {
   /** Single-column public routes fill the available shell body. */
   wide?: boolean;
   studio?: boolean;
+  viewportWorkspace?: boolean;
   navigationLabel?: string;
   sideLabel?: string;
   /** Main editing or play region. */
@@ -28,10 +29,10 @@ export interface AppShellProps {
   side?: ReactNode;
 }
 
-export function AppShell({ title, toolbar, navigation, children, side, wide, studio, navigationLabel, sideLabel }: AppShellProps) {
+export function AppShell({ title, toolbar, navigation, children, side, wide, studio, viewportWorkspace, navigationLabel, sideLabel }: AppShellProps) {
   const applicationToolbar = useApplicationToolbar();
   return (
-    <div className={studio ? "ed-shell ed-studio" : "ed-shell"}>
+    <div className={studio ? "ed-shell ed-studio" : "ed-shell"} data-viewport-workspace={viewportWorkspace || undefined}>
       {applicationToolbar
         ? toolbar && <div className="ed-toolbar lf-work-toolbar">{toolbar}</div>
         : <header className="ed-toolbar">

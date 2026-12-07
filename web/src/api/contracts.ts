@@ -199,6 +199,8 @@ export interface ValidationReport {
 }
 
 export interface ProposalSummary {
+  headline?: { kind: string; status: string; label?: string };
+  changeCount?: number;
   proposalId: string;
   workId: string;
   baseRevisionId: string;

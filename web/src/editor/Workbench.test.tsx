@@ -10,6 +10,9 @@ import { StrictMode } from "react";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { createNavigation } from "../application/navigation";
+import { SavedWorkEntry } from "../application/SavedWorkEntry";
+import { LoreFrameClient } from "../api";
 import { Workbench } from "./Workbench";
 import { PlayEntry } from "./PlayEntry";
 import { applyOperations } from "./operations";
@@ -1184,6 +1187,7 @@ describe("workbench", () => {
     await createWorkThroughUi(user);
 
     // A scene page with a button element carrying a rectangle.
+    await user.click(screen.getByRole("button", { name: "Add page or scene" }));
     await user.click(screen.getByRole("button", { name: "Add chat page" }));
     const chatGuide = within(screen.getByRole("region", { name: "Add chat page" }));
     await user.type(chatGuide.getByLabelText("Page title"), "New page");
@@ -1555,6 +1559,7 @@ describe("workbench", () => {
     // Create an action (auto-selected) and a scene page (auto-selected).
     await openAdvanced(user);
     await user.click(screen.getByRole("button", { name: "Add action" }));
+    await user.click(screen.getByRole("button", { name: "Add page or scene" }));
     await user.click(screen.getByRole("button", { name: "Add chat page" }));
     const chatGuide = within(screen.getByRole("region", { name: "Add chat page" }));
     await user.type(chatGuide.getByLabelText("Page title"), "New page");
@@ -1593,7 +1598,7 @@ describe("workbench", () => {
     async (kind) => {
       const user = userEvent.setup();
       const { backend, calls } = setupBackend();
-      render(<Workbench />);
+      const { rerender } = render(<Workbench />);
       await createWorkThroughUi(user);
       const url = kind === "creator" ? "/api/works/work_1/creator-sessions" : "/api/play-sessions";
       const original = backend.handle.bind(backend);
@@ -1619,21 +1624,22 @@ describe("workbench", () => {
           await user.click(screen.getByRole("button", { name: "Send" }));
           await waitFor(() => expect(screen.getByRole("button", { name: "Retry the same message" })).toBeInTheDocument());
         } else {
-          await user.click(screen.getByRole("button", { name: "Versions" }));
-          await user.click(screen.getByRole("button", { name: "Inspect" }));
-          await waitFor(() => expect(screen.getByRole("button", { name: "Play this revision" })).toBeInTheDocument());
-          await user.click(screen.getByRole("button", { name: "Play this revision" }));
+          rerender(<SavedWorkEntry
+            workId="work_1" revisionId={backend.works.get("work_1")!.headRevisionId}
+            client={new LoreFrameClient()} navigation={createNavigation(window)} onCleanupFailed={vi.fn()} />);
+          await user.click(await screen.findByRole("button", { name: "Start" }));
           await waitFor(() => expect(screen.getByRole("button", { name: "Retry the same request" })).toBeInTheDocument());
         }
         expect(kind === "creator" ? backend.sessionCounter : backend.playCounter).toBe(1);
-        await openWorkTools(user);
-        await user.click(screen.getByRole("button", { name: "New work" }));
-        expect(confirmation).toHaveBeenCalledWith(expect.stringContaining("idle expiry"));
-        expect(screen.getByText("The Quiet Bookshop", { selector: ".studio-work-identity h2" })).toBeInTheDocument();
-        if (kind === "play") {
+        if (kind === "creator") {
+          await openWorkTools(user);
+          await user.click(screen.getByRole("button", { name: "New work" }));
+          expect(screen.getByText("The Quiet Bookshop", { selector: ".studio-work-identity h2" })).toBeInTheDocument();
+        } else {
           await user.click(screen.getByRole("button", { name: "Close play session" }));
           expect(screen.getByRole("button", { name: "Retry the same request" })).toBeInTheDocument();
         }
+        expect(confirmation).toHaveBeenCalledWith(expect.stringContaining("idle expiry"));
         await user.click(screen.getByRole("button", {
           name: kind === "creator" ? "Retry the same message" : "Retry the same request",
         }));
@@ -1662,7 +1668,7 @@ describe("workbench", () => {
     async (kind) => {
       const user = userEvent.setup();
       const { backend, calls } = setupBackend();
-      render(<Workbench />);
+      const { rerender } = render(<Workbench />);
       await createWorkThroughUi(user);
       const url = kind === "creator" ? "/api/works/work_1/creator-sessions" : "/api/play-sessions";
       const original = backend.handle.bind(backend);
@@ -1683,10 +1689,10 @@ describe("workbench", () => {
           await user.click(screen.getByRole("button", { name: "Discard lost request" }));
           expect(screen.queryByRole("button", { name: "Retry the same message" })).not.toBeInTheDocument();
         } else {
-          await user.click(screen.getByRole("button", { name: "Versions" }));
-          await user.click(screen.getByRole("button", { name: "Inspect" }));
-          await waitFor(() => expect(screen.getByRole("button", { name: "Play this revision" })).toBeInTheDocument());
-          await user.click(screen.getByRole("button", { name: "Play this revision" }));
+          rerender(<SavedWorkEntry
+            workId="work_1" revisionId={backend.works.get("work_1")!.headRevisionId}
+            client={new LoreFrameClient()} navigation={createNavigation(window)} onCleanupFailed={vi.fn()} />);
+          await user.click(await screen.findByRole("button", { name: "Start" }));
           await waitFor(() => expect(screen.getByRole("button", { name: "Retry the same request" })).toBeInTheDocument());
           await user.click(screen.getByRole("button", { name: "Close play session" }));
           expect(screen.queryByText("Play entry")).not.toBeInTheDocument();
@@ -1705,15 +1711,15 @@ describe("workbench", () => {
   it("closes a known play session that arrives after confirmed pending departure", async () => {
     const user = userEvent.setup();
     const { backend, holdNextResponse } = setupBackend();
-    render(<Workbench />);
+    const { rerender } = render(<Workbench />);
     await createWorkThroughUi(user);
-    await user.click(screen.getByRole("button", { name: "Versions" }));
-    await user.click(screen.getByRole("button", { name: "Inspect" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Play this revision" })).toBeInTheDocument());
+    rerender(<SavedWorkEntry
+      workId="work_1" revisionId={backend.works.get("work_1")!.headRevisionId}
+      client={new LoreFrameClient()} navigation={createNavigation(window)} onCleanupFailed={vi.fn()} />);
     const held = holdNextResponse("POST", "/api/play-sessions");
     const confirmation = vi.spyOn(window, "confirm").mockReturnValue(true);
     try {
-      await user.click(screen.getByRole("button", { name: "Play this revision" }));
+      await user.click(await screen.findByRole("button", { name: "Start" }));
       await held.requested;
       await user.click(screen.getByRole("button", { name: "Close play session" }));
       expect(confirmation).toHaveBeenCalledWith(expect.stringContaining("idle expiry"));
@@ -1898,24 +1904,22 @@ describe("workbench", () => {
     );
   });
 
-  it("starts a play session from a saved revision", async () => {
+  it("links to the selected saved revision without creating a session or opening an inline player", async () => {
     const user = userEvent.setup();
-    setupBackend();
+    const { backend, calls } = setupBackend();
     render(<Workbench />);
     await createWorkThroughUi(user);
-
+    const pinned = backend.works.get("work_1")!.headRevisionId;
+    const href = `/play/work_1?revision=${pinned}`;
+    expect(screen.getByRole("link", { name: /Play saved/ })).toHaveAttribute("href", href);
     await user.click(screen.getByRole("button", { name: "Versions" }));
     await user.click(screen.getByRole("button", { name: "Inspect" }));
-    await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: "Play this revision" }),
-      ).toBeInTheDocument(),
-    );
-    await user.click(screen.getByRole("button", { name: "Play this revision" }));
-    await waitFor(() =>
-      expect(screen.getByText(/Play session play_/)).toBeInTheDocument(),
-    );
-    expect(await screen.findByRole("region", { name: "Interactive player" })).toBeInTheDocument();
+    const historical = await screen.findByRole("link", { name: /Play this revision/ });
+    expect(historical).toHaveAttribute("href", href);
+    expect(historical).toHaveAttribute("target", "_blank");
+    expect(historical).toHaveAttribute("rel", "noopener");
+    expect(calls.filter(c => c.url === "/api/play-sessions" && c.method === "POST")).toHaveLength(0);
+    expect(screen.queryByRole("region", { name: "Interactive player" })).not.toBeInTheDocument();
   });
 
   it("freezes editing while an apply is pending instead of letting edits land on the old head", async () => {
@@ -2227,7 +2231,7 @@ describe("workbench", () => {
     // the panel or opening another proposal is blocked, so the only
     // retry handle cannot be unmounted away.
     expect(
-      screen.getByRole("button", { name: "Back to proposals" }),
+      screen.getByRole("button", { name: "Collapse review" }),
     ).toBeDisabled();
     expect(
       within(screen.getByTestId("proposal-prop_2")).getByRole("button", { name: /Review proposal/ }),
@@ -2299,7 +2303,7 @@ describe("workbench", () => {
     await user.click(screen.getByRole("button", { name: "AI Create" }));
     await user.click(screen.getByRole("button", { name: "Apply proposal" }));
     expect(
-      screen.getByRole("button", { name: "Back to proposals" }),
+      screen.getByRole("button", { name: "Collapse review" }),
     ).toBeDisabled();
     expect(
       within(screen.getByTestId("proposal-prop_2")).getByRole("button", { name: /Review proposal/ }),
@@ -2342,23 +2346,23 @@ describe("workbench", () => {
 
       if (selectionSource === "manual") {
         await propose();
-        await waitFor(() =>
-          expect(screen.getByText(/Proposal prop_2 — status/)).toBeInTheDocument(),
-        );
+        await screen.findByTestId("proposal-prop_2");
         await user.click(within(screen.getByTestId("proposal-prop_1")).getByRole("button", { name: /Review proposal/ }));
         await waitFor(() =>
           expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument(),
         );
       }
 
-      const held = holdNextRead("/api/proposals/prop_2");
+      const held = selectionSource === "manual" ? holdNextRead("/api/proposals/prop_2") : null;
       try {
         if (selectionSource === "manual") {
           await user.click(within(screen.getByTestId("proposal-prop_2")).getByRole("button", { name: /Review proposal/ }));
+          await held!.requested;
         } else {
           await propose();
+          await screen.findByTestId("proposal-prop_2");
+          expect(calls.some(call => call.url === "/api/proposals/prop_2")).toBe(false);
         }
-        await held.requested;
         expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument();
 
         backend.applyTransportFailures = 1;
@@ -2371,8 +2375,8 @@ describe("workbench", () => {
         // The earlier P2 read is now stale, despite being the most recent
         // selection request before P1 acquired the exclusive token.
         await act(async () => {
-          held.release();
-          await held.returned;
+          held?.release();
+          await held?.returned;
         });
         expect(screen.getByText(/Proposal prop_1 — status/)).toBeInTheDocument();
         expect(screen.queryByText(/Proposal prop_2 — status/)).not.toBeInTheDocument();
@@ -2388,7 +2392,7 @@ describe("workbench", () => {
         expect(decisions[0].url).toBe("/api/proposals/prop_1/apply");
         expect(decisions[1]).toEqual(decisions[0]);
       } finally {
-        held.release();
+        held?.release();
       }
     },
   );
@@ -2406,14 +2410,15 @@ describe("workbench", () => {
       await user.click(screen.getByRole("button", { name: "AI Create" }));
       await user.click(screen.getByRole("button", { name: "Send" }));
       await waitFor(() =>
-        expect(screen.getByText(new RegExp("Proposal " + id + " — status"))).toBeInTheDocument(),
+        expect(screen.getByTestId("proposal-" + id)).toBeInTheDocument(),
       );
     }
+    await screen.findByText(/Proposal prop_1 — status/);
     const held = holdNextRead("/api/proposals/prop_1");
     try {
       await user.click(within(screen.getByTestId("proposal-prop_1")).getByRole("button", { name: /Review proposal/ }));
       await held.requested;
-      await user.click(screen.getByRole("button", { name: "Back to proposals" }));
+      await user.click(screen.getByRole("button", { name: "Collapse review" }));
       expect(screen.queryByText("Proposal review")).not.toBeInTheDocument();
       await act(async () => {
         held.release();
@@ -2851,7 +2856,9 @@ describe("workbench", () => {
         expect(screen.getByText(/Head sync required/)).toBeInTheDocument(),
       );
       expect(backend.works.get("work_1")?.headRevisionId).toBe("rev_3");
-      expect(screen.getByText(/Last loaded revision rev_2/)).toBeInTheDocument();
+      if (operation !== "restore") await user.click(screen.getByRole("button", { name: "Versions" }));
+      await user.click(screen.getByText("Revision details", { exact: true }));
+      expect(screen.getByText(/Last loaded revision rev_2/)).toBeVisible();
       expect(screen.getByLabelText("Title")).toBeDisabled();
       expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
       await user.click(screen.getByRole("button", { name: "AI Create" }));
@@ -2877,7 +2884,11 @@ describe("workbench", () => {
       await waitFor(() =>
         expect(screen.queryByText(/Head sync required/)).not.toBeInTheDocument(),
       );
-      expect(screen.getByText(/Head revision rev_3/)).toBeInTheDocument();
+      expect(screen.queryByText("Revision details")).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Versions" }));
+      await user.click(screen.getByText("Revision details", { exact: true }));
+      expect(screen.getByText(/Head revision rev_3/)).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "AI Create" }));
       expect(screen.queryByText(/Committed revision .* is saved/)).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /Reload head/ })).not.toBeInTheDocument();
       expect(screen.getByLabelText("Title")).toBeEnabled();
