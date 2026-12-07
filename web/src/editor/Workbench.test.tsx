@@ -1187,6 +1187,7 @@ describe("workbench", () => {
     await createWorkThroughUi(user);
 
     // A scene page with a button element carrying a rectangle.
+    await user.click(screen.getByRole("button", { name: "Add page or scene" }));
     await user.click(screen.getByRole("button", { name: "Add chat page" }));
     const chatGuide = within(screen.getByRole("region", { name: "Add chat page" }));
     await user.type(chatGuide.getByLabelText("Page title"), "New page");
@@ -1558,6 +1559,7 @@ describe("workbench", () => {
     // Create an action (auto-selected) and a scene page (auto-selected).
     await openAdvanced(user);
     await user.click(screen.getByRole("button", { name: "Add action" }));
+    await user.click(screen.getByRole("button", { name: "Add page or scene" }));
     await user.click(screen.getByRole("button", { name: "Add chat page" }));
     const chatGuide = within(screen.getByRole("region", { name: "Add chat page" }));
     await user.type(chatGuide.getByLabelText("Page title"), "New page");
@@ -2854,7 +2856,9 @@ describe("workbench", () => {
         expect(screen.getByText(/Head sync required/)).toBeInTheDocument(),
       );
       expect(backend.works.get("work_1")?.headRevisionId).toBe("rev_3");
-      expect(screen.getByText(/Last loaded revision rev_2/)).toBeInTheDocument();
+      if (operation !== "restore") await user.click(screen.getByRole("button", { name: "Versions" }));
+      await user.click(screen.getByText("Revision details", { exact: true }));
+      expect(screen.getByText(/Last loaded revision rev_2/)).toBeVisible();
       expect(screen.getByLabelText("Title")).toBeDisabled();
       expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
       await user.click(screen.getByRole("button", { name: "AI Create" }));
@@ -2880,7 +2884,11 @@ describe("workbench", () => {
       await waitFor(() =>
         expect(screen.queryByText(/Head sync required/)).not.toBeInTheDocument(),
       );
-      expect(screen.getByText(/Head revision rev_3/)).toBeInTheDocument();
+      expect(screen.queryByText("Revision details")).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Versions" }));
+      await user.click(screen.getByText("Revision details", { exact: true }));
+      expect(screen.getByText(/Head revision rev_3/)).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "AI Create" }));
       expect(screen.queryByText(/Committed revision .* is saved/)).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /Reload head/ })).not.toBeInTheDocument();
       expect(screen.getByLabelText("Title")).toBeEnabled();

@@ -38,6 +38,7 @@ test("composes chat, scene image, text and four interaction choices in the draft
   const baseline = (await seeded.json()).revisionId;
   const before = async () => (await (await request.get(url)).json()).headRevisionId;
   await page.goto("/studio/works/" + workId);
+  await button(page, "Add page or scene").click();
   await button(page, "Add chat page").click();
   const chat = guide(page, "Add chat page");
   await chat.getByLabel("Page title").fill("A later conversation");
@@ -55,6 +56,7 @@ test("composes chat, scene image, text and four interaction choices in the draft
   expect(await before()).toBe(baseline);
   await button(page, "Add image").click();
   await chooseImage(page, "Add image", "bookshop_v1");
+  await button(page, "Add page or scene").click();
   await button(page, "Add scene").click();
   await chooseImage(page, "Add scene", "bookshop_v1");
   await button(page, "Add image").click();
@@ -120,6 +122,7 @@ test("server geometry error links to the exact element and preserves the author�
   } });
   const { workId, revisionId } = await response.json();
   await page.goto("/studio/works/" + workId);
+  await button(page, "Add page or scene").click();
   await button(page, "Add scene").click();
   await chooseImage(page, "Add scene", "bookshop_v1");
   await page.getByRole("button", { name: "Add text to New scene" }).click();
@@ -154,6 +157,7 @@ test("phone guide keyboard entry keeps its Chinese title through a theme change"
   await choosePreference(page, "Language", "zh-CN");
   const workspace = button(page, "工作区");
   if (await workspace.isVisible() && await workspace.getAttribute("aria-expanded") === "false") await workspace.click();
+  await button(page, "添加页面或场景").press("Enter");
   await button(page, "添加聊天页").press("Enter");
   const panel = guide(page, "添加聊天页");
   await expect(panel).toBeFocused();
@@ -173,12 +177,13 @@ test("an unfinished guide on a clean story survives opening saved play and decli
   const { workId, revisionId } = await response.json();
   const path = "/studio/works/" + workId;
   await page.goto(path);
+  await button(page, "Add page or scene").click();
   await button(page, "Add chat page").click();
   const chat = guide(page, "Add chat page");
   await chat.getByLabel("Page title").fill("Unsubmitted chat");
   await expect(button(page, "Messages")).toBeDisabled();
   await expect(button(page, "Versions")).toBeDisabled();
-  await expect(button(page, "Add scene")).toBeDisabled();
+  await expect(button(page, "Add page or scene")).toBeDisabled();
   expect(await page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })))).toBeTruthy();
 
   const prompt = page.getByRole("alertdialog");

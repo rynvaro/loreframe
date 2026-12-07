@@ -10,7 +10,6 @@ type Status = Pick<EditorSnapshot,
 
 interface RevisionStatusProps extends Status {
   head: RevisionDetail;
-  operationCount: number;
   cleanupFailure: CleanupFailure | null;
   abandonArmed: boolean;
   onSetAbandonArmed: (armed: boolean) => void;
@@ -22,22 +21,13 @@ interface RevisionStatusProps extends Status {
 }
 
 export function RevisionStatus({
-  head, operationCount, recovery, bufferBase, notice, error, inspectedHead, committedRevisionId,
+  head, recovery, bufferBase, notice, error, inspectedHead, committedRevisionId,
   staleHead, busy, formInvalid, cleanupFailure, abandonArmed, onSetAbandonArmed, onRetryRecovery,
   onAbandonRecovery, onRetryCleanup, onReload, children,
 }: RevisionStatusProps) {
   const t = useStudioText();
   return (
     <div className="studio-revision-notices">
-      <details className="studio-diagnostics">
-      <summary>{t("Revision details")}</summary>
-      <p className="ed-status">
-        {recovery.kind === "sync-required" ? t("Last loaded revision") : t("Head revision")} {head.revisionId} ({t(head.source)});{" "}
-        {operationCount} {" " + t("buffered operation(s).")}{operationCount > 0 && bufferBase && bufferBase !== head.revisionId
-          ? " " + t("Buffer is based on {id}; the head has advanced.", { id: bufferBase })
-          : ""}
-      </p>
-      </details>
       {notice ? (
         <p className="ed-status ed-status-success" role="status">
           {studioStatus(t, notice)}
@@ -128,6 +118,22 @@ export function RevisionStatus({
       ) : null}
       {children}
     </div>
+  );
+}
+
+export function RevisionDetails({ head, operationCount, bufferBase, recovery }: Pick<RevisionStatusProps,
+  "head" | "bufferBase" | "recovery"> & { operationCount: number }) {
+  const t = useStudioText();
+  return (
+    <details className="studio-diagnostics">
+      <summary>{t("Revision details")}</summary>
+      <p className="ed-status">
+        {recovery.kind === "sync-required" ? t("Last loaded revision") : t("Head revision")} {head.revisionId} ({t(head.source)});{" "}
+        {operationCount} {" " + t("buffered operation(s).")}{operationCount > 0 && bufferBase && bufferBase !== head.revisionId
+          ? " " + t("Buffer is based on {id}; the head has advanced.", { id: bufferBase })
+          : ""}
+      </p>
+    </details>
   );
 }
 

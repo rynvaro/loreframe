@@ -175,6 +175,7 @@ test("a generated image can be selected as a guided scene background and explici
   expect(made.ok(), await made.text()).toBeTruthy();
   const { workId, revisionId } = await made.json();
   await page.goto(`/studio/works/${workId}`);
+  await page.getByRole("button", { name: "Add page or scene", exact: true }).click();
   await page.getByRole("button", { name: "Add scene", exact: true }).click();
   const guide = page.getByRole("region", { name: "Add scene", exact: true });
   await guide.getByRole("button", { name: "Generate SVG", exact: true }).click();

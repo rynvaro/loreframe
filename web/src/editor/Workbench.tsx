@@ -56,7 +56,7 @@ import { selectionKey, contextualSelectionLabel } from "./resource-selection";
 import { WorkbenchToolbar } from "./presentation/WorkbenchToolbar";
 import { WorkList, WorkOpening } from "./presentation/WorkList";
 import { ProposalList } from "./presentation/ProposalList";
-import { RevisionStatus, DraftConfirmation } from "./presentation/RevisionStatus";
+import { RevisionStatus, RevisionDetails, DraftConfirmation } from "./presentation/RevisionStatus";
 import { ResourceInspector } from "./presentation/ResourceInspector";
 import { PreviewSource } from "./presentation/PreviewSource";
 import { PreviewPane, type PreviewChoice } from "./PreviewPane";
@@ -143,6 +143,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
     if (guide) guideRef.current?.focus();
   }, [guide]);
   const [railExpanded, setRailExpanded] = useState(true);
+  const [phoneProposalPaneOpen, setPhoneProposalPaneOpen] = useState(false);
   const historyRegion = useRef<HTMLDivElement>(null);
   const proposalReviewRegion = useRef<HTMLDivElement>(null);
   const previewRegion = useRef<HTMLDivElement>(null);
@@ -273,6 +274,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
 
   const resetEntryPresentation = useCallback(() => {
     setView("create");
+    setPhoneProposalPaneOpen(false);
     setVersionPreview(null);
     setWorkspacePreviewSource(null);
     closeGuide();
@@ -498,6 +500,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
   const reviewBlocked = busy || recovery.kind === "unknown";
   const revealProposal = async (proposalId: string, target: "review" | "preview") => {
     if (!await openProposal(proposalId)) return;
+    if (target === "preview") setPhoneProposalPaneOpen(true);
     requestAnimationFrame(() => {
       if (!openWorkId || !isCurrent(workGen, openWorkId) ||
         coordinator.getSnapshot().selectedProposal?.proposalId !== proposalId) return;
@@ -560,6 +563,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
                   }}
                   onPreview={(proposalId) => {
                     setPreviewChoice({ kind: "proposal", proposalId });
+                    setPhoneProposalPaneOpen(true);
                     if (window.matchMedia?.("(max-width: 65rem)").matches) {
                       requestAnimationFrame(() => jumpTo(previewRegion.current));
                     }
@@ -686,10 +690,16 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
             />
   ) : null;
 
+  // Only acknowledged applies get a compact receipt. Keep head advances,
+  // recovery and validation messages in the ordinary status surface.
+  const appliedNotice = recovery.kind === "none" && notice && /^Proposal applied as revision \S+\.$/.test(notice)
+    ? notice : null;
+
   return (
     <AppShell
       title="LoreFrame"
       studio
+      viewportWorkspace={view === "create" && !!head && !!workingDefinition && !showCreate && !activeGuide && !draftProblems.length}
       wide={!head || !workingDefinition}
       navigationLabel={t("Story structure")}
       toolbar={
@@ -710,7 +720,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
                switchWorkspaceView("preview");
              }
            }}
-          viewBlocked={assetLocked || guideHasInput} versionsActive={view === "versions"}
+          viewBlocked={assetLocked || guideHasInput} versionsActive={view === "versions"} appliedNotice={appliedNotice}
           onDiscard={() => {
             if (pendingGuideRef.current !== null) return;
             setConfirm({
@@ -733,7 +743,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
                 disabled={assetLocked || guideHasInput} onClick={() => switchWorkspaceView("create")}><Sparkles size={16} aria-hidden /> {t("AI Create")}</button>
               <fieldset disabled={editsBlocked || assetLocked || guideHasInput} className="ed-freeze">
                 <ResourceNav
-                  definition={workingDefinition} selection={view === "edit" ? selection : null}
+                  key={workGen} definition={workingDefinition} selection={view === "edit" ? selection : null}
                   onSelect={selectWorkspaceResource} onAdd={addWorkspaceResource}
                   onAddScene={() => openGuide("scene")}
                   onAddChat={() => openGuide("chat")}
@@ -778,8 +788,8 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
       ) : (
         <>
           <RevisionStatus
-            head={head} operationCount={buffer.length} bufferBase={bufferBase}
-            notice={notice} error={error} inspectedHead={inspectedHead}
+            head={head} bufferBase={bufferBase}
+            notice={appliedNotice ? null : notice} error={error} inspectedHead={inspectedHead}
             recovery={recovery} busy={busy || assetLocked || guideHasInput} formInvalid={formInvalid} staleHead={staleHead}
             committedRevisionId={committedRevisionId} cleanupFailure={cleanupFailure}
             abandonArmed={abandonArmed} onSetAbandonArmed={setAbandonArmed}
@@ -860,7 +870,15 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
           <div className="studio-conversation" hidden={view !== "create"}>
             {assistantPanel}
           </div>
-          <div className="studio-preview-column">
+          {view === "create" && <button type="button" className="ed-button studio-proposal-pane-toggle"
+            aria-controls="studio-proposal-pane" aria-expanded={phoneProposalPaneOpen}
+            onClick={() => setPhoneProposalPaneOpen(open => !open)}>
+            <Image size={16} aria-hidden /> {t("Preview and proposal history")}
+          </button>}
+          <div className="studio-preview-column" id="studio-proposal-pane" data-phone-open={phoneProposalPaneOpen}
+            role={view === "create" ? "region" : undefined}
+            aria-label={view === "create" ? t("Preview and proposal history") : undefined}
+            tabIndex={view === "create" ? 0 : undefined}>
           {view === "create" && !showCanvas && <aside className="ed-panel studio-workspace-empty studio-review"
             aria-label={t("Candidate preview")} ref={previewRegion} tabIndex={-1}>
             <Image size={26} aria-hidden />
@@ -931,6 +949,10 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
           </div>
 
           <div ref={historyRegion} tabIndex={-1} className="studio-section studio-history" hidden={view !== "versions"}>
+            {view === "versions" && <div className="ed-panel studio-version-diagnostics">
+              {appliedNotice && <p className="ed-status ed-status-success">{studioStatus(t, appliedNotice)}</p>}
+              <RevisionDetails head={head} operationCount={buffer.length} bufferBase={bufferBase} recovery={recovery} />
+            </div>}
             <HistoryPanel
               key={workGen}
               client={client}

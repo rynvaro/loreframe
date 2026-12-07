@@ -49,6 +49,11 @@ for (const [width, height, locale, theme] of [
       if (width === 390) await workspace.click();
     };
 
+    if (width === 390) {
+      const proposalPane = page.getByRole("button", { name: zh ? "预览和提案历史" : "Preview and proposal history", exact: true });
+      await expect(proposalPane).toHaveAttribute("aria-expanded", "false");
+      await expect(page.getByRole("region", { name: zh ? "提案历史" : "Proposal history", exact: true })).toBeHidden();
+    }
     await page.getByLabel(zh ? "发给创作助手的消息" : "Message to the creator").fill("creator propose page: add a quiet shop");
     await page.getByRole("button", { name: zh ? "发送" : "Send", exact: true }).click();
     await page.getByRole("button", { name: zh ? "预览提案" : "Preview candidate", exact: true }).click();
@@ -169,9 +174,36 @@ test("keeps each proposal with its reply and the newest history below the unchan
     character: { name: "Mira", persona: "Host." },
   } });
   expect(created.ok(), await created.text()).toBeTruthy();
-  const { workId, revisionId } = await created.json();
-  await page.setViewportSize({ width: 1440, height: 900 });
+  const { workId, revisionId: initial } = await created.json();
+  const expanded = await request.post(`/api/works/${workId}/revisions`, { data: {
+    requestId: randomUUID(), baseRevisionId: initial,
+    operations: Array.from({ length: 24 }, (_, n) => ({
+      op: "upsert_character", id: `cast_${n}`, character: { name: `Character ${n}`, persona: "Cast member." },
+    })),
+  } });
+  expect(expanded.ok(), await expanded.text()).toBeTruthy();
+  const { revisionId } = await expanded.json();
+  await page.setViewportSize({ width: 1440, height: 760 });
   await page.goto(`/studio/works/${workId}`);
+  const tree = page.getByRole("button", { name: "Story structure", exact: true });
+  const characters = page.getByRole("button", { name: "Characters", exact: true });
+  const firstCharacter = page.getByRole("button", { name: "Character 0", exact: true });
+  await tree.click();
+  await expect(tree).toHaveAttribute("aria-expanded", "false");
+  await expect(characters).toBeHidden();
+  await tree.press("Enter");
+  await characters.click();
+  await expect(firstCharacter).toBeHidden();
+  const add = page.getByRole("button", { name: "Add character", exact: true });
+  await add.hover();
+  await expect(add.locator("+ .studio-resource-tip")).toBeVisible();
+  await characters.press("Enter");
+  await expect(firstCharacter).toBeVisible();
+  const rail = page.locator(".studio-rail .ed-freeze");
+  await firstCharacter.hover();
+  await page.mouse.wheel(0, 320);
+  await expect.poll(() => rail.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
   const longTail = "Only the expanded reply shows this last sentence.";
   await page.route("**/api/creator-sessions/*/messages", async route => {
     const response = await route.fetch();
@@ -196,6 +228,11 @@ test("keeps each proposal with its reply and the newest history below the unchan
   await expect(firstReply.getByText(longTail)).toBeHidden();
   await firstReply.getByText("Expand full reply", { exact: true }).click();
   await expect(firstReply.getByText(longTail)).toBeVisible();
+  await log.evaluate(el => { el.scrollTop = 0; });
+  await log.hover({ position: { x: 12, y: 100 } });
+  await page.mouse.wheel(0, 360);
+  await expect.poll(() => log.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
   await firstReply.getByText("Collapse reply", { exact: true }).click();
   await expect(firstReply.getByText(longTail)).toBeHidden();
   const review = log.getByRole("region", { name: "Proposal review" });
@@ -225,13 +262,13 @@ test("keeps each proposal with its reply and the newest history below the unchan
   await choosePreference(page, "Appearance:", "light");
   await page.evaluate(() => window.scrollTo(0, 0));
   const dock = await page.locator(".studio-compose-dock").boundingBox();
-  expect(dock!.y + dock!.height).toBeLessThanOrEqual(900);
+  expect(dock!.y + dock!.height).toBeLessThanOrEqual(760);
 
   const second = await send("fixture proposal second");
   expect(second.proposalId).toBeTruthy();
   expect(second.proposalId).not.toBe(first.proposalId);
   const newCard = log.getByTestId(`chat-proposal-${second.proposalId}`);
-  const history = page.getByRole("region", { name: "Proposal history" });
+  const history = page.getByRole("region", { name: "Proposal history", exact: true });
   await expect(history.getByRole("listitem").first()).toHaveAttribute("data-testid", `proposal-${second.proposalId}`);
   await expect(history.getByTestId(`proposal-${first.proposalId}`)).toHaveAttribute("data-selected", "true");
   await expect(newCard).toContainText("Second Reading Room");
@@ -249,6 +286,14 @@ test("keeps each proposal with its reply and the newest history below the unchan
   const canvasBounds = await canvas.boundingBox();
   const historyBounds = await history.boundingBox();
   expect(historyBounds!.y).toBeGreaterThan(canvasBounds!.y + canvasBounds!.height);
+  const right = page.getByRole("region", { name: "Preview and proposal history", exact: true });
+  const dockY = (await page.locator(".studio-compose-dock").boundingBox())!.y;
+  await right.hover({ position: { x: 16, y: 120 } });
+  await page.mouse.wheel(0, 450);
+  await expect.poll(() => right.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  expect((await page.locator(".studio-compose-dock").boundingBox())!.y).toBeCloseTo(dockY, 0);
+
   await oldCard.getByRole("button", { name: "Review changes" }).click();
   await expect(history.getByTestId(`proposal-${first.proposalId}`)).toHaveAttribute("data-selected", "true");
   await review.getByRole("button", { name: "Reject proposal" }).click();

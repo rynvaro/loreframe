@@ -1,5 +1,6 @@
 import { ArrowLeft, ExternalLink, History, Save } from "lucide-react";
-import { useStudioText } from "../studio-copy";
+import { useEffect, useState } from "react";
+import { studioStatus, useStudioText } from "../studio-copy";
 import type { WorkSummary } from "../../api";
 
 interface ToolbarProps {
@@ -23,6 +24,27 @@ interface ToolbarProps {
   onPreview: () => void;
   viewBlocked: boolean;
   versionsActive: boolean;
+  appliedNotice: string | null;
+}
+
+function AppliedNotice({ receipt, onHistory, disabled }: { receipt: string; onHistory: () => void; disabled: boolean }) {
+  const t = useStudioText();
+  const [visible, setVisible] = useState(true);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  useEffect(() => {
+    if (hovered || focused) return;
+    const timer = window.setTimeout(() => setVisible(false), 9000);
+    return () => window.clearTimeout(timer);
+  }, [hovered, focused]);
+  if (!visible) return null;
+  return <div className="studio-applied-notice" onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
+    <span role="status" className="studio-visually-hidden">{studioStatus(t, receipt)}</span>
+    <span aria-hidden>{t("Proposal applied")}</span>
+    <button type="button" className="ed-button" disabled={disabled}
+      onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+      onClick={onHistory}>{t("View versions")}</button>
+  </div>;
 }
 
 export function WorkbenchToolbar(props: ToolbarProps) {
@@ -70,5 +92,7 @@ export function WorkbenchToolbar(props: ToolbarProps) {
         </div>
       </details>
     </div>
+    {props.appliedNotice && !versionsActive && <AppliedNotice key={props.appliedNotice}
+      receipt={props.appliedNotice} onHistory={onHistory} disabled={viewBlocked} />}
   </div>;
 }
