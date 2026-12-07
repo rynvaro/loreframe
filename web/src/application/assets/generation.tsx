@@ -15,7 +15,7 @@ type Draft = {
     metadata: { name: string; role: string; category?: string; style?: string; description?: string; tags?: string[]; aliases?: string[] };
   };
 };
-type Operation = { id: string; request?: FrozenRequest };
+type Operation = { id: string; request?: FrozenRequest; draft?: Draft };
 type View = "active" | "pending" | "inactive" | "unknown" | "missing" | "cancelled" | "refused";
 type Refusal = "invalid" | "unavailable" | "quota" | "busy" | "libraryFull" | "historyFull" | "conflict" | "tooLong" | "thinkingUnsupported";
 const refusalCodes: Partial<Record<string, Refusal>> = {
@@ -210,7 +210,7 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
   function begin(draft: Draft) {
     if (current.current || canStart?.() === false) return;
     const id = newRequestId();
-    const op = { id, request: freezeJson("POST", generations, id, { generationOperationId: id, ...draft }) };
+    const op = { id, draft, request: freezeJson("POST", generations, id, { generationOperationId: id, ...draft }) };
     current.current = op;
     setOperation(op);
     setReview(null);
@@ -295,6 +295,10 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
   };
   const canReset = !posting && !checking && view !== "active" && view !== "pending" && view !== "inactive" && view !== "unknown";
   const target = workId ? `${copy.story}${storyTitle ? ` (${storyTitle})` : ""}` : copy.local;
+  const confirmed = review ?? operation?.draft;
+  const dimensions = confirmed?.constraints;
+  const shape = dimensions && (dimensions.width === dimensions.height ? copy.square
+    : dimensions.width > dimensions.height ? copy.landscape : copy.portrait);
   return <section className="ed-panel lf-asset-form" aria-label={copy.generate}>
     {!operation && <form className="lf-generation-form" noValidate onSubmit={prepare} hidden={!!review} onChange={event => {
       const edited = formProblems.find(problem => event.target === event.currentTarget.elements.namedItem(problem.field));
@@ -339,49 +343,67 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
       {refusal && <p role="alert">{copy[refusal]}</p>}
       <button className="lf-product-button lf-product-primary" type="submit">{copy.review}</button>
     </form>}
-    {review && <div ref={reviewRegion} tabIndex={-1} className="lf-generation-review">
-      <h3>{review.constraints.metadata.name} · {review.constraints.width} × {review.constraints.height}</h3>
-      <p>{copy.destination}: <strong>{target}</strong></p>
-      <p>{fields[review.constraints.metadata.role as keyof typeof fields]}</p>
-      <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{review.brief}</p>
-      {review.constraints.anchorNames.length > 0
-        ? <p><strong>{copy.reviewMarks}:</strong> <span>{review.constraints.anchorNames.join(", ")}</span></p>
-        : <p className="ed-status">{copy.noMarks}</p>}
-      <p>{review.disableThinking ? copy.thinkingDisabled : copy.thinkingDefault}</p>
-      <p>{copy.consent}</p>
-      <div className="lf-library-actions">
-        <button type="button" className="lf-product-button lf-product-primary" onClick={() => begin(review)}>{copy.confirm}</button>
-        <button type="button" className="lf-product-button" onClick={() => editReview(false)}>{copy.back}</button>
-        <button type="button" className="lf-product-button" onClick={() => editReview(true)}>{copy.editSettings}</button>
-      </div>
-    </div>}
-    {operation && <div>
-      <p>{copy.reference}: <code>{operation.id}</code></p>
-      {view && view !== "refused" && <p className="lf-generation-status" role={view === "unknown" ? "alert" : "status"}>
-        {(view === "active" || view === "pending") &&
-          <LoaderCircle className="lf-generation-spinner" aria-hidden="true" size={18} />}
-        {view === "inactive" && retryExhausted ? copy.exhausted : copy[view]}
-      </p>}
-      {view === "inactive" && failure && <p className="ed-status">{copy.failures[failure]}</p>}
-      {refusal && <p role="alert">{copy[refusal]}</p>}
-      <div className="lf-library-actions">
-        {current.current && <>
-          <button type="button" className="lf-product-button" disabled={checking}
-            onClick={() => void recover(operation, false)}>{copy.status}</button>
-          <button type="button" className="lf-product-button" disabled={checking}
-            onClick={() => void recover(operation, true)}>{copy.cancel}</button>
-          {operation.request && !retryExhausted && (view === "inactive" || view === "missing") &&
-            <button type="button" className="lf-product-button" disabled={checking || posting}
-              onClick={() => void start(operation)}>{copy.retry}</button>}
-        </>}
-        {canReset && <button type="button" className="lf-product-button" onClick={() => {
-          current.current = null; setOperation(null); setView(null); setRefusal(null); setRetryExhausted(false); setFailure(null);
-          if (view !== "refused") {
-            setBrief(""); setThinking(true); setOverrides({});
-          }
-          setFormProblems([]); lock(false);
-        }}>{view === "refused" ? copy.back : copy.other}</button>}
-      </div>
+    {(review || operation) && <div ref={reviewRegion} tabIndex={-1} className="lf-generation-review">
+      <header className="lf-generation-review-head">
+        <p>{review ? copy.reviewTitle : copy.runTitle}</p>
+        {dimensions && <h3>{dimensions.metadata.name}</h3>}
+      </header>
+      {confirmed && dimensions && <div className="lf-generation-review-grid">
+        <div className="lf-generation-review-brief">
+          <h4>{copy.brief}</h4>
+          <p>{confirmed.brief}</p>
+        </div>
+        <div className="lf-generation-review-spec">
+          <h4>{copy.summary}</h4>
+          <dl>
+            <div><dt>{copy.destination}</dt><dd>{target}</dd></div>
+            <div><dt>{copy.canvas}</dt><dd>{dimensions.width} × {dimensions.height} · {shape}</dd></div>
+            <div><dt>{copy.assetType}</dt><dd>{fields[dimensions.metadata.role as keyof typeof fields]}</dd></div>
+            <div><dt>{copy.thinkingLabel}</dt><dd>{confirmed.disableThinking ? copy.thinkingDisabled : copy.thinkingDefault}</dd></div>
+            {dimensions.anchorNames.length > 0 && <div>
+              <dt>{copy.reviewMarks}</dt><dd>{dimensions.anchorNames.join(", ")}</dd>
+            </div>}
+          </dl>
+        </div>
+      </div>}
+      {review && <footer className="lf-generation-review-footer">
+        <p>{copy.consent}</p>
+        <div className="lf-generation-review-actions">
+          <div className="lf-library-actions">
+            <button type="button" className="lf-product-button" onClick={() => editReview(false)}>{copy.back}</button>
+            <button type="button" className="lf-product-button" onClick={() => editReview(true)}>{copy.editSettings}</button>
+          </div>
+          <button type="button" className="lf-product-button lf-product-primary" onClick={() => begin(review)}>{copy.confirm}</button>
+        </div>
+      </footer>}
+      {operation && <footer className="lf-generation-review-footer">
+        {view && view !== "refused" && <p className="lf-generation-status" role={view === "unknown" ? "alert" : "status"}>
+          {(view === "active" || view === "pending") &&
+            <LoaderCircle className="lf-generation-spinner" aria-hidden="true" size={18} />}
+          {view === "inactive" && retryExhausted ? copy.exhausted : copy[view]}
+        </p>}
+        {view === "inactive" && failure && <p className="ed-status">{copy.failures[failure]}</p>}
+        {refusal && <p role="alert">{copy[refusal]}</p>}
+        <div className="lf-library-actions">
+          {current.current && <>
+            <button type="button" className="lf-product-button" disabled={checking}
+              onClick={() => void recover(operation, false)}>{copy.status}</button>
+            <button type="button" className="lf-product-button" disabled={checking}
+              onClick={() => void recover(operation, true)}>{copy.cancel}</button>
+            {operation.request && !retryExhausted && (view === "inactive" || view === "missing") &&
+              <button type="button" className="lf-product-button" disabled={checking || posting}
+                onClick={() => void start(operation)}>{copy.retry}</button>}
+          </>}
+          {canReset && <button type="button" className="lf-product-button" onClick={() => {
+            current.current = null; setOperation(null); setView(null); setRefusal(null); setRetryExhausted(false); setFailure(null);
+            if (view !== "refused") {
+              setBrief(""); setThinking(true); setOverrides({});
+            }
+            setFormProblems([]); lock(false);
+          }}>{view === "refused" ? copy.back : copy.other}</button>}
+        </div>
+        <p className="lf-generation-reference">{copy.reference}: <code>{operation.id}</code></p>
+      </footer>}
     </div>}
     {!operation && !review && <details className="lf-generation-advanced">
       <summary>{copy.recoverySettings}</summary>

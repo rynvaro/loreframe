@@ -11,6 +11,7 @@ test("marks an uploaded object, retries a lost result, and plays the same Shared
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/assets");
   await page.getByRole("button", { name: "Shared library" }).click();
+  await page.getByRole("button", { name: "Add asset", exact: true }).click();
   await page.getByRole("button", { name: "Upload image" }).click();
   const png = await page.evaluate(() => {
     const canvas = document.createElement("canvas");
@@ -109,6 +110,7 @@ test("uploads without marks and leaves manual hotspot geometry independent", asy
   const name = `Plain backdrop ${randomUUID()}`;
   await page.goto("/assets");
   await page.getByRole("button", { name: "Shared library" }).click();
+  await page.getByRole("button", { name: "Add asset", exact: true }).click();
   await page.getByRole("button", { name: "Upload image" }).click();
   const jpg = await page.evaluate(() => {
     const canvas = document.createElement("canvas");
@@ -156,6 +158,7 @@ test("keyboard annotation and preview coordinates use the stored pixel orientati
   const name = `Portrait coordinate fixture ${randomUUID()}`;
   await page.goto("/assets");
   await page.getByRole("button", { name: "Shared library" }).click();
+  await page.getByRole("button", { name: "Add asset", exact: true }).click();
   await page.getByRole("button", { name: "Upload image" }).click();
   const base = await page.evaluate(() => {
     const canvas = document.createElement("canvas");
@@ -200,6 +203,7 @@ test("committed upload survives empty and malformed receipts with the same froze
   const name = `Receipt recovery ${randomUUID()}`;
   await page.goto("/assets");
   await page.getByRole("button", { name: "Shared library" }).click();
+  await page.getByRole("button", { name: "Add asset", exact: true }).click();
   await page.getByRole("button", { name: "Upload image" }).click();
   const png = await page.evaluate(() => {
     const canvas = document.createElement("canvas");

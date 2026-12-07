@@ -7,7 +7,8 @@ test("a brief alone previews defaults and saves only after explicit confirmation
   await page.goto("/assets");
   await choosePreference(page, "Language", "zh-CN");
   await page.getByRole("button", { name: "共享素材库", exact: true }).click();
-  await page.getByRole("button", { name: "生成 SVG", exact: true }).click();
+  await page.getByRole("button", { name: "添加素材", exact: true }).click();
+  await page.getByRole("button", { name: "AI 生成 SVG", exact: true }).click();
   const panel = page.getByRole("region", { name: "生成 SVG", exact: true });
   const brief = "画一片傍晚的森林，有野花和石板路";
   let posts = 0;
@@ -19,9 +20,10 @@ test("a brief alone previews defaults and saves only after explicit confirmation
   await expect(panel.getByLabel("生成 ID")).toBeHidden();
   await panel.getByLabel("绘图需求").fill(brief);
   await panel.getByRole("button", { name: "检查生成请求", exact: true }).click();
-  await expect(panel.getByRole("heading", { name: "傍晚的森林 · 640 × 400", exact: true })).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "傍晚的森林", exact: true })).toBeVisible();
   await expect(panel.getByText("场景背景", { exact: true }).filter({ visible: true })).toBeVisible();
-  await expect(panel.getByText("未请求物体标记。")).toBeVisible();
+  await expect(panel.getByText("640 × 400 · 横版")).toBeVisible();
+  await expect(panel.locator("dt").filter({ hasText: "物体标记" })).toHaveCount(0);
   expect(posts).toBe(0);
 
   const committed = page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith("/generations"));
@@ -38,7 +40,8 @@ test("a brief alone previews defaults and saves only after explicit confirmation
 test("reviewed suggestions can be overridden without changing the brief or starting a request", async ({ page }) => {
   await page.goto("/assets");
   await page.getByRole("button", { name: "Shared library", exact: true }).click();
-  await page.getByRole("button", { name: "Generate SVG", exact: true }).click();
+  await page.getByRole("button", { name: "Add asset", exact: true }).click();
+  await page.getByRole("button", { name: "Generate SVG with AI", exact: true }).click();
   const panel = page.getByRole("region", { name: "Generate SVG", exact: true });
   const prose = "Draw a lantern room in portrait orientation.\nObject marks: table.";
   const review = panel.getByRole("button", { name: "Review generation", exact: true });
@@ -49,7 +52,7 @@ test("reviewed suggestions can be overridden without changing the brief or start
   });
   await brief.fill(prose);
   await review.click();
-  await expect(panel.getByRole("heading", { name: "lantern room · 400 × 640" })).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "lantern room" })).toBeVisible();
   await expect(panel.getByText("table", { exact: true }).filter({ visible: true })).toBeVisible();
   await panel.getByRole("button", { name: "Edit settings", exact: true }).click();
   await expect(brief).toHaveValue(prose);
@@ -58,8 +61,9 @@ test("reviewed suggestions can be overridden without changing the brief or start
   await panel.getByLabel("Canvas width").fill("512");
   await panel.getByLabel("Named object marks (optional)").fill("");
   await review.click();
-  await expect(panel.getByRole("heading", { name: "Author title · 512 × 640" })).toBeVisible();
-  await expect(panel.getByText("No object marks requested.")).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "Author title" })).toBeVisible();
+  await expect(panel.getByText("512 × 640 · Portrait")).toBeVisible();
+  await expect(panel.locator("dt").filter({ hasText: "Object marks" })).toHaveCount(0);
 
   await panel.getByRole("button", { name: "Edit brief", exact: true }).click();
   await expect(brief).toBeFocused();
@@ -82,7 +86,8 @@ test("explicit generation keeps one SVG and recovers a lost response by operatio
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/assets");
   await page.getByRole("button", { name: "Shared library", exact: true }).click();
-  await page.getByRole("button", { name: "Generate SVG", exact: true }).click();
+  await page.getByRole("button", { name: "Add asset", exact: true }).click();
+  await page.getByRole("button", { name: "Generate SVG with AI", exact: true }).click();
   const panel = page.getByRole("region", { name: "Generate SVG" });
   await panel.getByText("Advanced settings", { exact: true }).click();
   await panel.getByLabel("Image name").fill(name);
@@ -144,7 +149,8 @@ test("explicit generation keeps one SVG and recovers a lost response by operatio
 test("the Chinese forest request reviews and saves without including sentence punctuation in object marks", async ({ page, request }) => {
   await page.goto("/assets");
   await page.getByRole("button", { name: "Shared library", exact: true }).click();
-  await page.getByRole("button", { name: "Generate SVG", exact: true }).click();
+  await page.getByRole("button", { name: "Add asset", exact: true }).click();
+  await page.getByRole("button", { name: "Generate SVG with AI", exact: true }).click();
   await choosePreference(page, "Language", "zh-CN");
   const panel = page.getByRole("region", { name: "生成 SVG", exact: true });
   const marks = panel.getByLabel("物体标记名称（可选）");
@@ -211,7 +217,8 @@ test("changing the interface language leaves the same Chinese drawing request un
     if (zh) await choosePreference(page, "Language", locale);
     await page.getByRole("button", { name: zh ? "共享素材库" : "Shared library", exact: true }).click();
     const generate = zh ? "生成 SVG" : "Generate SVG";
-    await page.getByRole("button", { name: generate, exact: true }).click();
+    await page.getByRole("button", { name: zh ? "添加素材" : "Add asset", exact: true }).click();
+    await page.getByRole("button", { name: zh ? "AI 生成 SVG" : "Generate SVG with AI", exact: true }).click();
     const panel = page.getByRole("region", { name: generate, exact: true });
     await panel.getByText(zh ? "高级设置" : "Advanced settings", { exact: true }).click();
     await panel.getByLabel(zh ? "图片名称" : "Image name").fill(title);
@@ -234,7 +241,8 @@ test("changing the interface language leaves the same Chinese drawing request un
 test("generation distinguishes a failed drawing and exhausted attempts without losing recovery", async ({ page, request }) => {
   await page.goto("/assets");
   await page.getByRole("button", { name: "Shared library", exact: true }).click();
-  await page.getByRole("button", { name: "Generate SVG", exact: true }).click();
+  await page.getByRole("button", { name: "Add asset", exact: true }).click();
+  await page.getByRole("button", { name: "Generate SVG with AI", exact: true }).click();
   const panel = page.getByRole("region", { name: "Generate SVG", exact: true });
   await panel.getByText("Advanced settings", { exact: true }).click();
   await panel.getByLabel("Image name").fill("Exhausted generation test");
@@ -280,7 +288,8 @@ test("a typed refusal of an inactive retry keeps the original operation recovera
   });
   await page.goto("/assets");
   await page.getByRole("button", { name: "Shared library", exact: true }).click();
-  await page.getByRole("button", { name: "Generate SVG", exact: true }).click();
+  await page.getByRole("button", { name: "Add asset", exact: true }).click();
+  await page.getByRole("button", { name: "Generate SVG with AI", exact: true }).click();
   const panel = page.getByRole("region", { name: "Generate SVG" });
   await panel.getByText("Advanced settings", { exact: true }).click();
   await panel.getByLabel("Image name").fill(`Pending illustration ${randomUUID()}`);
@@ -404,14 +413,15 @@ test("a generated image can be selected as a guided scene background and explici
 test("generation review freezes the thinking choice and only active requests show a spinner", async ({ page }) => {
   await page.goto("/assets");
   await page.getByRole("button", { name: "Shared library", exact: true }).click();
-  await page.getByRole("button", { name: "Generate SVG", exact: true }).click();
+  await page.getByRole("button", { name: "Add asset", exact: true }).click();
+  await page.getByRole("button", { name: "Generate SVG with AI", exact: true }).click();
   const panel = page.getByRole("region", { name: "Generate SVG", exact: true });
   const thinking = panel.getByRole("checkbox", { name: "Enable thinking", exact: true });
   await expect(thinking).toBeChecked();
   await panel.getByLabel("Drawing brief").fill("Draw a rainy bookshop.");
   await thinking.uncheck();
   await panel.getByRole("button", { name: "Review generation" }).click();
-  await expect(panel.getByText("Thinking: off for this generation")).toBeVisible();
+  await expect(panel.getByText("Off for this generation")).toBeVisible();
   let finish!: () => void;
   const held = new Promise<void>(resolve => { finish = resolve; });
   await page.route("**/api/asset-library/generations", async route => {
@@ -422,6 +432,9 @@ test("generation review freezes the thinking choice and only active requests sho
   await panel.getByRole("button", { name: "Confirm and generate" }).click();
   try {
     await expect(panel.getByRole("status")).toHaveText("Generating…");
+    await expect(panel.getByText("Draw a rainy bookshop.", { exact: true })).toBeVisible();
+    await expect(panel.getByText("640 × 400 · Landscape")).toBeVisible();
+    await expect(panel.getByRole("button", { name: "Cancel generation" })).toBeEnabled();
     const spinner = panel.locator(".lf-generation-spinner");
     await expect(spinner).toBeVisible();
     await expect(spinner).toHaveCSS("animation-name", "lf-generation-spin");
@@ -433,4 +446,33 @@ test("generation review freezes the thinking choice and only active requests sho
   await panel.getByRole("button", { name: "Edit brief" }).click();
   await expect(panel.getByLabel("Drawing brief")).toHaveValue("Draw a rainy bookshop.");
   await expect(thinking).not.toBeChecked();
+});
+
+test("adding assets is separate from collections and the review stacks on phones", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await page.goto("/assets");
+  const add = page.getByRole("button", { name: "Add asset", exact: true });
+  await expect(add).toHaveCount(0);
+  const collections = page.getByRole("group", { name: "Asset collections" });
+  await collections.getByRole("button", { name: "Shared library", exact: true }).click();
+  await expect(collections.getByRole("button")).toHaveCount(3);
+  await expect(add).toBeVisible();
+  await add.press("Enter");
+  const popover = page.getByRole("dialog", { name: "Add asset" });
+  await expect(popover.getByRole("button", { name: "Upload image" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(popover).toHaveCount(0);
+  await expect(add).toBeFocused();
+  await add.click();
+  await popover.getByRole("button", { name: "Generate SVG with AI" }).click();
+  const panel = page.getByRole("region", { name: "Generate SVG", exact: true });
+  const brief = panel.getByLabel("Drawing brief");
+  await expect(brief).toBeFocused();
+  await brief.fill("Draw a simple rainy street.");
+  await panel.getByRole("button", { name: "Review generation" }).click();
+  const grid = panel.locator(".lf-generation-review-grid");
+  await expect.poll(() => grid.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(" ").length)).toBe(2);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => grid.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(" ").length)).toBe(1);
+  await expect(panel.getByRole("button", { name: "Confirm and generate" })).toBeVisible();
 });
