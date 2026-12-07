@@ -1,5 +1,9 @@
 // Studio chrome only; story text, model output, DTOs and IDs never pass here.
 export const zhStudio: Readonly<Record<string, string>> = {
+  "Discard the unfinished form and all unsaved edits before continuing?": "放弃未完成的表单和所有未保存的编辑，再继续吗？",
+  "Discard the unfinished form before continuing?": "放弃未完成的表单，再继续吗？",
+  "Finish or cancel this form before switching resources or saving.": "请先完成或取消此表单，再切换资源或保存。",
+  "The work changed. Your form is still here, but cannot be added to this draft.": "作品已变更。表单输入仍保留，但不能加入当前草稿。",
   "Notification text": "通知文字",
   "False": "假",
   "True": "真",

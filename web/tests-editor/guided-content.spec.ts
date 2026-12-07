@@ -165,3 +165,157 @@ test("phone guide keyboard entry keeps its Chinese title through a theme change"
   await expect(button(page, "新对话")).toHaveAttribute("aria-current", "true");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
 });
+
+test("an unfinished guide on a clean story survives declined route and play departure", async ({ page, request }) => {
+  const response = await request.post("/api/works", { data: {
+    requestId: randomUUID(), title: "Guide departure", opening: "Hello.", character: { name: "Mira", persona: "A guide." },
+  } });
+  const { workId, revisionId } = await response.json();
+  const path = "/studio/works/" + workId;
+  await page.goto(path);
+  await button(page, "Add chat page").click();
+  const chat = guide(page, "Add chat page");
+  await chat.getByLabel("Page title").fill("Unsubmitted chat");
+  await expect(button(page, "Messages")).toBeDisabled();
+  await expect(button(page, "Versions")).toBeDisabled();
+  await expect(button(page, "Add scene")).toBeDisabled();
+  expect(await page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })))).toBeTruthy();
+
+  const prompt = page.getByRole("alertdialog");
+  await button(page, "Play saved").click();
+  await expect(prompt).toContainText("Discard the unfinished form before continuing?");
+  await expect(button(prompt, "Save and continue")).toHaveCount(0);
+  await button(prompt, "Cancel").click();
+  await expect(chat.getByLabel("Page title")).toHaveValue("Unsubmitted chat");
+
+  const assets = page.getByRole("link", { name: "Assets", exact: true });
+  await assets.click();
+  await expect(prompt).toContainText("Discard the unfinished form before continuing?");
+  await button(prompt, "Cancel").click();
+  await expect(page).toHaveURL(new RegExp(path + "$"));
+  await expect(chat.getByLabel("Page title")).toHaveValue("Unsubmitted chat");
+  expect((await (await request.get("/api/works/" + workId)).json()).headRevisionId).toBe(revisionId);
+
+  await assets.click();
+  await button(prompt, "Discard and continue").click();
+  await expect(page).toHaveURL(/\/assets$/);
+  await page.goto(path);
+  await expect(button(page, "Unsubmitted chat")).toHaveCount(0);
+});
+
+test("invalid interaction input protects an independent buffered edit until cancel or finish", async ({ page, request }) => {
+  const response = await request.post("/api/works", { data: {
+    requestId: randomUUID(), title: "Buffered title", opening: "Hello.", character: { name: "Mira", persona: "A guide." },
+  } });
+  const { workId, revisionId } = await response.json();
+  const url = "/api/works/" + workId;
+  const seeded = await request.post(url + "/revisions", { data: {
+    requestId: randomUUID(), baseRevisionId: revisionId,
+    operations: [{ op: "upsert_variable", id: "credits", variable: { type: "number", default: 0 } }],
+  } });
+  expect(seeded.ok(), await seeded.text()).toBeTruthy();
+  const start = (await seeded.json()).revisionId;
+  await page.goto("/studio/works/" + workId);
+  await button(page, "Title").click();
+  await page.getByRole("textbox", { name: "Title", exact: true }).fill("Keep this buffered title");
+  await button(page, "Messages").click();
+
+  const invalid = await interaction(page, "Cancelled interaction", "navigate");
+  await button(invalid, "Add to draft").click();
+  await expect(invalid.getByText("Choose an existing resource.", { exact: true }).last()).toBeVisible();
+  await button(invalid, "Cancel").click();
+  await expect(page.getByText("No elements on this page yet.")).toBeVisible();
+  const set = await interaction(page, "Keep this label", "set");
+  await set.getByRole("combobox", { name: "Variable", exact: true }).selectOption("credits");
+  await set.getByLabel("Value (JSON literal)").fill("not-a-number");
+  await button(set, "Add to draft").click();
+  await expect(set.getByLabel("Value (JSON literal)")).toHaveAttribute("aria-invalid", "true");
+  await expect(button(page, "Save")).toBeDisabled();
+  await expect(button(page, "Title")).toBeDisabled();
+
+  await page.getByRole("link", { name: "Assets", exact: true }).click();
+  const prompt = page.getByRole("alertdialog");
+  await expect(prompt).toContainText("Discard the unfinished form and all unsaved edits");
+  await expect(button(prompt, "Save and continue")).toHaveCount(0);
+  await button(prompt, "Cancel").click();
+  await choosePreference(page, "Appearance:", "dark");
+  await choosePreference(page, "Language", "zh-CN");
+  const localized = guide(page, "添加互动");
+  await expect(localized.getByRole("textbox").last()).toHaveValue("not-a-number");
+  await choosePreference(page, "语言", "en-US");
+  await expect(set.getByLabel("Value (JSON literal)")).toHaveValue("not-a-number");
+  expect((await (await request.get(url)).json()).headRevisionId).toBe(start);
+
+  await set.getByLabel("Value (JSON literal)").fill("1e-2");
+  await button(set, "Add to draft").click();
+  const save = page.waitForRequest(r => r.method() === "POST" && r.url().endsWith(url + "/revisions"));
+  await button(page, "Save").click();
+  const sent = (await save).postData()!;
+  expect(sent).toContain("Keep this buffered title");
+  expect(sent).toContain('"value":1e-2');
+  expect(sent).not.toContain("Cancelled interaction");
+  await expect(page.locator(".studio-preview")).toContainText("Saved preview");
+});
+
+test("real validation attaches to page and action controls but not from an obsolete preview", async ({ page, request }) => {
+  const response = await request.post("/api/works", { data: {
+    requestId: randomUUID(), title: "Field feedback", opening: "Hello.", character: { name: "Mira", persona: "A guide." },
+  } });
+  const { workId, revisionId } = await response.json();
+  const url = "/api/works/" + workId;
+  await page.goto("/studio/works/" + workId);
+  await button(page, "Messages").click();
+  const title = page.getByLabel("Page title", { exact: true });
+  const problems = guide(page, "Fix draft fields");
+  const rejected = "x".repeat(129);
+  await title.fill(rejected);
+  await expect(title).toHaveAccessibleDescription(/title is over/i);
+  await expect(title).toHaveValue(rejected);
+  await expect(problems).toContainText(/title is over/i);
+
+  const obsolete = "y".repeat(130);
+  let hold!: () => void;
+  let release!: () => void;
+  let sent!: () => void;
+  const pending = new Promise<void>(resolve => { hold = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const delivered = new Promise<void>(resolve => { sent = resolve; });
+  await page.route("**" + url + "/preview", async route => {
+    if (!route.request().postData()?.includes(obsolete)) return route.continue();
+    const old = await route.fetch();
+    expect(old.status()).toBe(422);
+    hold();
+    await held;
+    await route.fulfill({ response: old });
+    sent();
+  });
+  await title.fill(obsolete);
+  await pending;
+  try {
+    await title.fill("Revised chat");
+    await expect(page.locator(".studio-preview")).toContainText("Revised chat");
+  } finally { release(); }
+  await delivered;
+  await expect(problems).toBeHidden();
+  await expect(title).toHaveValue("Revised chat");
+  await expect(title).not.toHaveAttribute("aria-invalid", "true");
+
+  const notify = await interaction(page, "Message button", "notify");
+  await notify.getByLabel("Notification text").fill("Original text");
+  await button(notify, "Add to draft").click();
+  await button(page, "Edit action").click();
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  const long = "z".repeat(4097);
+  await message.fill(long);
+  const saveFailed = page.waitForResponse(r => r.request().method() === "POST" &&
+    r.url().endsWith(url + "/revisions") && r.status() === 422);
+  await button(page, "Save").click();
+  await saveFailed;
+  await expect(message).toHaveAccessibleDescription(/text is over/i);
+  await expect(message).toHaveValue(long);
+  expect((await (await request.get(url)).json()).headRevisionId).toBe(revisionId);
+  await message.fill("Edited message");
+  await button(page, "Save").click();
+  await expect(page.getByText(/Saved as revision/)).toBeVisible();
+  await expect(problems).toBeHidden();
+});

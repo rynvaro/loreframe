@@ -8,11 +8,12 @@ import { useStudioText } from "./studio-copy";
 
 type ContentMode = "chat" | "text" | "interaction";
 
-export function GuidedContentForm({ mode, definition, pageId, blocked, onSubmit }: {
+export function GuidedContentForm({ mode, definition, pageId, blocked, onEdit, onSubmit }: {
   mode: ContentMode;
   definition: WorkDefinition;
   pageId?: string;
   blocked: boolean;
+  onEdit: () => void;
   onSubmit: (input: Exclude<GuidedContent, { kind: "image" }>) => void;
 }) {
   const t = useStudioText();
@@ -58,7 +59,7 @@ export function GuidedContentForm({ mode, definition, pageId, blocked, onSubmit 
     }
     onSubmit({ kind: "interaction", label: text, pageId, control, placement, action });
   };
-  return <form onSubmit={event => { event.preventDefault(); if (!blocked) submit(); }}>
+  return <form onChangeCapture={onEdit} onSubmit={event => { event.preventDefault(); if (!blocked) submit(); }}>
     <fieldset className="ed-freeze" disabled={blocked}>
       <Field label={t(mode === "chat" ? "Page title" : mode === "text" ? "Text" : "Label")} error={textError}>
         {mode === "text" ? <textarea value={text} onChange={event => setText(event.target.value)} />
