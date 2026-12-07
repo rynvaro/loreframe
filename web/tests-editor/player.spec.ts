@@ -99,6 +99,7 @@ test("dismisses removed sessions and recovers from a lost close response without
   const close = page.getByRole("button", { name: "Close play session" });
   const session = page.getByText(/Play session .*dialogue session/);
   await play.click();
+  await expect(player).toBeVisible();
   await page.getByText("Session details", { exact: true }).click();
   await expect(session).toBeVisible();
   const first = (await session.innerText()).match(/Play session ([^;]+);/)?.[1];
@@ -112,6 +113,7 @@ test("dismisses removed sessions and recovers from a lost close response without
   await expect(player).toBeHidden();
   await expect(page.getByText(/Could not close the play session/)).toHaveCount(0);
   await play.click();
+  await expect(player).toBeVisible();
   await page.getByText("Session details", { exact: true }).click();
   await expect(session).toBeVisible();
   expect(await session.innerText()).not.toContain(first!);
