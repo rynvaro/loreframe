@@ -8,23 +8,24 @@ test("same AI run suggests optional worldbook; ordinary reload recovers saved fi
     if (r.method() === "POST" && new URL(r.url()).pathname.endsWith("/generations")) generated.push(r.postDataJSON());
   });
   await page.goto("/studio/new");
-  await page.getByRole("button", { name: "Start a draft" }).click();
-  await expect(page).toHaveURL(/\/studio\/drafts\//);
-  const id = new URL(page.url()).pathname.split("/").at(-1)!;
+  await expect(page.getByLabel("Title", { exact: true })).toBeVisible();
+  expect(generated).toHaveLength(0);
   await page.getByLabel("Story idea").fill("A coastal story.");
   await page.getByRole("button", { name: "Add entry" }).click();
   await page.getByLabel("Setting text").fill("A hand-written partial note.");
-  await page.getByRole("button", { name: "Generate draft" }).click();
+  await page.getByRole("button", { name: "Generate story details" }).click();
   await expect(page.getByLabel("Title", { exact: true })).toHaveValue("The Low Tide");
+  await expect(page).toHaveURL(/\/studio\/new\/resume\//);
+  const id = new URL(page.url()).pathname.split("/").at(-1)!;
   await expect(page.getByLabel("Setting text")).toHaveValue("A hand-written partial note.");
   await page.getByLabel("Suggest initial worldbook entries").check();
   page.once("dialog", d => void d.dismiss());
-  await page.getByRole("button", { name: "Generate draft" }).click();
+  await page.getByRole("button", { name: "Generate story details" }).click();
   expect(generated).toHaveLength(1);
   const confirmations: string[] = [];
   const consent = (d: import("@playwright/test").Dialog) => { confirmations.push(d.message()); void d.accept(); };
   page.on("dialog", consent);
-  await page.getByRole("button", { name: "Generate draft" }).click();
+  await page.getByRole("button", { name: "Generate story details" }).click();
   await expect(page.getByLabel("Setting text")).toHaveValue("Low tide reveals a hidden door.");
   page.off("dialog", consent);
   expect(confirmations).toEqual([expect.stringContaining("title"), expect.stringContaining("worldbook")]);
@@ -44,10 +45,44 @@ test("same AI run suggests optional worldbook; ordinary reload recovers saved fi
   for (const [input, reply] of [
     ["What is the weather?", "This turn has no worldbook entry."],
     ["Where is the lighthouse?", "The worldbook reached the model."],
+    ["请问灯塔在哪里？", "The worldbook reached the model."],
   ]) {
     await page.goto(`/play/${confirmed.workId}`);
     await page.getByRole("button", { name: "Start", exact: true }).click();
     await expect(page.getByRole("listitem").filter({ hasText: "Welcome to the coast." })).toBeVisible();
+    await page.getByLabel("Message to character").fill(input);
+    await page.getByRole("button", { name: "Send to character" }).click();
+    await expect(page.getByRole("listitem").filter({ hasText: reply })).toBeVisible();
+  }
+});
+
+test("applied Creator lore reaches the player model on a literal trigger", async ({ page, request }) => {
+  await page.goto("/studio/new");
+  await page.getByLabel("Title", { exact: true }).fill("The Old Pier");
+  await page.getByLabel("First character name").fill("Mira");
+  await page.getByLabel("Character persona").fill("A coastal guide.");
+  await page.getByLabel("Opening", { exact: true }).fill("Welcome.");
+  await page.getByRole("button", { name: "Create story", exact: true }).click();
+  await expect(page).toHaveURL(/\/studio\/works\//);
+  const id = new URL(page.url()).pathname.split("/").at(-1)!;
+  await page.getByLabel("Message to the creator").fill("fixture add pier lore");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  const proposal = page.getByRole("region", { name: "Proposal review" });
+  await expect(proposal).toBeVisible();
+  await proposal.getByRole("button", { name: "Apply proposal" }).click();
+  await expect(page.getByText("Proposal applied", { exact: true })).toBeVisible();
+  const { headRevisionId } = await (await request.get(`/api/works/${id}`)).json();
+  const rev = await (await request.get(`/api/works/${id}/revisions/${headRevisionId}`)).json();
+  expect(rev.definition.worldbook.pier_lore).toEqual({
+    enabled: true, keywords: ["旧码头", "老码头"], content: "A silver key lies under the old pier.",
+  });
+
+  for (const [input, reply] of [
+    ["码头有船吗？", "This turn has no pier lore."],
+    ["请问老码头在哪里？", "The pier lore reached the model."],
+  ]) {
+    await page.goto(`/play/${id}`);
+    await page.getByRole("button", { name: "Start", exact: true }).click();
     await page.getByLabel("Message to character").fill(input);
     await page.getByRole("button", { name: "Send to character" }).click();
     await expect(page.getByRole("listitem").filter({ hasText: reply })).toBeVisible();
@@ -80,7 +115,7 @@ test("interrupted draft resumes only on an explicit click with authoritative wir
   await expect(page.getByLabel("Suggest initial worldbook entries")).not.toBeChecked();
   expect(writes).toHaveLength(0);
   await page.getByRole("button", { name: "Continue generation" }).click();
-  await expect(page.getByText("Generation failed. Your saved draft was kept.")).toBeVisible();
+  await expect(page.getByText("Generation failed. Your saved progress was kept.")).toBeVisible();
   expect(writes).toEqual([{
     requestId: generationId, expectedVersion: 2, brief: "Frozen exact idea",
     includeInitialWorldbook: true, resumeInterrupted: true,
@@ -145,10 +180,10 @@ for (const operation of ["save", "confirm", "discard"] as const) {
     });
     if (operation === "save") {
       await page.getByLabel("Title", { exact: true }).fill("Saved by the lost PUT");
-      await page.getByRole("button", { name: "Save draft" }).click();
+      await page.getByRole("button", { name: "Save progress" }).click();
     } else {
       if (operation === "discard") page.once("dialog", d => void d.accept());
-      await page.getByRole("button", { name: operation === "confirm" ? "Create story" : "Discard draft", exact: true }).click();
+      await page.getByRole("button", { name: operation === "confirm" ? "Create story" : "Discard progress", exact: true }).click();
     }
     const retry = page.getByRole("button", { name: "Retry original request" });
     await expect(retry).toBeVisible();
@@ -162,7 +197,7 @@ for (const operation of ["save", "confirm", "discard"] as const) {
       await cancel.click();
       await expect(page.getByText("Generation cancelled.", { exact: true })).toBeVisible();
     } else {
-      await expect(page.getByText(operation === "confirm" ? "This draft was converted to a saved story." : "This draft was discarded.")).toBeVisible();
+      await expect(page.getByText(operation === "confirm" ? "Your story was created." : "This setup was discarded.")).toBeVisible();
     }
     expect((await (await request.get(url)).json()).status).toBe("cancelled");
   });
@@ -171,7 +206,7 @@ for (const operation of ["save", "confirm", "discard"] as const) {
 test("a competing client leads to the actual pending generation without reload or new paid attempt", async ({ page, context, request }) => {
   const draft = await seedDraft(request);
   await page.goto(draft.route);
-  const generate = page.getByRole("button", { name: "Generate draft" });
+  const generate = page.getByRole("button", { name: "Generate story details" });
   await expect(generate).toBeEnabled();
   const owner = await context.newPage();
   const url = await holdGeneration(owner, request, draft.path, false);
@@ -229,8 +264,60 @@ test("cancel finding a committed generation requires a successful saved-draft re
   await page.getByRole("button", { name: "Cancel generation" }).click();
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(page.getByRole("button", { name: "Create story", exact: true })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Discard draft" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Discard progress" })).toBeDisabled();
   failHead = false;
   await page.getByRole("button", { name: "Check saved status" }).click();
   await expect(page.getByRole("button", { name: "Create story", exact: true })).toBeEnabled();
+});
+
+test("Create commits a pasted trigger list only after valid input, preserving edits across row changes", async ({ page, request }) => {
+  await page.goto("/studio/new");
+  await page.getByLabel("Title", { exact: true }).fill("Pasted pier triggers");
+  await page.getByLabel("First character name").fill("Mira");
+  await page.getByLabel("Character persona").fill("A coastal guide.");
+  await page.getByLabel("Opening", { exact: true }).fill("Welcome.");
+  await page.getByRole("button", { name: "Add entry" }).click();
+  const row = page.getByRole("group", { name: "Entry 1", exact: true });
+  const input = row.getByRole("textbox", { name: "Trigger words" });
+  await row.getByLabel("Setting text").fill("Low tide reveals a hidden door.");
+  const create = page.getByRole("button", { name: "Create story", exact: true });
+  const writes: string[] = [];
+  page.on("request", r => { if (/\/api\/story-drafts(?:\/|$)/.test(r.url()) && r.method() !== "GET") writes.push(r.method()); });
+
+  await input.fill("一、二、三、四、五、六");
+  await page.getByRole("button", { name: "Add entry" }).click();
+  await page.getByRole("button", { name: "Remove entry 2", exact: true }).click();
+  await expect(input).toHaveValue("一、二、三、四、五、六");
+  await create.click();
+  await expect(row.getByRole("alert")).toHaveText("Use up to five trigger words per entry.");
+  expect(writes).toHaveLength(0);
+
+  await input.fill("");
+  await input.evaluate(el => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "旧码头\n老码头");
+    el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
+  });
+  await expect(input).toHaveValue("旧码头、老码头");
+  await input.dispatchEvent("compositionstart");
+  await create.click();
+  await expect(row.getByRole("alert")).toHaveText("Finish typing the trigger words before continuing.");
+  expect(writes).toHaveLength(0);
+  await input.dispatchEvent("compositionend");
+  await create.click();
+  await expect(page).toHaveURL(/\/studio\/works\//);
+  const id = new URL(page.url()).pathname.split("/").at(-1)!;
+  const { headRevisionId } = await (await request.get(`/api/works/${id}`)).json();
+  const rev = await (await request.get(`/api/works/${id}/revisions/${headRevisionId}`)).json();
+  expect(rev.definition.worldbook.initial_lore_1.keywords).toEqual(["旧码头", "老码头"]);
+  for (const [message, reply] of [
+    ["请问旧码头怎么走？", "The worldbook reached the model."],
+    ["请问渡口怎么走？", "This turn has no worldbook entry."],
+  ]) {
+    await page.goto(`/play/${id}`);
+    await page.getByRole("button", { name: "Start", exact: true }).click();
+    await page.getByLabel("Message to character").fill(message);
+    await page.getByRole("button", { name: "Send to character" }).click();
+    await expect(page.getByRole("listitem").filter({ hasText: reply })).toBeVisible();
+  }
 });

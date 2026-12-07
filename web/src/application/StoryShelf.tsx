@@ -2,7 +2,6 @@ import { ArrowRight, BookOpen, Plus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { describeApiError, type LoreFrameClient, type WorkSummary } from "../api";
 import { RouteLink } from "./chrome";
-import { DraftShelf } from "./story-drafts/DraftShelf";
 import { useLocale } from "./locale";
 import { playPath, studioWorkPath, type Navigation } from "./navigation";
 import { playStatus, usePlayText } from "./play-copy";
@@ -74,7 +73,6 @@ export function StoryShelf({ client, navigation, studio = false }: {
       </div>
       <ShelfIllustration studio={studio} />
     </section>
-    {studio && <DraftShelf client={client} navigation={navigation} />}
     <section aria-labelledby="lf-shelf-heading">
       <h2 id="lf-shelf-heading">{studio ? copy.myStories : copy.savedWorks}</h2>
       {loading ? <p role="status">{copy.loadingWorks}</p> : null}

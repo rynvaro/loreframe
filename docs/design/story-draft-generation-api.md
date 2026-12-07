@@ -80,3 +80,5 @@ wire encoding still exceeds the bound, the oversized request is never
 sent and the outcome is `context_too_large`. Shorten the brief or check
 the configured model budget before starting a new attempt. An oversized
 model response cannot publish. Provider traces are not captured for initialization Runs.
+
+The initializer writes a short first spoken turn, not background exposition. The generated opening must be one line with one or two short sentences, up to 120 Unicode characters including spaces and punctuation. The tool checks common Chinese and English sentence punctuation and rejects overlong output for correction instead of truncating it. Manual openings retain the existing limits. Generated worldbook keywords use one literal phrase per array item. The initializer can split explicit list separators in a generated item and remove case-insensitive duplicates before validating the existing five-keyword limit. Internal spaces and Chinese phrases are preserved. This does not migrate or rewrite saved manual keywords.

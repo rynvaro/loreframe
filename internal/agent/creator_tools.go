@@ -162,7 +162,18 @@ var (
 								"default": {"description": "Required non-null initial JSON value matching type; do not quote a boolean or number."}
 							}
 						},
-						"entry": {"type": "object", "description": "Worldbook entry for upsert_worldbook_entry."},
+						"entry": {
+							"type": "object",
+							"description": "For upsert_worldbook_entry. Set enabled to true for newly added lore unless the author asks to disable it. Omit when unless the author specifies a state condition.",
+							"required": ["enabled", "keywords", "content"],
+							"additionalProperties": false,
+							"properties": {
+								"enabled": {"type": "boolean", "description": "Whether the player can trigger this entry. Preserve the existing value when updating unrelated fields."},
+								"keywords": {"type": "array", "description": "Literal substrings of the player's current message, ignoring case. Use short terms the player would actually type, in the story's language. Add likely aliases as separate items, not a comma-separated string.", "items": {"type": "string"}},
+								"content": {"type": "string", "description": "Setting text supplied to the character on a matching player turn."},
+								"when": {"type": "object", "description": "Optional condition with an all array of typed variable equality checks, in the same shape as action.when."}
+							}
+						},
 						"asset": {"type": "object", "description": "Asset reference for upsert_asset."}
 					},
 					"required": ["op"],

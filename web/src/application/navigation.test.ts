@@ -45,6 +45,7 @@ describe("application route boundary", () => {
     expect(parseRoute("/studio")).toEqual({ kind: "studio" });
     expect(parseRoute("/studio/new")).toEqual({ kind: "create" });
     expect(parseRoute("/studio/new/manual")).toEqual({ kind: "directCreate" });
+    expect(parseRoute("/studio/new/resume/setup-1")).toEqual({ kind: "draft", draftId: "setup-1" });
     expect(parseRoute("/studio/drafts/draft_1")).toEqual({ kind: "draft", draftId: "draft_1" });
     expect(parseRoute("/studio/works/A_12")).toEqual({ kind: "work", workId: "A_12" });
     expect(parseRoute("/assets")).toEqual({ kind: "assets" });
@@ -93,4 +94,37 @@ describe("application route boundary", () => {
     expect(b.position()).toBe(1);
     detach();
   });
+
+  it("pins a late setup receipt only when its guarded history entry is restored", async () => {
+    const b = browserHistory();
+    const router = createNavigation(b.window);
+    const detach = router.attach();
+    router.navigate("/studio");
+    router.navigate("/studio/new");
+    const fromSetup = router.bindStoryCreation();
+    const decline = vi.fn();
+    const unguard = router.register({ prepare: () => () => decline(), warnOnUnload: () => true });
+    const route = router.getSnapshot();
+    const mountedRouteUpdates = vi.fn();
+    const unsubscribe = router.subscribe(mountedRouteUpdates);
+    b.back();
+    await Promise.resolve(); // The browser landed on Studio; restore is queued.
+    expect(b.window.location.pathname).toBe("/studio");
+    fromSetup("setup-1");
+    expect(b.window.location.pathname).toBe("/studio");
+    await vi.waitFor(() => expect(decline).toHaveBeenCalledTimes(1));
+    expect(b.window.location.pathname).toBe("/studio/new/resume/setup-1");
+    expect(router.getSnapshot()).toBe(route);
+    expect(mountedRouteUpdates).not.toHaveBeenCalled();
+
+    unguard();
+    b.back();
+    await vi.waitFor(() => expect(b.window.location.pathname).toBe("/studio"));
+    router.navigate("/studio/new");
+    fromSetup("stale-receipt");
+    expect(b.window.location.pathname).toBe("/studio/new");
+    unsubscribe();
+    detach();
+  });
+
 });

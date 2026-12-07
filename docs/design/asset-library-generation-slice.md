@@ -4,7 +4,7 @@ Generate SVG is available in the global Shared and selected Story collections in
 
 ## Brief-first form
 
-The only input needed to reach review is a nonblank brief. The form suggests an editable title and a 640 × 400 background, with no object marks by default. Explicit portrait/square/ratio cues or labeled pixel dimensions can select a canvas size. A named-object line can opt in to marks; ordinary scene descriptions do not. Suggestions run locally, retain the exact brief, and never invoke the provider. Advanced settings include the title, role, dimensions, metadata, and marks; explicit edits take precedence over suggestions. Confirming the reviewed settings is the only action that starts generation. No additional model pass or storage contract is added.
+The only input needed to reach review is a nonblank brief. The form suggests an editable title and a 640 × 400 background, with no object marks by default. Explicit portrait/square/ratio cues or labeled pixel dimensions can select a canvas size. A named-object line can opt in to marks; ordinary scene descriptions do not. Suggestions run locally, retain the exact brief, and never invoke the provider. Advanced settings include the title, role, dimensions, metadata, and marks; explicit edits take precedence over suggestions. The suggested image name can be edited directly on the confirmation card, without reopening Advanced settings. The validated name is frozen with the confirmed request, including any retry. Confirming the reviewed settings is the only action that starts generation. No additional model pass or storage contract is added.
 
 ## Drawing grammar and limits
 

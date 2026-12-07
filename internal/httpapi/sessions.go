@@ -1024,7 +1024,7 @@ func applicationShellPath(p string) bool {
 	if p == "/" || p == "/studio" || p == "/studio/new" || p == "/studio/new/manual" || p == "/assets" {
 		return true
 	}
-	for _, prefix := range []string{"/play/", "/studio/works/", "/studio/drafts/"} {
+	for _, prefix := range []string{"/play/", "/studio/works/", "/studio/drafts/", "/studio/new/resume/"} {
 		if id, ok := strings.CutPrefix(p, prefix); ok {
 			return work.ValidID(id)
 		}

@@ -1,56 +1,52 @@
 import { randomUUID } from "node:crypto";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { choosePreference, revealWorkLink } from "./shell-helpers";
 
-async function fillOpening(page: Page, title: string) {
-  await page.getByLabel("Title").fill(title);
-  await page.getByLabel("Character name").fill("Mira");
-  await page.getByLabel("Character persona").fill("A patient librarian.");
-  await page.getByLabel("Opening text").fill("Welcome.");
-}
-
-test("creation deep link is read-only; pending and lost create protect history and replay exact bytes", async ({ page }) => {
+test("new story entry is read-only and lost confirmation retries exact bytes", async ({ page }) => {
   const writes: string[] = [];
+  const confirmations: string[] = [];
   page.on("request", req => {
-    if (req.method() === "POST" && new URL(req.url()).pathname === "/api/works") writes.push(req.postData() ?? "");
+    const path = new URL(req.url()).pathname;
+    if (req.method() === "POST" && ["/api/works", "/api/story-drafts"].includes(path)) writes.push(path);
   });
   await page.goto("/");
   await page.getByRole("link", { name: "Create a story" }).click();
   await expect(page).toHaveURL(/\/studio\/new$/);
   await page.reload();
   await expect(page.getByRole("heading", { name: "Start a story" })).toBeVisible();
-  await page.getByRole("link", { name: "Create directly without a draft" }).click();
-  await expect(page.getByRole("heading", { name: "Create a work" })).toBeVisible();
+  await expect(page.getByLabel("Story idea")).toBeVisible();
   expect(writes).toHaveLength(0);
-
-  await fillOpening(page, "A guarded opening");
+  await page.getByLabel("Title", { exact: true }).fill("A guarded opening");
+  await page.getByLabel("First character name").fill("Mira");
+  await page.getByLabel("Character persona").fill("A patient librarian.");
+  await page.getByLabel("Opening", { exact: true }).fill("Welcome.");
   let admitted!: () => void;
   let finish!: () => void;
   const received = new Promise<void>(resolve => { admitted = resolve; });
   const held = new Promise<void>(resolve => { finish = resolve; });
-  await page.route("**/api/works", async route => {
-    if (route.request().method() !== "POST" || writes.length > 1) return route.continue();
+  await page.route("**/api/story-drafts/*/confirm", async route => {
+    confirmations.push(route.request().postData() ?? "");
+    if (confirmations.length > 1) return route.continue();
     expect((await route.fetch()).ok()).toBeTruthy();
     admitted();
     await held;
     await route.abort();
   });
-  await page.getByRole("button", { name: "Create work" }).click();
+  await page.getByRole("button", { name: "Create story", exact: true }).click();
   try {
     await received;
     await page.getByRole("link", { name: "Assets", exact: true }).click();
-    await expect(page.getByRole("alert")).toContainText("pending or unknown creation");
-    await expect(page).toHaveURL(/\/studio\/new\/manual$/);
+    await expect(page.getByRole("status")).toContainText("Wait for the current action to finish");
+    await expect(page).toHaveURL(/\/studio\/new\/resume\//);
   } finally { finish(); }
 
-  await expect(page.getByRole("button", { name: "Retry with the same request" })).toBeVisible();
-  await page.evaluate(() => history.back());
-  await expect(page.getByRole("alert").filter({ hasText: "pending or unknown creation" })).toBeVisible();
-  await expect(page).toHaveURL(/\/studio\/new\/manual$/);
-  await page.getByRole("button", { name: "Retry with the same request" }).click();
+  await expect(page.getByRole("button", { name: "Retry original request" })).toBeVisible();
+  await page.getByRole("button", { name: "Retry original request" }).click();
+  await page.getByRole("link", { name: "Open saved story" }).click();
   await expect(page).toHaveURL(/\/studio\/works\//);
   await expect(page.getByRole("heading", { name: "A guarded opening" })).toBeVisible();
-  expect(writes).toEqual([writes[0], writes[0]]);
+  expect(writes).toEqual(["/api/story-drafts"]);
+  expect(confirmations).toEqual([confirmations[0], confirmations[0]]);
 });
 
 test("opening and reloading a workspace or unknown work does not create a session", async ({ page, request }) => {

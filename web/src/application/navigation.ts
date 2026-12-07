@@ -15,8 +15,9 @@ export function parseRoute(path: string, search = ""): Route {
   if (path === "/studio") return { kind: "studio" };
   if (path === "/studio/new") return { kind: "create" };
   if (path === "/studio/new/manual") return { kind: "directCreate" };
-  if (path.startsWith("/studio/drafts/")) {
-    const draftId = path.slice("/studio/drafts/".length);
+  for (const prefix of ["/studio/new/resume/", "/studio/drafts/"]) {
+    if (!path.startsWith(prefix)) continue;
+    const draftId = path.slice(prefix.length);
     if (workSegment.test(draftId)) return { kind: "draft", draftId };
   }
   if (path === "/assets") return { kind: "assets" };
@@ -33,7 +34,7 @@ export function parseRoute(path: string, search = ""): Route {
 }
 
 export function studioDraftPath(draftId: string) {
-  return `/studio/drafts/${encodeURIComponent(draftId)}`;
+  return `/studio/new/resume/${encodeURIComponent(draftId)}`;
 }
 
 export function studioWorkPath(workId: string) {
@@ -84,9 +85,19 @@ export function createNavigation(browser: Window) {
   let guard: DepartureGuard | null = null;
   let traversal: Traversal | null = null;
   let attemptId = 0;
+  let pendingCreation: { entry: Entry; draftId: string } | undefined;
   const listeners = new Set<() => void>();
 
+  const applyCreationPin = () => {
+    if (pendingCreation?.entry !== current || traversal ||
+        indexOf(history.state) !== current.index || url() !== current.url) return;
+    // This is the same mounted entry, not a new navigation attempt.
+    current.url = studioDraftPath(pendingCreation.draftId);
+    pendingCreation = undefined;
+    write(current, false);
+  };
   const commit = (entry: Entry) => {
+    pendingCreation = undefined;
     current = entry;
     const target = new URL(entry.url, location.origin);
     route = parseRoute(target.pathname, target.search);
@@ -133,6 +144,7 @@ export function createNavigation(browser: Window) {
     if (landed.index === current.index) {
       const move = traversal;
       traversal = null;
+      applyCreationPin();
       if (move?.kind === "restore") ask((validate, check) => {
         traversal = { kind: "accept", target: move.target, validate, check };
         history.go(move.target.index - current.index);
@@ -167,6 +179,15 @@ export function createNavigation(browser: Window) {
     register(value: DepartureGuard) {
       guard = value;
       return () => { if (guard === value) guard = null; };
+    },
+    bindStoryCreation() {
+      const entry = current;
+      return (draftId: string) => {
+        // Accept a late receipt only for the entry that mounted its editor.
+        if (current !== entry || route.kind !== "create" || !workSegment.test(draftId)) return;
+        pendingCreation = { entry, draftId };
+        applyCreationPin();
+      };
     },
     navigate(path: string) {
       const target = new URL(path, location.origin);

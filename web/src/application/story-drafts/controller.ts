@@ -1,5 +1,5 @@
 import {
-  ApiError, TransportError, cancelStoryDraftGenerationRequest, endStoryDraftRequest,
+  ApiError, TransportError, cancelStoryDraftGenerationRequest, createStoryDraftRequest, endStoryDraftRequest,
   generateStoryDraftRequest, saveStoryDraftRequest, type FrozenRequest, type LoreFrameClient,
   type StoryDraft, type StoryDraftContent, type StoryDraftGeneration,
 } from "../../api";
@@ -15,7 +15,7 @@ export function draftContentKey(content: StoryDraftContent): string {
     content.opening, avatarCatalogId || "", initialWorldbook?.map(row => [row.content, row.keywords ?? []]) ?? []]);
 }
 
-type Mutation = { kind: "save" | "confirm" | "discard" | "generate"; frozen: FrozenRequest };
+type Mutation = { kind: "allocate" | "save" | "confirm" | "discard" | "generate"; frozen: FrozenRequest };
 type Snapshot = {
   saved: StoryDraft | null; content: StoryDraftContent;
   generation: StoryDraftGeneration | null; generationId?: string;
@@ -27,9 +27,10 @@ type Snapshot = {
   needsRead: boolean;
 };
 
-export function createStoryDraftController(client: LoreFrameClient, draftId: string) {
+export function createStoryDraftController(client: LoreFrameClient, initialId?: string, onAllocated?: (id: string) => void) {
+  let draftId = initialId ?? "";
   let state: Snapshot = {
-    saved: null, content: emptyStoryDraft, generation: null, busy: "load", cancelling: false,
+    saved: null, content: emptyStoryDraft, generation: null, busy: initialId ? "load" : null, cancelling: false,
     unknown: null, conflict: null, error: null, needsRead: false,
   };
   let lifetime = 0;
@@ -43,7 +44,8 @@ export function createStoryDraftController(client: LoreFrameClient, draftId: str
     state = { ...state, ...next };
     listeners.forEach(listener => listener());
   };
-  const dirty = () => !!state.saved && draftContentKey(state.saved.content) !== draftContentKey(state.content);
+  const dirty = () => draftContentKey(state.saved?.content ?? emptyStoryDraft) !== draftContentKey(state.content);
+  const active = () => !draftId || state.saved?.state === "active";
   const setError = (error: unknown) => {
     patch({
       error: error instanceof ApiError ? error.code : error instanceof TransportError ? "transport" : "unknown",
@@ -107,7 +109,13 @@ export function createStoryDraftController(client: LoreFrameClient, draftId: str
     patch({ busy: op.kind, error: null, field: undefined, unknown: null,
       ...(op.kind === "generate" ? { generationId: op.frozen.requestId, generation: null } : {}) });
     try {
-      if (op.kind === "generate") {
+      if (op.kind === "allocate") {
+        const result = await client.writeStoryDraft(op.frozen);
+        if (mark !== lifetime) return false;
+        draftId = result.draftId;
+        patch({ saved: result });
+        onAllocated?.(draftId);
+      } else if (op.kind === "generate") {
         const result = await client.writeStoryDraftGeneration(draftId, op.frozen);
         if (mark !== lifetime || currentGenerationFence !== generationFence) return false;
         patch({ generation: result });
@@ -148,11 +156,13 @@ export function createStoryDraftController(client: LoreFrameClient, draftId: str
       if (mark === lifetime && state.busy === op.kind) patch({ busy: null });
     }
   }
-  const canMutate = () => state.saved?.state === "active" && !state.busy && !state.unknown &&
+  const canMutate = () => active() && !state.busy && !state.unknown &&
     !state.conflict && !state.needsRead && !state.cancelling;
   async function flush() {
     if (!canMutate()) return false;
-    if (!dirty()) return true;
+    if (!dirty()) return !!state.saved;
+    if (!state.saved && !await submit({ kind: "allocate", frozen: createStoryDraftRequest() })) return false;
+    if (!canMutate()) return false;
     return submit({ kind: "save", frozen: saveStoryDraftRequest(draftId, state.saved!.version, state.content) });
   }
   return {
@@ -160,14 +170,14 @@ export function createStoryDraftController(client: LoreFrameClient, draftId: str
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     attach() {
       const current = ++lifetime;
-      void recover();
+      if (draftId) void recover();
       return () => { if (lifetime === current) { lifetime++; generationFence++; } };
     },
     dirty,
     busyForDeparture: () => !!state.busy && state.busy !== "load" || state.cancelling,
     warnings: () => dirty() || !!state.unknown || !!state.conflict,
     edit(content: StoryDraftContent) {
-      if (state.saved?.state !== "active" || state.busy || state.unknown || state.cancelling) return;
+      if (!active() || state.busy || state.unknown || state.cancelling) return;
       patch({ content, field: undefined });
     },
     save: flush,
@@ -188,6 +198,7 @@ export function createStoryDraftController(client: LoreFrameClient, draftId: str
     async end(kind: "confirm" | "discard") {
       if (!canMutate()) return;
       if (kind === "confirm" && (!await flush() || !canMutate() || dirty())) return;
+      if (!state.saved) return;
       await submit({ kind, frozen: endStoryDraftRequest(draftId, state.saved!.version, kind) });
     },
     retry() {

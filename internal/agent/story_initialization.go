@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/rynvaro/axiom"
 	"github.com/rynvaro/axiom/domain"
@@ -25,6 +27,7 @@ import (
 const (
 	ToolStageStoryDraft             = "stage_story_draft"
 	initializerStageBytes           = 16 << 10
+	initializerOpeningRunes         = 120
 	initializerOutputTokens         = 4096
 	DefaultInitializerContextTokens = 32768
 )
@@ -34,15 +37,15 @@ var stageStoryDraftSchema = []byte(`{
  "required":["title","characterName","characterPersona","opening"],
  "properties":{
    "title":{"type":"string"},"characterName":{"type":"string"},
-   "characterPersona":{"type":"string"},"opening":{"type":"string"},
+   "characterPersona":{"type":"string"},"opening":{"type":"string","description":"First spoken turn only: one or two short sentences, one line, at most 120 characters including punctuation."},
    "avatarCatalogId":{"type":"string"},
    "initialWorldbook":{"type":"array","items":{"type":"object",
     "required":["keywords","content"],"additionalProperties":false,
-    "properties":{"keywords":{"type":"array","items":{"type":"string"}},"content":{"type":"string"}}}}
+    "properties":{"keywords":{"type":"array","description":"One to five distinct literal keywords.","items":{"type":"string","description":"One literal name or phrase, not a delimited list."}},"content":{"type":"string"}}}}
  }
 }`)
 
-const storyInitializationPrompt = "You initialize an editable story draft from its brief. Do not create a work, modify existing resources or invent an asset ID. Stage a concise title, first character name and persona, and player-visible opening in the brief's language. Avatar is optional; use only an ID from the supplied list. Use stage_story_draft as the only tool, then finish with a short acknowledgement. If rejected, correct at most once. "
+const storyInitializationPrompt = "You initialize an editable story draft from its brief. Do not create a work, modify existing resources or invent an asset ID. Stage a concise title, first character name and persona, and a player-visible opening in the brief's language. The opening is one line of direct dialogue from the first character: one or two short sentences and no more than 120 Unicode characters including spaces and punctuation. Prefer one brief greeting or observation followed by an invitation or question. Do not include narration, scene directions, backstory, or worldbook lore. Avatar is optional; use only an ID from the supplied list. Use stage_story_draft as the only tool, then finish with a short acknowledgement. If rejected, correct at most once. "
 
 type StoryInitializer struct {
 	provider      model.Model
@@ -150,7 +153,7 @@ func (a *StoryInitializer) Prepare(ctx context.Context, i storydraft.Intent) (st
 	}
 	instructions := storyInitializationPrompt
 	if i.IncludeInitialWorldbook {
-		instructions += "Optionally stage up to three complete initialWorldbook entries grounded in the brief, each with one to five likely literal trigger words and short setting text. Keep that setting text out of the player-facing opening."
+		instructions += "Optionally stage up to three complete initialWorldbook entries grounded in the brief, each with one to five distinct literal keywords or short phrases that a player is likely to type, plus short setting text. Put one keyword per array item. Do not join keywords with punctuation inside an item. Keep multiword names intact; do not split on spaces or into individual Chinese characters. Matching is literal against the player’s current message. Use short phrases in the brief’s language that a player would actually type, and keep likely alternate names as separate items. Prefer specific names, places and objects, not broad terms like story or world. Keep that setting text out of the player-facing opening."
 	} else {
 		instructions += "Do not return initialWorldbook."
 	}
@@ -177,6 +180,88 @@ type initializerTool struct {
 	staged  map[string]storydraft.Content
 }
 
+// normalizeInitializerKeywords repairs common list punctuation in generated
+// fields only. Manual and already saved keyword values keep their semantics.
+func normalizeInitializerKeywords(rows []storydraft.InitialEntry) {
+	for i := range rows {
+		var keywords []string
+		for _, raw := range rows[i].Keywords {
+			for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
+				return strings.ContainsRune(",，、;；\r\n", r)
+			}) {
+				word := strings.TrimSpace(part)
+				if word == "" {
+					continue
+				}
+				duplicate := false
+				for _, prior := range keywords {
+					if strings.EqualFold(prior, word) {
+						duplicate = true
+						break
+					}
+				}
+				if !duplicate {
+					keywords = append(keywords, word)
+				}
+			}
+		}
+		rows[i].Keywords = keywords
+	}
+}
+
+// validInitializerOpening bounds generated dialogue without rewriting it. The
+// sentence check uses common Chinese and English punctuation, not a parser.
+func validInitializerOpening(opening string) bool {
+	if opening == "" || utf8.RuneCountInString(opening) > initializerOpeningRunes ||
+		strings.ContainsAny(opening, "\r\n\v\f\u0085\u2028\u2029") {
+		return false
+	}
+	runes := []rune(opening)
+	sentences, hasText := 0, false
+	for i, r := range runes {
+		if strings.ContainsRune(".!?。！？．", r) {
+			if r == '.' && isInitializerInlinePeriod(runes, i) {
+				continue
+			}
+			if hasText {
+				sentences++
+				hasText = false
+			}
+			continue
+		}
+		if !unicode.IsSpace(r) && !unicode.IsPunct(r) {
+			hasText = true
+		}
+	}
+	if hasText {
+		sentences++
+	}
+	return sentences >= 1 && sentences <= 2
+}
+
+func isInitializerInlinePeriod(runes []rune, i int) bool {
+	if i == 0 || i+1 == len(runes) {
+		return false
+	}
+	if unicode.IsDigit(runes[i-1]) && unicode.IsDigit(runes[i+1]) {
+		return true
+	}
+	// A short honorific before a name isn't a separate sentence.
+	if !unicode.IsSpace(runes[i+1]) {
+		return false
+	}
+	start := i
+	for start > 0 && unicode.IsLetter(runes[start-1]) {
+		start--
+	}
+	switch string(runes[start:i]) {
+	case "Mr", "Mrs", "Ms", "Mx", "Dr", "Prof", "St":
+		next, _ := utf8.DecodeRuneInString(strings.TrimLeftFunc(string(runes[i+1:]), unicode.IsSpace))
+		return unicode.IsUpper(next)
+	}
+	return false
+}
+
 func (t *initializerTool) Execute(_ context.Context, call domain.ToolCall) (string, error) {
 	data := []byte(call.Arguments)
 	invalid := func() (string, error) {
@@ -197,7 +282,19 @@ func (t *initializerTool) Execute(_ context.Context, call domain.ToolCall) (stri
 			return invalid()
 		}
 	}
-	if strings.TrimSpace(c.CharacterPersona) == "" || strings.TrimSpace(c.Opening) == "" ||
+	c.Opening = strings.TrimSpace(c.Opening)
+	if !validInitializerOpening(c.Opening) {
+		return "", &tool.PublicError{Message: fmt.Sprintf("Rewrite the opening as one or two short spoken sentences on one line, at most %d characters including punctuation. Do not include narration.", initializerOpeningRunes)}
+	}
+	if t.include {
+		normalizeInitializerKeywords(c.InitialWorldbook)
+		for _, row := range c.InitialWorldbook {
+			if len(row.Keywords) > storydraft.MaxInitialKeywords {
+				return "", &tool.PublicError{Message: "Use at most five distinct trigger keywords per setting, one keyword per array item."}
+			}
+		}
+	}
+	if strings.TrimSpace(c.CharacterPersona) == "" ||
 		(c.AvatarCatalogID != "" && !t.allowed[c.AvatarCatalogID]) || storydraft.ValidateSuggestion(c, t.include) != nil {
 		return invalid()
 	}
