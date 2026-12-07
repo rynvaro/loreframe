@@ -1184,10 +1184,19 @@ describe("workbench", () => {
     await createWorkThroughUi(user);
 
     // A scene page with a button element carrying a rectangle.
-    await user.click(screen.getByRole("button", { name: "Add page" }));
+    await user.click(screen.getByRole("button", { name: "Add chat page" }));
+    const chatGuide = within(screen.getByRole("region", { name: "Add chat page" }));
+    await user.type(chatGuide.getByLabelText("Page title"), "New page");
+    const character = chatGuide.getByLabelText("Character") as HTMLSelectElement;
+    await user.selectOptions(character, character.options[1]);
+    await user.click(chatGuide.getByRole("button", { name: "Add to draft" }));
     await user.selectOptions(screen.getByLabelText("Layout kind"), "scene");
     await user.click(screen.getByRole("button", { name: "Add text to New page" }));
+    const textGuide = within(screen.getByRole("region", { name: "Add text" }));
+    await user.type(textGuide.getByLabelText("Text"), "New text");
+    await user.click(textGuide.getByRole("button", { name: "Add to draft" }));
     await user.selectOptions(screen.getByLabelText("Element kind"), "button");
+    await user.click(screen.getByRole("button", { name: "Remove rectangle" }));
     await user.click(screen.getByRole("button", { name: "Add rectangle" }));
     // An invalid rectangle coordinate blocks the save.
     const xInput = screen.getByLabelText("x") as HTMLInputElement;
@@ -1526,6 +1535,9 @@ describe("workbench", () => {
     // The Add action auto-selects the new element form.
     await user.click(screen.getByRole("button", { name: "Messages" }));
     await user.click(screen.getByRole("button", { name: "Add text to Messages" }));
+    const textGuide = within(screen.getByRole("region", { name: "Add text" }));
+    await user.type(textGuide.getByLabelText("Text"), "New text");
+    await user.click(textGuide.getByRole("button", { name: "Add to draft" }));
     await user.click(screen.getByRole("button", { name: "Remove element" }));
     // The addition is cancelled outright: the buffer is clean again
     // and no remove_element op for a never-saved element exists.
@@ -1543,11 +1555,20 @@ describe("workbench", () => {
     // Create an action (auto-selected) and a scene page (auto-selected).
     await openAdvanced(user);
     await user.click(screen.getByRole("button", { name: "Add action" }));
-    await user.click(screen.getByRole("button", { name: "Add page" }));
+    await user.click(screen.getByRole("button", { name: "Add chat page" }));
+    const chatGuide = within(screen.getByRole("region", { name: "Add chat page" }));
+    await user.type(chatGuide.getByLabelText("Page title"), "New page");
+    const character = chatGuide.getByLabelText("Character") as HTMLSelectElement;
+    await user.selectOptions(character, character.options[1]);
+    await user.click(chatGuide.getByRole("button", { name: "Add to draft" }));
     await user.selectOptions(screen.getByLabelText("Layout kind"), "scene");
     // Add the element to the named new page (not the initial chat page).
     await user.click(screen.getByRole("button", { name: "Add text to New page" }));
+    const textGuide = within(screen.getByRole("region", { name: "Add text" }));
+    await user.type(textGuide.getByLabelText("Text"), "New text");
+    await user.click(textGuide.getByRole("button", { name: "Add to draft" }));
     await user.selectOptions(screen.getByLabelText("Element kind"), "button");
+    await user.click(screen.getByRole("button", { name: "Remove rectangle" }));
     // The authored option still uses the existing opaque action identity.
     const actionId = (screen.getByLabelText("Action") as HTMLSelectElement).options[1]?.value ?? "";
     expect(actionId).toMatch(/^action_/);
@@ -2871,6 +2892,9 @@ describe("workbench", () => {
     await createWorkThroughUi(user);
     await user.click(screen.getByRole("button", { name: "Messages" }));
     await user.click(screen.getByRole("button", { name: "Add text to Messages" }));
+    const textGuide = within(screen.getByRole("region", { name: "Add text" }));
+    await user.type(textGuide.getByLabelText("Text"), "New text");
+    await user.click(textGuide.getByRole("button", { name: "Add to draft" }));
     const id = await waitFor(() => {
       const preview = calls.find(call => call.url.endsWith("/preview") &&
         JSON.parse(call.body ?? "{}").source?.kind === "manual");

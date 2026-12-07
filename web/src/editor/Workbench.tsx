@@ -46,6 +46,8 @@ import { LIST_PAGE_SIZE, WorkbenchCoordinator } from "./domain/workbench-coordin
 import type { AddKind } from "./domain/editor-contracts";
 import { AppShell } from "./shell";
 import { CreateWork } from "./CreateWork";
+import { GuidedContentForm } from "./GuidedContentForm";
+import type { GuidedContent } from "./domain/guided-content";
 import { SceneTools } from "./SceneTools";
 import { StudioAssets } from "./StudioAssets";
 import { upsertAssetOp } from "./operations";
@@ -66,6 +68,17 @@ import "./editor.css";
 
 type WorkspaceView = "create" | "edit" | "versions" | "preview" | "advanced";
 
+type GuideMode = "scene" | "background" | "image" | "chat" | "text" | "interaction";
+function guideLabel(mode: GuideMode) {
+  switch (mode) {
+    case "scene": return "Add scene";
+    case "background": return "Replace background";
+    case "image": return "Add image";
+    case "chat": return "Add chat page";
+    case "text": return "Add text";
+    case "interaction": return "Add interaction";
+  }
+}
 type GuardProceed = (baseRevisionId: string) => void;
 
 interface ConfirmState {
@@ -121,12 +134,21 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
   const [phonePane, setPhonePane] = useState<"canvas" | "inspector">("canvas");
   const [workspacePreviewSource, setWorkspacePreviewSource] = useState<PreviewChoice | null>(null);
   const [versionPreview, setVersionPreview] = useState<string | null>(null);
-  const [guidedScene, setGuidedScene] = useState<{ workGen: number; workId: string; revisionId: string; pageId?: string; epoch: number; target: string; nonce: number } | null>(null);
+  const [guide, setGuide] = useState<{ mode: GuideMode; workGen: number; workId: string; revisionId: string; pageId?: string; epoch: number; target: string; nonce: number } | null>(null);
   const guideSequence = useRef(0);
-  const guidedBackgroundRef = useRef<HTMLDivElement>(null);
+  // Form input is not a draft operation. Track its owner synchronously
+  // so route and mutation admission see it before React re-renders.
+  const pendingGuideRef = useRef<number | null>(null);
+  const [pendingGuide, setPendingGuide] = useState<number | null>(null);
+  const closeGuide = useCallback(() => {
+    pendingGuideRef.current = null;
+    setPendingGuide(null);
+    setGuide(null);
+  }, []);
+  const guideRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (guidedScene) guidedBackgroundRef.current?.focus();
-  }, [guidedScene]);
+    if (guide) guideRef.current?.focus();
+  }, [guide]);
   const [railExpanded, setRailExpanded] = useState(true);
   const historyRegion = useRef<HTMLDivElement>(null);
   const previewRegion = useRef<HTMLDivElement>(null);
@@ -137,7 +159,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
     workGen, openWorkId, head, headError, buffer, bufferBase, workingDefinition, operationsText, selection,
     proposals, proposalsHasMore, selectedProposal, previewChoice, formInvalid, formEpoch,
     dirty, staleDraft, busy, editsBlocked, saving, recovery, retrySignal, staleHead,
-    committedRevisionId, inspectedHead, notice, error,
+    committedRevisionId, inspectedHead, notice, error, draftProblems,
   } = useSyncExternalStore(coordinator.subscribe, coordinator.getSnapshot);
   const {
     isCurrent, acquireMutation, releaseMutation, setNotice, setSelectedProposal,
@@ -145,43 +167,52 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
     handleApplied, handleRestored, handleActionLost, handleActionResolved, reloadHead,
     onOperation, onRemoveElement, onSelectResource, onFormValidityChange, abandonRecovery,
   } = coordinator;
-  const guideMatches = (intent: NonNullable<typeof guidedScene>, current = coordinator.getSnapshot()) =>
+  const guideMatches = (intent: NonNullable<typeof guide>, current = coordinator.getSnapshot()) =>
     intent.workGen === current.workGen && intent.workId === current.openWorkId &&
     intent.revisionId === current.head?.revisionId && intent.epoch === current.formEpoch &&
     (!intent.pageId || intent.target === JSON.stringify(current.workingDefinition?.pages[intent.pageId]));
-  const guidedOwner = guidedScene && (assetLocked || guideMatches(guidedScene)) ? `guided:${guidedScene.nonce}` : null;
-  const advancedOwner = !guidedOwner && view === "advanced" && selection?.kind === "asset"
+  const guideHasInput = guide !== null && guide.nonce === pendingGuide;
+  const activeGuide = guide && (assetLocked || guideHasInput || guideMatches(guide)) ? guide : null;
+  const guideTargetChanged = guideHasInput && !guideMatches(guide);
+  const assetGuide = activeGuide && (activeGuide.mode === "scene" || activeGuide.mode === "background" || activeGuide.mode === "image");
+  const guidedOwner = assetGuide ? `guided:${activeGuide.nonce}` : null;
+  const advancedOwner = !activeGuide && view === "advanced" && selection?.kind === "asset"
     ? `advanced:${workGen}:${selection.id}` : null;
   const assetOwner = guidedOwner ?? advancedOwner;
+  const mountedGuide = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    mountedGuide.current = activeGuide?.nonce ?? null;
+    return () => { mountedGuide.current = null; };
+  }, [activeGuide]);
   useLayoutEffect(() => {
     mountedAssetOwner.current = assetOwner;
     return () => { if (mountedAssetOwner.current === assetOwner) mountedAssetOwner.current = null; };
   }, [assetOwner]);
   useEffect(() => {
-    if (guidedScene && !guidedOwner && !assetLockRef.current) setGuidedScene(null);
-  }, [guidedScene, guidedOwner]);
+    if (guide && !activeGuide && pendingGuideRef.current === null && !assetLockRef.current) closeGuide();
+  }, [guide, activeGuide, closeGuide]);
   const canAssetStart = (owner: string) => {
     const current = coordinator.getSnapshot();
     return mountedAssetOwner.current === owner && !current.editsBlocked && !current.formInvalid &&
-      (!guidedScene || owner !== guidedOwner || guideMatches(guidedScene, current));
+      (!guide || owner !== guidedOwner || guideMatches(guide, current));
   };
   const switchWorkspaceView = (next: WorkspaceView) => {
-    if (assetLockRef.current) return;
-    setGuidedScene(null);
+    if (assetLockRef.current || pendingGuideRef.current !== null) return;
+    closeGuide();
     setView(next);
   };
   const clearConfirm = useCallback(() => setConfirm(null), []);
   const save = useCallback((after?: GuardProceed) => {
-    if (assetLockRef.current) return;
+    if (assetLockRef.current || pendingGuideRef.current !== null) return;
     return coordinator.save(after, undefined, clearConfirm);
   }, [coordinator, clearConfirm]);
   const retryRecovery = useCallback(() => coordinator.retryRecovery(clearConfirm), [coordinator, clearConfirm]);
   const discard = useCallback(() => {
     if (assetLockRef.current || !coordinator.discard()) return false;
-    setGuidedScene(null);
+    closeGuide();
     clearConfirm();
     return true;
-  }, [coordinator, clearConfirm]);
+  }, [coordinator, clearConfirm, closeGuide]);
   useEffect(() => {
     setWorkspacePreviewSource(value => value?.kind === "proposal" ? value : null);
   }, [head?.revisionId]);
@@ -252,17 +283,17 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
     setView("create");
     setVersionPreview(null);
     setWorkspacePreviewSource(null);
-    setGuidedScene(null);
+    closeGuide();
     setRailExpanded(true);
     setPhonePane("canvas");
     playEntryRef.current = null;
     creatorSessionRef.current = null;
     creationRisksRef.current = { creator: null, play: null };
     setConfirm(null);
-  }, []);
+  }, [closeGuide]);
 
   const openWork = useCallback((workId: string) => {
-    if (!coordinator.openWork(workId)) return;
+    if (pendingGuideRef.current !== null || !coordinator.openWork(workId)) return;
     setShowCreate(false);
     resetEntryPresentation();
   }, [coordinator, resetEntryPresentation]);
@@ -298,19 +329,23 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
       const plan = coordinator.guard(opts?.headWrite, opts?.allowSave);
       if (!plan) return;
       const consent = opts?.sessionDeparture ? sessionConsent(opts.sessionDeparture) : null;
-      const beforeProceed = () => !assetLockRef.current && (opts?.beforeDeparture?.() ?? true) && (consent?.confirm() ?? true);
+      const pending = pendingGuideRef.current;
+      const allowed = () => !assetLockRef.current && (opts?.beforeDeparture?.() ?? true) && (consent?.confirm() ?? true);
+      const beforeProceed = () => pendingGuideRef.current === pending && allowed();
       const guardedProceed: GuardProceed = (base) => {
-        if (beforeProceed()) proceed(base);
+        if (pendingGuideRef.current === null && allowed()) proceed(base);
       };
-      if (!plan.dirty) {
+      if (!plan.dirty && pending === null) {
         guardedProceed(plan.base);
         return;
       }
       setConfirm({
-        message,
+        message: pending === null ? message : plan.dirty
+          ? "Discard the unfinished form and all unsaved edits before continuing?"
+          : "Discard the unfinished form before continuing?",
         proceed: guardedProceed,
         beforeProceed,
-        allowSave: plan.allowSave,
+        allowSave: pending === null && plan.allowSave,
       });
     },
     [coordinator, sessionConsent],
@@ -319,7 +354,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
   useEffect(() => navigation?.register({
     prepare() {
       const consent = sessionConsent("work", true);
-      const validate = () => !assetLockRef.current && coordinator.readyToLeave() && consent.coversCurrent();
+      const validate = () => !assetLockRef.current && pendingGuideRef.current === null && coordinator.readyToLeave() && consent.coversCurrent();
       return (proceed, isCurrent) => {
         requireClean(() => proceed(validate), copy.leaveStudio, {
           // Check ownership before Save/Discard runs, not just afterward.
@@ -328,7 +363,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
       };
     },
     warnOnUnload() {
-      return assetLockRef.current || !coordinator.readyToLeave() || Boolean(
+      return assetLockRef.current || pendingGuideRef.current !== null || !coordinator.readyToLeave() || Boolean(
         creationRisksRef.current.creator || creationRisksRef.current.play ||
         creatorSessionRef.current?.() || playEntryRef.current,
       );
@@ -418,7 +453,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
   const startPlay = (historicalRevisionId?: string) => {
     const requested = historicalRevisionId ?? head?.revisionId;
     if (!requested) return;
-    if (playRevisionId === requested && (historicalRevisionId || !dirty)) {
+    if (playRevisionId === requested && pendingGuideRef.current === null && (historicalRevisionId || !dirty)) {
       jumpTo(playRegion.current);
       return;
     }
@@ -444,9 +479,9 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
     if (playRevisionId) jumpTo(playRegion.current);
   }, [playRevisionId]);
 
-  const saveBlocked = assetLocked || busy || formInvalid || staleDraft || recovery.kind !== "none";
+  const saveBlocked = guideHasInput || assetLocked || busy || formInvalid || staleDraft || recovery.kind !== "none";
   const confirmSave = (dialog: ConfirmState) => {
-    if (assetLockRef.current || (dialog.beforeProceed && !dialog.beforeProceed())) return;
+    if (assetLockRef.current || pendingGuideRef.current !== null || (dialog.beforeProceed && !dialog.beforeProceed())) return;
     // Close the dialog first so its discard continuation cannot race the save.
     clearConfirm();
     void save(dialog.proceed);
@@ -459,30 +494,46 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
   };
 
   const selectWorkspaceResource = (next: Parameters<typeof onSelectResource>[0]) => {
-    if (assetLockRef.current || coordinator.getSnapshot().editsBlocked) return;
+    if (assetLockRef.current || pendingGuideRef.current !== null || coordinator.getSnapshot().editsBlocked) return;
     const active = coordinator.getSnapshot().selection;
     const alreadySelected = active && selectionKey(active) === selectionKey(next);
     if (!alreadySelected) onSelectResource(next);
     if (alreadySelected || coordinator.getSnapshot().selection === next) {
-      setGuidedScene(null);
+      closeGuide();
       setView(next.kind === "action" || next.kind === "variable" || next.kind === "asset" ? "advanced" : "edit");
       setPhonePane("inspector");
     }
   };
-  const openGuidedScene = (targetPageId?: string) => {
+  const openGuide = (mode: GuideMode, targetPageId?: string) => {
     const current = coordinator.getSnapshot();
-    if (assetLockRef.current || current.editsBlocked || current.formInvalid || current.staleDraft ||
+    if (assetLockRef.current || pendingGuideRef.current !== null || current.editsBlocked || current.formInvalid || current.staleDraft ||
         !current.openWorkId || !current.head) return;
-    setGuidedScene({ workGen: current.workGen, workId: current.openWorkId, revisionId: current.head.revisionId,
+    setGuide({ mode, workGen: current.workGen, workId: current.openWorkId, revisionId: current.head.revisionId,
       pageId: targetPageId, epoch: current.formEpoch, nonce: ++guideSequence.current,
       target: targetPageId ? JSON.stringify(current.workingDefinition?.pages[targetPageId]) : "" });
   };
+  const finishGuide = () => {
+    mountedGuide.current = null;
+    if (pendingGuideRef.current !== null) clearConfirm();
+    closeGuide();
+    setView("edit");
+    setPhonePane("canvas");
+  };
+  const submitContent = (input: GuidedContent) => {
+    if (!activeGuide || mountedGuide.current !== activeGuide.nonce || input.kind !== activeGuide.mode ||
+        assetLockRef.current || !guideMatches(activeGuide)) return;
+    if (!coordinator.applyGuidedContent(input)) {
+      setNotice(t("This edit could not be added. Check the selected resources and try again."));
+      return;
+    }
+    finishGuide();
+  };
   const addWorkspaceResource = (kind: AddKind, targetPageId?: string, subtype?: ElementKind) => {
-    if (assetLockRef.current) return;
+    if (assetLockRef.current || pendingGuideRef.current !== null) return;
     const old = coordinator.getSnapshot().selection;
     onAdd(kind, targetPageId, subtype);
     if (old !== coordinator.getSnapshot().selection) {
-      setGuidedScene(null);
+      closeGuide();
       setView(kind === "action" || kind === "variable" || kind === "asset" ? "advanced" : "edit");
       setPhonePane("inspector");
     }
@@ -646,7 +697,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
               baseRevisionId={bufferBase ?? head.revisionId}
               operationsText={operationsText}
               allowSelect={
-                (editing || view === "preview") && (choice.kind === "manual" ||
+                !guideHasInput && (editing || view === "preview") && (choice.kind === "manual" ||
                 (choice.kind === "revision" &&
                   choice.revisionId === head.revisionId))
               }
@@ -662,6 +713,8 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
               // operations, so it is blocked while a field is
               // invalid instead of showing a candidate that
               // disagrees with what the author sees.
+              onManualValidation={(details, base, operations) =>
+                coordinator.reportPreviewValidation(workGen, openWorkId, base, operations, details)}
               manualBlocked={formInvalid || staleDraft}
             />
   ) : null;
@@ -677,7 +730,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
           works={works} openWorkId={openWorkId} openTitle={head?.definition.title} hasHead={Boolean(head)}
           workSelectionBlocked={assetLocked || busy || confirm !== null || recovery.kind === "unknown"}
           dirty={dirty} isSaved={!busy && recovery.kind === "none"} saving={saving} saveBlocked={!dirty || assetLocked || saveBlocked}
-          discardBlocked={!dirty || assetLocked || busy || recovery.kind === "unknown"}
+          discardBlocked={!dirty || guideHasInput || assetLocked || busy || recovery.kind === "unknown"}
           onSwitchWork={switchWork}
           onNewWork={requestNewWork}
           onSave={() => void save()}
@@ -685,18 +738,22 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
           onHistory={() => switchWorkspaceView("versions")}
           onPlay={() => startPlay()}
           onPreview={() => {
-             if (!assetLockRef.current) {
+             if (!assetLockRef.current && pendingGuideRef.current === null) {
                if (view !== "preview") setWorkspacePreviewSource(null);
                switchWorkspaceView("preview");
              }
            }}
-          viewBlocked={assetLocked} versionsActive={view === "versions"}
+          viewBlocked={assetLocked || guideHasInput} versionsActive={view === "versions"}
           playBlocked={assetLocked || busy || confirm !== null || recovery.kind === "unknown" || recovery.kind === "sync-required"}
-          onDiscard={() => setConfirm({
-            message: "Discard all unsaved edits?",
-            proceed: () => {},
-            allowSave: false,
-          })}
+          onDiscard={() => {
+            if (pendingGuideRef.current !== null) return;
+            setConfirm({
+              message: "Discard all unsaved edits?",
+              proceed: () => {},
+              beforeProceed: () => pendingGuideRef.current === null,
+              allowSave: false,
+            });
+          }}
         />
       }
       navigation={
@@ -707,12 +764,13 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
               onClick={() => setRailExpanded(value => !value)}>{t("Workspace")} <ChevronDown size={16} aria-hidden /></button>
             <div id="studio-workspace-navigation" className="studio-rail-content">
               <button type="button" className="ed-button studio-ai-entry" aria-current={view === "create"}
-                disabled={assetLocked} onClick={() => switchWorkspaceView("create")}><Sparkles size={16} aria-hidden /> {t("AI Create")}</button>
-              <fieldset disabled={editsBlocked || assetLocked} className="ed-freeze">
+                disabled={assetLocked || guideHasInput} onClick={() => switchWorkspaceView("create")}><Sparkles size={16} aria-hidden /> {t("AI Create")}</button>
+              <fieldset disabled={editsBlocked || assetLocked || guideHasInput} className="ed-freeze">
                 <ResourceNav
                   definition={workingDefinition} selection={view === "edit" ? selection : null}
                   onSelect={selectWorkspaceResource} onAdd={addWorkspaceResource}
-                  onAddScene={() => openGuidedScene()}
+                  onAddScene={() => openGuide("scene")}
+                  onAddChat={() => openGuide("chat")}
                   onAdvanced={() => switchWorkspaceView("advanced")}
                 />
               </fieldset>
@@ -756,13 +814,13 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
           <RevisionStatus
             head={head} operationCount={buffer.length} bufferBase={bufferBase}
             notice={notice} error={error} inspectedHead={inspectedHead}
-            recovery={recovery} busy={busy || assetLocked} formInvalid={formInvalid} staleHead={staleHead}
+            recovery={recovery} busy={busy || assetLocked || guideHasInput} formInvalid={formInvalid} staleHead={staleHead}
             committedRevisionId={committedRevisionId} cleanupFailure={cleanupFailure}
             abandonArmed={abandonArmed} onSetAbandonArmed={setAbandonArmed}
             onRetryRecovery={() => { if (!assetLockRef.current) void retryRecovery(); }}
             onAbandonRecovery={() => { if (!assetLockRef.current) void abandonRecovery(); }}
             onRetryCleanup={() => void retryCleanupClose()}
-            onReload={() => { if (!assetLockRef.current) void reloadHead(); }}
+            onReload={() => { if (!assetLockRef.current && pendingGuideRef.current === null) void reloadHead(); }}
           >
             {confirm ? (
               <DraftConfirmation
@@ -776,6 +834,15 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
             ) : null}
           </RevisionStatus>
 
+          {!!draftProblems.length && workingDefinition && <section className="ed-panel" aria-label={t("Fix draft fields")}>
+            <h2>{t("Fix draft fields")}</h2>
+            <ul>{draftProblems.map((problem, index) => <li key={index}>
+              <button type="button" className="ed-button" disabled={editsBlocked || formInvalid || assetLocked || guideHasInput}
+                onClick={() => selectWorkspaceResource(problem.resource)}>
+                {contextualSelectionLabel(problem.resource, workingDefinition, t)}
+              </button>{" "}{problem.message ?? problem.code}
+            </li>)}</ul>
+          </section>}
           {playRevisionId ? <div ref={playRegion} tabIndex={-1} className="studio-section">
             {/* PlayEntry remains mounted independently of preview and locale. */}
             <PlayEntry
@@ -799,28 +866,48 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
             />
           </div> : null}
 
-          {guidedScene && guidedOwner && isCurrent(guidedScene.workGen, guidedScene.workId) && head && <div className="ed-panel"
-            ref={guidedBackgroundRef} tabIndex={-1} role="region" aria-label={t(guidedScene.pageId ? "Replace background" : "Add scene")}>
+          {activeGuide && isCurrent(activeGuide.workGen, activeGuide.workId) && head && workingDefinition && <div className="ed-panel"
+            ref={guideRef} tabIndex={-1} role="region" aria-label={t(guideLabel(activeGuide.mode))}>
             <div className="ed-actions">
-              <h2>{t(guidedScene.pageId ? "Replace background" : "Add scene")}</h2>
+              <h2>{t(guideLabel(activeGuide.mode))}</h2>
               <button type="button" className="ed-button" disabled={assetLocked}
-                onClick={() => { if (!assetLockRef.current) setGuidedScene(null); }}>{t("Cancel")}</button>
+                onClick={() => {
+                  if (assetLockRef.current) return;
+                  if (pendingGuideRef.current !== null) clearConfirm();
+                  closeGuide();
+                }}>{t("Cancel")}</button>
             </div>
-            <p>{t("Choose a background. The scene uses the image’s original ratio.")}</p>
-            <StudioAssets key={guidedOwner}
-              client={client} navigation={navigation} workId={guidedScene.workId} storyTitle={head.definition.title}
-              anyImage disabled={editsBlocked || formInvalid || staleDraft || guidedScene.revisionId !== head.revisionId}
-              canStart={() => canAssetStart(guidedOwner)} onLocked={locked => onAssetLock(guidedOwner, locked)} onSelect={asset => {
-                if (assetLockRef.current || !canAssetStart(guidedOwner)) return;
-                if (!guideMatches(guidedScene) ||
-                    !coordinator.applyGuidedScene(asset, guidedScene.pageId)) {
-                  setNotice(t("This background could not be used in the current draft. Reopen the picker and try again."));
-                  return;
-                }
-                setGuidedScene(null);
-                setView("edit");
-                setPhonePane("canvas");
-              }} />
+            {guideHasInput && <p className="ed-status" role="status">{t(guideTargetChanged
+              ? "The work changed. Your form is still here, but cannot be added to this draft."
+              : "Finish or cancel this form before switching resources or saving.")}</p>}
+            {guidedOwner ? <>
+              <p>{activeGuide.mode === "image"
+                ? t("Choose an image to add to the draft. Scene images start centered at their original proportions.")
+                : t("Choose a background. The scene uses the image’s original ratio.")}</p>
+              <StudioAssets key={guidedOwner}
+                client={client} navigation={navigation} workId={activeGuide.workId} storyTitle={head.definition.title}
+                anyImage disabled={editsBlocked || formInvalid || staleDraft || activeGuide.revisionId !== head.revisionId}
+                canStart={() => canAssetStart(guidedOwner)} onLocked={locked => onAssetLock(guidedOwner, locked)} onSelect={asset => {
+                  if (assetLockRef.current || !canAssetStart(guidedOwner)) return;
+                  if (activeGuide.mode === "image" && activeGuide.pageId) {
+                    submitContent({ kind: "image", asset, pageId: activeGuide.pageId });
+                    return;
+                  }
+                  if (!guideMatches(activeGuide) || !coordinator.applyGuidedScene(asset, activeGuide.pageId)) {
+                    setNotice(t("This background could not be used in the current draft. Reopen the picker and try again."));
+                    return;
+                  }
+                  finishGuide();
+                }} />
+            </> : (activeGuide.mode === "chat" || activeGuide.mode === "text" || activeGuide.mode === "interaction") &&
+              <GuidedContentForm key={activeGuide.nonce} mode={activeGuide.mode} pageId={activeGuide.pageId}
+                definition={workingDefinition} blocked={editsBlocked || formInvalid || staleDraft || guideTargetChanged}
+                onEdit={() => {
+                  if (mountedGuide.current !== activeGuide.nonce) return;
+                  if (pendingGuideRef.current === null) clearConfirm();
+                  pendingGuideRef.current = activeGuide.nonce;
+                  setPendingGuide(activeGuide.nonce);
+                }} onSubmit={submitContent} />}
           </div>}
           {view === "edit" && pageId && <div className="studio-phone-switch ed-actions">
             <button type="button" className="ed-button" aria-pressed={phonePane === "canvas"} onClick={() => setPhonePane("canvas")}>{t("Canvas")}</button>
@@ -839,7 +926,7 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
             <p>{t(candidateShown ? "This proposal does not change a page. Open View changes to inspect its fields."
               : "Preview a proposal here before approving it. Your saved story stays unchanged.")}</p>
           </aside>}
-          {view === "advanced" && <fieldset disabled={editsBlocked || assetLocked} className="ed-freeze studio-advanced-fieldset">
+          {view === "advanced" && <fieldset disabled={editsBlocked || assetLocked || guideHasInput} className="ed-freeze studio-advanced-fieldset">
             <AdvancedResources definition={workingDefinition} selection={selection}
               onSelect={selectWorkspaceResource} onAdd={addWorkspaceResource} />
             {selection && !advancedSelection && <button type="button" className="ed-button"
@@ -856,9 +943,9 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
 
             {view === "edit" && pageId
               ? <SceneTools definition={workingDefinition} pageId={pageId} selection={selection}
-                  blocked={editsBlocked || assetLocked} onSelect={selectWorkspaceResource}
-                  onBackground={() => openGuidedScene(pageId)}
-                  onAdd={kind => addWorkspaceResource("element", pageId, kind)}>
+                  blocked={editsBlocked || assetLocked || guideHasInput} onSelect={selectWorkspaceResource}
+                  onBackground={() => openGuide("background", pageId)}
+                  onAdd={kind => openGuide(kind === "image" || kind === "text" ? kind : "interaction", pageId)}>
                   {renderPreview(contextualPreview, true)}
                 </SceneTools>
               : showCanvas ? renderPreview(contextualPreview) : null}
@@ -866,14 +953,19 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
           <div ref={propertiesRegion} tabIndex={-1} className="studio-section studio-properties" hidden={view !== "edit" && !(view === "advanced" && advancedSelection)}>
             <ResourceInspector
               selection={selection}
-              blocked={editsBlocked || assetLocked}
+              blocked={editsBlocked || assetLocked || guideHasInput}
+              feedback={selection ? field => {
+                const matching = draftProblems.filter(problem => problem.field === field &&
+                  selectionKey(problem.resource) === selectionKey(selection));
+                return matching.length ? matching.map(problem => problem.message ?? problem.code).join("; ") : undefined;
+              } : undefined}
               formKey={selection ? `${selectionKey(selection)}:${buffer.length > 0 ? bufferBase ?? head.revisionId : head.revisionId}:${formEpoch}` : ""}
               definition={workingDefinition}
               assets={assets}
               capabilities={capabilities}
-              onOperation={op => { if (!assetLockRef.current) onOperation(op); }}
+              onOperation={op => { if (!assetLockRef.current && pendingGuideRef.current === null) onOperation(op); }}
               onRemoveElement={(pid, id) => {
-                if (assetLockRef.current) return;
+                if (assetLockRef.current || pendingGuideRef.current !== null) return;
                 onRemoveElement(pid, id);
                 if (!coordinator.getSnapshot().selection) selectWorkspaceResource({ kind: "page", id: pid });
               }}

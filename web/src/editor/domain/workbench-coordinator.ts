@@ -1,7 +1,9 @@
+import { mapDraftProblems } from "./draft-validation";
+import { planGuidedContent, type GuidedContent } from "./guided-content";
 import { planScene } from "./guided-scene";
 import type { LibraryAsset } from "../../api";
 import {
-  describeApiError, type AssetSummary, type ElementKind, type FrozenRequest, type LoreFrameClient,
+  describeApiError, type ApiErrorDetail, type AssetSummary, type ElementKind, type FrozenRequest, type LoreFrameClient,
 } from "../../api";
 import type { Operation } from "../operations";
 import type { AddKind, ResourceSelection } from "./editor-contracts";
@@ -52,6 +54,7 @@ export class WorkbenchCoordinator {
       }
     }
     if (next.buffer !== previous.buffer) next.operationsText = draftText(next.buffer);
+    if (next.operationsText !== previous.operationsText || next.head !== previous.head) next.draftProblems = [];
     next.dirty = next.buffer.length > 0 || next.formInvalid;
     next.staleDraft = next.buffer.length > 0 && next.bufferBase !== null &&
       (next.bufferBase !== next.head?.revisionId || (next.inspectedHead !== null && next.inspectedHead !== next.bufferBase));
@@ -169,6 +172,14 @@ export class WorkbenchCoordinator {
     }
   };
 
+  reportPreviewValidation = (gen: number, id: string, base: string, operations: string, details: readonly ApiErrorDetail[]) => {
+    const { bufferBase, head, operationsText, workingDefinition, buffer, formInvalid, staleDraft, editsBlocked } = this.state;
+    if (!this.isCurrent(gen, id) || !head || base !== (bufferBase ?? head.revisionId) || operations !== operationsText ||
+        formInvalid || staleDraft || editsBlocked) return;
+    const problems = mapDraftProblems(details, workingDefinition, buffer);
+    if (problems.length) this.change({ draftProblems: problems });
+  };
+
   setPreviewChoice = (value: EditorSnapshot["previewChoice"]) => this.change({ previewChoice: value });
   setSelectedProposal = (value: EditorSnapshot["selectedProposal"]) => this.change({ selectedProposal: value });
   setNotice = (value: string | null) => this.change({ notice: value });
@@ -241,6 +252,16 @@ export class WorkbenchCoordinator {
     this.change({ ...next, selection: { kind: "page", id: plan.pageId },
       // The same-page replacement must refresh clean local form fields.
       formEpoch: this.state.formEpoch + 1, notice: null });
+    return true;
+  };
+
+  applyGuidedContent = (input: GuidedContent) => {
+    const { openWorkId, workingDefinition, editsBlocked, formInvalid, staleDraft } = this.state;
+    if (!openWorkId || !workingDefinition || editsBlocked || formInvalid || staleDraft) return false;
+    const plan = planGuidedContent(workingDefinition, openWorkId, input);
+    const next = plan && editDraftBatch(this.state, plan.operations);
+    if (!plan || !next) return false;
+    this.change({ ...next, selection: plan.selection, formEpoch: this.state.formEpoch + 1, notice: null });
     return true;
   };
 

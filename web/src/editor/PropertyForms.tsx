@@ -20,7 +20,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { AssetSummary, CapabilitySet, EffectKind, Operation, VariableType, WorkDefinition } from "../api";
 import { setEntryPageOp, setOpeningOp, setTitleOp, upsertActionOp, upsertAssetOp, upsertCharacterOp, upsertElementOp, upsertPageOp, upsertVariableOp, upsertWorldbookOp } from "./operations";
 import type { ResourceSelection } from "./domain/editor-contracts";
-import type { ValidityReport } from "./forms/fields";
+import type { ValidityReport, FieldFeedback } from "./forms/fields";
 import { WorkTitleForm, OpeningForm, EntryPageForm } from "./forms/story";
 import { CharacterForm } from "./forms/character";
 import { PageForm, ElementForm } from "./forms/page-elements";
@@ -32,6 +32,7 @@ export interface PropertyFormsProps {
   selection: ResourceSelection;
   assets: AssetSummary[];
   capabilities: CapabilitySet | null;
+  feedback?: FieldFeedback;
   onOperation: (op: Operation) => void;
   onRemoveElement: (pageId: string, elementId: string) => void;
   /** Reports whether the whole form is currently valid. */
@@ -52,6 +53,7 @@ export function PropertyForms({
   assets,
   capabilities,
   onOperation,
+  feedback,
   onRemoveElement,
   onValidityChange,
 }: PropertyFormsProps) {
@@ -133,6 +135,7 @@ export function PropertyForms({
       if (!page) return <p>{t("No such page.")}</p>;
       return (
         <PageForm
+          feedback={feedback}
           page={page}
           characters={definition.characters}
           assetRefs={definition.assets}
@@ -152,6 +155,7 @@ export function PropertyForms({
       if (!element) return <p>{t("No such element.")}</p>;
       return (
         <ElementForm
+          feedback={feedback}
           element={element}
           pageLayout={page.layout.kind}
           actions={definition.actions}
@@ -172,6 +176,7 @@ export function PropertyForms({
       if (!action) return <p>{t("No such action.")}</p>;
       return (
         <ActionForm
+          feedback={feedback}
           action={action}
           variables={definition.variables}
           pages={definition.pages}

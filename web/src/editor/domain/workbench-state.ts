@@ -1,3 +1,4 @@
+import type { DraftProblem } from "./draft-validation";
 import type { ProposalDetail, ProposalSummary, RevisionDetail, WorkDefinition } from "../../api";
 import type { Operation } from "../operations";
 import type { PreviewChoice, ResourceSelection } from "./editor-contracts";
@@ -33,6 +34,7 @@ export interface EditorSnapshot {
   inspectedHead: string | null;
   notice: string | null;
   error: string | null;
+  draftProblems: DraftProblem[];
 }
 
 export function emptyScope(): EditorSnapshot {
@@ -43,6 +45,6 @@ export function emptyScope(): EditorSnapshot {
     selectedProposal: null, previewChoice: null, formInvalid: false, formEpoch: 0,
     dirty: false, staleDraft: false, busy: false, editsBlocked: false, saving: false,
     recovery: { kind: "none" }, retrySignal: null, staleHead: null, committedRevisionId: null,
-    inspectedHead: null, notice: null, error: null,
+    inspectedHead: null, notice: null, error: null, draftProblems: [],
   };
 }

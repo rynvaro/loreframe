@@ -34,7 +34,7 @@ import {
   type PageView,
 } from "../renderer";
 import {
-  describeApiError,
+  ApiError, describeApiError, type ApiErrorDetail,
   LoreFrameClient,
   type PreviewResponse,
   workAssetImageURL,
@@ -174,6 +174,7 @@ export interface PreviewPaneProps {
   mode?: "standard" | "candidate" | "historical" | "canvas";
   candidateStatus?: NonNullable<PreviewResponse["source"]["proposalStatus"]>;
   onSelectElement: (pageId: string, elementId: string) => void;
+  onManualValidation?: (details: readonly ApiErrorDetail[], base: string, operations: string) => void;
   /**
    * A manual preview omits invalid draft text from its
    * operations, so it is blocked while a field is invalid
@@ -197,6 +198,7 @@ export function PreviewPane({
   mode = "standard",
   candidateStatus,
   onSelectElement,
+  onManualValidation,
   manualBlocked,
 }: PreviewPaneProps) {
   const t = useStudioText();
@@ -211,7 +213,8 @@ export function PreviewPane({
   const blockedManual = choice.kind === "manual" && manualBlocked;
   const previewKey = JSON.stringify([workId, choice, pageId, manualBase, manualOperations]);
   const preview = result?.key === previewKey && !blockedManual ? result.response : null;
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setError] = useState<{ key: string; message: string } | null>(null);
+  const error = failure?.key === previewKey && !blockedManual ? failure.message : null;
   const [loading, setLoading] = useState(false);
 
   const choiceKey = JSON.stringify(choice);
@@ -295,7 +298,7 @@ export function PreviewPane({
         );
         if (problem !== null) {
           setResult(null);
-          setError(problem);
+          setError({ key: previewKey, message: problem });
           return;
         }
         // A successful retry clears the previous error for the
@@ -306,7 +309,10 @@ export function PreviewPane({
       } catch (err) {
         if (cancelled) return;
         setResult(null);
-        setError(describeApiError(err));
+        setError({ key: previewKey, message: describeApiError(err) });
+        if (choice.kind === "manual" && err instanceof ApiError && err.details.length) {
+          onManualValidation?.(err.details, baseRevisionId, operationsText ?? "[]");
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }

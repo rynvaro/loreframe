@@ -1,3 +1,4 @@
+import { mapDraftProblems } from "./draft-validation";
 import { ApiError, TransportError, describeApiError, type FrozenRequest, type LoreFrameClient } from "../../api";
 import { buildSaveFrozen, frozenOperationsText } from "./draft";
 import { describeHeadOperation, type HeadOperation } from "./head-operation";
@@ -33,7 +34,7 @@ export async function saveHead(
   port: HeadCommands, after?: (revisionId: string) => void, frozen?: FrozenRequest, onAccepted?: () => void,
 ) {
   const { head, openWorkId: workId, workGen: generation, formInvalid, staleDraft,
-    bufferBase, operationsText, recovery } = port.snapshot();
+    bufferBase, operationsText, recovery, buffer, workingDefinition } = port.snapshot();
   if (!head || !workId) return;
   if (!frozen && (formInvalid || staleDraft)) {
     port.change({ error: "Correct invalid input or discard the stale draft before saving." });
@@ -56,7 +57,7 @@ export async function saveHead(
   const current = () => port.isCurrent(generation, workId) && port.owns(token);
   const consumedDraft = () => frozenOperationsText(effective) === port.snapshot().operationsText
     ? { buffer: [], bufferBase: null, baseDefinition: null } : {};
-  port.change({ saving: true, error: null, staleHead: null, committedRevisionId: null,
+  port.change({ saving: true, error: null, draftProblems: [], staleHead: null, committedRevisionId: null,
     ...(frozen ? { recovery: { kind: "none" } } : {}) });
   let continuation: string | null = null;
   try {
@@ -99,7 +100,10 @@ export async function saveHead(
         error: `Stale base: ${describeApiError(error)} The head moved${staleHead ? ` to ${staleHead}` : ""}. Reload the head and reconcile explicitly; the buffer is kept and never auto-rebased.`,
       });
     } else {
-      port.change({ error: describeApiError(error), ...(frozen ? {
+      port.change({ error: describeApiError(error),
+        ...(error instanceof ApiError && error.details.length && frozenOperationsText(effective) === operationsText
+          ? { draftProblems: mapDraftProblems(error.details, workingDefinition, buffer) } : {}),
+        ...(frozen ? {
         recovery: { kind: "sync-required", workId, generation,
           reason: "The retained save could not be replayed; reconcile the head before continuing." },
       } : {}) });

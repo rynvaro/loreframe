@@ -2,7 +2,7 @@ import { actionChoiceLabels, namedResource } from "../resource-selection";
 import { useStudioText } from "../studio-copy";
 import type { Action, AssetRef, AssetSummary, Character, ElementKind, Layout, Variable, WorkDefinition, WorkElement } from "../../api";
 import { isRawNumber, type RawNumber } from "../operations";
-import { Field, AssetKeySelect, NumberField, type ValidityReport } from "./fields";
+import { Field, AssetKeySelect, NumberField, type ValidityReport, type FieldFeedback } from "./fields";
 import { ConditionEditor } from "./conditions";
 
 export function PageForm({
@@ -11,6 +11,7 @@ export function PageForm({
   assetRefs,
   assets,
   onChange,
+  feedback,
   onValidityChange,
 }: {
   page: WorkDefinition["pages"][string];
@@ -18,6 +19,7 @@ export function PageForm({
   assetRefs: Record<string, AssetRef>;
   assets: AssetSummary[];
   onChange: (next: WorkDefinition["pages"][string]) => void;
+  feedback?: FieldFeedback;
   onValidityChange?: ValidityReport;
 }) {
   const t = useStudioText();
@@ -32,14 +34,14 @@ export function PageForm({
       : 1.5;
   return (
     <>
-      <Field label={t("Page title")}>
+      <Field label={t("Page title")} error={feedback?.("title")}>
         <input
           type="text"
           value={page.title}
           onChange={(event) => onChange({ ...page, title: event.target.value })}
         />
       </Field>
-      <Field label={t("Layout kind")}>
+      <Field label={t("Layout kind")} error={feedback?.("layout.kind")}>
         <select
           value={layout.kind}
           onChange={(event) => {
@@ -64,7 +66,7 @@ export function PageForm({
         </select>
       </Field>
       {layout.kind === "chat" ? (
-        <Field label={t("Character")}>
+        <Field label={t("Character")} error={feedback?.("layout.characterId")}>
           <select
             value={layout.characterId ?? ""}
             onChange={(event) =>
@@ -84,6 +86,7 @@ export function PageForm({
         <>
           <AssetKeySelect
             label={t("Background asset")}
+            feedback={feedback?.("layout.backgroundAssetId")}
             value={layout.backgroundAssetId}
             assetRefs={assetRefs}
             catalog={assets}
@@ -101,6 +104,7 @@ export function PageForm({
             }
             hint={t("Must match the background asset's intrinsic ratio.")}
             validityKey="page:aspectRatio"
+            feedback={feedback?.("layout.aspectRatio")}
             onValidityChange={onValidityChange}
           />
         </>
@@ -119,6 +123,7 @@ export function ElementForm({
   variables,
   onChange,
   onRemove,
+  feedback,
   onValidityChange,
 }: {
   element: WorkElement;
@@ -130,6 +135,7 @@ export function ElementForm({
   variables: Record<string, Variable>;
   onChange: (next: WorkElement) => void;
   onRemove: () => void;
+  feedback?: FieldFeedback;
   onValidityChange?: ValidityReport;
 }) {
   const t = useStudioText();
@@ -166,6 +172,7 @@ export function ElementForm({
         onChange({
           ...base,
           kind,
+          rect: element.rect ?? (pageLayout === "scene" ? { x: 0.35, y: 0.43, width: 0.3, height: 0.14 } : undefined),
           label: element.label,
           actionId: element.actionId,
         });
@@ -185,7 +192,7 @@ export function ElementForm({
   };
   return (
     <>
-      <Field label={t("Element kind")}>
+      <Field label={t("Element kind")} error={feedback?.("kind")}>
         <select
           value={element.kind}
           onChange={(event) => {
@@ -200,7 +207,7 @@ export function ElementForm({
       </Field>
       {(element.kind === "button" || element.kind === "hotspot") && (
         <>
-          <Field label={t("Label")}>
+          <Field label={t("Label")} error={feedback?.("label")}>
             <input
               type="text"
               value={element.label ?? ""}
@@ -209,7 +216,7 @@ export function ElementForm({
               }
             />
           </Field>
-          <Field label={t("Action")}>
+          <Field label={t("Action")} error={feedback?.("actionId")}>
             <select
               value={element.actionId ?? ""}
               onChange={(event) =>
@@ -232,6 +239,7 @@ export function ElementForm({
         <>
           <AssetKeySelect
             label={t("Asset")}
+            feedback={feedback?.("assetId")}
             value={element.assetId}
             assetRefs={assetRefs}
             catalog={assets}
@@ -239,7 +247,7 @@ export function ElementForm({
             emptyLabel={t("Select an approved asset")}
             onChange={(value) => onChange({ ...element, assetId: value })}
           />
-          <Field label={t("Alt text (empty for decorative images)")}>
+          <Field label={t("Alt text (empty for decorative images)")} error={feedback?.("alt")}>
             <input
               type="text"
               value={element.alt ?? ""}
@@ -251,7 +259,7 @@ export function ElementForm({
         </>
       )}
       {element.kind === "text" && (
-        <Field label={t("Text")}>
+        <Field label={t("Text")} error={feedback?.("text")}>
           <textarea
             rows={3}
             value={element.text ?? ""}
@@ -261,6 +269,7 @@ export function ElementForm({
           />
         </Field>
       )}
+      {!element.rect && feedback?.("rect") && <p className="ed-field-error">{feedback("rect")}</p>}
       {element.rect ? (
         <div>
           <div className="ed-field">
@@ -280,6 +289,7 @@ export function ElementForm({
               }
               onChange={(value) => setRect({ [field]: value })}
               validityKey={`element:rect:${field}`}
+              feedback={feedback?.(`rect.${field}`) ?? feedback?.("rect")}
               onValidityChange={onValidityChange}
             />
           ))}
