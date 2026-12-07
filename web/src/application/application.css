@@ -340,6 +340,7 @@
 .lf-generation-review-spec dd,
 .lf-generation-review-footer p { margin: 0; }
 .lf-generation-review-head p { color: var(--lf-text-muted); font-size: .875rem; }
+.lf-generation-review-name { margin-block-start: .5rem; max-width: 28rem; }
 .lf-generation-review-head h3 { margin-block-start: .25rem; font-size: 1.3rem; }
 .lf-generation-review-grid {
   display: grid;

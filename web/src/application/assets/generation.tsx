@@ -40,6 +40,13 @@ const controlOrSurrogate = /[\p{Cc}\p{Cs}]/u;
 const scalarLength = (value: string) => Array.from(value).length;
 const trimSpace = (value: string) => value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
 
+function imageNameProblem(raw: string): FormProblem | undefined {
+  const value = trimSpace(raw);
+  if (controlOrSurrogate.test(raw)) return { field: "name", code: "control" };
+  if (!value) return { field: "name", code: "empty" };
+  if (scalarLength(value) > 80) return { field: "name", code: "length", max: 80 };
+}
+
 function facetFits(value: string): boolean {
   // Check common compatibility and case-fold expansions locally; the
   // server remains authoritative for its full Unicode case-fold table.
@@ -133,10 +140,11 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     if (controlOrSurrogate.test(brief.replace(/[\r\n\t]/gu, ""))) problems.push({ field: "brief", code: "control" });
     else if (!trimSpace(brief)) problems.push({ field: "brief", code: "empty" });
     else if (scalarLength(brief) > 2000) problems.push({ field: "brief", code: "length", max: 2000 });
-    for (const [field, max] of [["name", 80], ["category", 64], ["style", 64], ["description", 400]] as const) {
+    const nameProblem = imageNameProblem(raw("name"));
+    if (nameProblem) problems.push(nameProblem);
+    for (const [field, max] of [["category", 64], ["style", 64], ["description", 400]] as const) {
       const value = text(field);
       if (controlOrSurrogate.test(raw(field))) problems.push({ field, code: "control" });
-      else if (field === "name" && !value) problems.push({ field, code: "empty" });
       else if (scalarLength(value) > max) problems.push({ field, code: "length", max });
       else if ((field === "category" || field === "style") && !facetFits(value)) problems.push({ field, code: "facet" });
     }
@@ -234,6 +242,21 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     }
   }
 
+  function confirmReview(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!review) return;
+    const name = String(new FormData(event.currentTarget).get("name") ?? "");
+    const problem = imageNameProblem(name);
+    if (problem) {
+      setFormProblems([problem]);
+      event.currentTarget.querySelector("input")?.focus();
+      return;
+    }
+    setFormProblems([]);
+    const { constraints } = review;
+    begin({ ...review, constraints: { ...constraints, metadata: { ...constraints.metadata, name: trimSpace(name) } } });
+  }
+
   function begin(draft: Draft) {
     if (current.current || canStart?.() === false) return;
     const id = newRequestId();
@@ -281,6 +304,7 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
 
   function editReview(openSettings: boolean) {
     setReview(null);
+    setFormProblems([]);
     lock(false);
     if (openSettings && advanced.current) advanced.current.open = true;
     requestAnimationFrame(() => {
@@ -358,7 +382,7 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
         <summary>{copy.advanced}</summary>
         <p>{copy.limits}</p>
         <div className="lf-library-fields">
-          <div><label>{fields.name}<input name="name" required {...suggestedInput("name")} {...inputStatus("name")} /></label>{errorFor("name")}</div>
+          <div><label>{fields.name}<input name="name" required {...suggestedInput("name")} {...(!review ? inputStatus("name") : {})} /></label>{!review && errorFor("name")}</div>
           <label>{fields.role}<select name="role" defaultValue="background">{roles.map(role => <option value={role} key={role}>{fields[role]}</option>)}</select></label>
           <div><label>{copy.width}<input name="width" type="number" min={1} max={1600} step={1} required {...suggestedInput("width")} {...inputStatus("width")} /></label>{errorFor("width")}</div>
           <div><label>{copy.height}<input name="height" type="number" min={1} max={1600} step={1} required {...suggestedInput("height")} {...inputStatus("height")} /></label>{errorFor("height")}</div>
@@ -388,7 +412,14 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     {(review || operation) && <div ref={reviewRegion} tabIndex={-1} className="lf-generation-review">
       <header className="lf-generation-review-head">
         <p>{review ? copy.reviewTitle : copy.runTitle}</p>
-        {dimensions && <h3>{dimensions.metadata.name}</h3>}
+        {review ? <form id={`${inputId}-confirm`} className="lf-generation-review-name" noValidate onSubmit={confirmReview}>
+          <label>{fields.name}<input name="name" required {...suggestedInput("name")} {...inputStatus("name")}
+            onChange={event => {
+              suggestedInput("name").onChange(event);
+              setFormProblems([]);
+            }} /></label>
+          {errorFor("name")}
+        </form> : dimensions && <h3>{dimensions.metadata.name}</h3>}
       </header>
       {confirmed && dimensions && <div className="lf-generation-review-grid">
         <div className="lf-generation-review-brief">
@@ -419,7 +450,7 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
             <button type="button" className="lf-product-button" onClick={() => editReview(false)}>{copy.back}</button>
             <button type="button" className="lf-product-button" onClick={() => editReview(true)}>{copy.editSettings}</button>
           </div>
-          <button type="button" className="lf-product-button lf-product-primary" onClick={() => begin(review)}>{copy.confirm}</button>
+          <button type="submit" className="lf-product-button lf-product-primary" form={`${inputId}-confirm`}>{copy.confirm}</button>
         </div>
       </footer>}
       {operation && <footer className="lf-generation-review-footer">

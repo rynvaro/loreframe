@@ -137,9 +137,22 @@ class Handler(BaseHTTPRequestHandler):
                     {"op": "upsert_element", "pageId": "chat", "element": {
                         "id": "go_beach", "kind": "button", "label": "Go to beach", "actionId": "go_beach"}},
                 ]})
-        elif user_text.startswith(("Where is the lighthouse?", "What is the weather?")):
+        elif user_text.startswith(("Where is the lighthouse?", "What is the weather?", "请问灯塔在哪里？")):
             payload = text_answer("The worldbook reached the model." if "Low tide reveals a hidden door." in body
                                   else "This turn has no worldbook entry.")
+        elif user_text.startswith("fixture add pier lore") and "propose_changes" in tools:
+            if last_message.get("role") == "tool":
+                payload = text_answer("The pier lore proposal is ready.")
+            else:
+                payload = tool_call_answer("propose_pier_lore", "propose_changes", {"operations": [
+                    {"op": "upsert_worldbook_entry", "id": "pier_lore", "entry": {
+                        "enabled": True, "keywords": ["旧码头", "老码头"],
+                        "content": "A silver key lies under the old pier.",
+                    }},
+                ]})
+        elif user_text.startswith(("码头有船吗？", "请问老码头在哪里？")):
+            payload = text_answer("The pier lore reached the model." if "A silver key lies under the old pier." in body
+                                  else "This turn has no pier lore.")
         elif user_text.startswith("fixture proposal ") and "propose_changes" in tools:
             if last_message.get("role") == "tool":
                 payload = text_answer("The scene proposal is ready.")

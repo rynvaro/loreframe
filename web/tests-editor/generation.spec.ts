@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { choosePreference } from "./shell-helpers";
 
-test("a brief alone previews defaults and saves only after explicit confirmation", async ({ page }) => {
+test("a brief previews defaults and the final image name is editable before confirmation", async ({ page, request }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/assets");
   await choosePreference(page, "Language", "zh-CN");
@@ -20,7 +20,15 @@ test("a brief alone previews defaults and saves only after explicit confirmation
   await expect(panel.getByLabel("生成 ID")).toBeHidden();
   await panel.getByLabel("绘图需求").fill(brief);
   await panel.getByRole("button", { name: "检查生成请求", exact: true }).click();
-  await expect(panel.getByRole("heading", { name: "傍晚的森林", exact: true })).toBeVisible();
+  const name = panel.getByLabel("图片名称").filter({ visible: true });
+  await expect(name).toHaveValue("傍晚的森林");
+  await name.fill(" ");
+  await panel.getByRole("button", { name: "确认并生成", exact: true }).click();
+  await expect(panel.getByRole("alert")).toHaveText("请输入图片名称。");
+  await expect(name).toBeFocused();
+  expect(posts).toBe(0);
+  const custom = `夜色下的森林 ${randomUUID()}`;
+  await name.fill(custom);
   await expect(panel.getByText("场景背景", { exact: true }).filter({ visible: true })).toBeVisible();
   await expect(panel.getByText("640 × 400 · 横版")).toBeVisible();
   await expect(panel.locator("dt").filter({ hasText: "物体标记" })).toHaveCount(0);
@@ -31,9 +39,12 @@ test("a brief alone previews defaults and saves only after explicit confirmation
   const response = await committed;
   expect(response.ok(), await response.text()).toBeTruthy();
   expect(response.request().postDataJSON()).toMatchObject({
-    brief, constraints: { width: 640, height: 400, anchorNames: [], metadata: { name: "傍晚的森林", role: "background" } },
+    brief, constraints: { width: 640, height: 400, anchorNames: [], metadata: { name: custom, role: "background" } },
   });
-  expect((await response.json()).outcome.state).toBe("committed");
+  const receipt = (await response.json()).outcome;
+  expect(receipt.state).toBe("committed");
+  const search = await request.get("/api/asset-library/search", { params: { collection: "shared", q: custom } });
+  expect((await search.json()).items).toEqual([expect.objectContaining({ catalogId: receipt.asset.catalogId, name: custom })]);
   expect(posts).toBe(1);
 });
 
@@ -52,7 +63,7 @@ test("reviewed suggestions can be overridden without changing the brief or start
   });
   await brief.fill(prose);
   await review.click();
-  await expect(panel.getByRole("heading", { name: "lantern room" })).toBeVisible();
+  await expect(panel.getByLabel("Image name").filter({ visible: true })).toHaveValue("lantern room");
   await expect(panel.getByText("table", { exact: true }).filter({ visible: true })).toBeVisible();
   await panel.getByRole("button", { name: "Edit settings", exact: true }).click();
   await expect(brief).toHaveValue(prose);
@@ -61,7 +72,7 @@ test("reviewed suggestions can be overridden without changing the brief or start
   await panel.getByLabel("Canvas width").fill("512");
   await panel.getByLabel("Named object marks (optional)").fill("");
   await review.click();
-  await expect(panel.getByRole("heading", { name: "Author title" })).toBeVisible();
+  await expect(panel.getByLabel("Image name").filter({ visible: true })).toHaveValue("Author title");
   await expect(panel.getByText("512 × 640 · Portrait")).toBeVisible();
   await expect(panel.locator("dt").filter({ hasText: "Object marks" })).toHaveCount(0);
 

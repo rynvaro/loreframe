@@ -45,10 +45,44 @@ test("same AI run suggests optional worldbook; ordinary reload recovers saved fi
   for (const [input, reply] of [
     ["What is the weather?", "This turn has no worldbook entry."],
     ["Where is the lighthouse?", "The worldbook reached the model."],
+    ["请问灯塔在哪里？", "The worldbook reached the model."],
   ]) {
     await page.goto(`/play/${confirmed.workId}`);
     await page.getByRole("button", { name: "Start", exact: true }).click();
     await expect(page.getByRole("listitem").filter({ hasText: "Welcome to the coast." })).toBeVisible();
+    await page.getByLabel("Message to character").fill(input);
+    await page.getByRole("button", { name: "Send to character" }).click();
+    await expect(page.getByRole("listitem").filter({ hasText: reply })).toBeVisible();
+  }
+});
+
+test("applied Creator lore reaches the player model on a literal trigger", async ({ page, request }) => {
+  await page.goto("/studio/new");
+  await page.getByLabel("Title", { exact: true }).fill("The Old Pier");
+  await page.getByLabel("First character name").fill("Mira");
+  await page.getByLabel("Character persona").fill("A coastal guide.");
+  await page.getByLabel("Opening", { exact: true }).fill("Welcome.");
+  await page.getByRole("button", { name: "Create story", exact: true }).click();
+  await expect(page).toHaveURL(/\/studio\/works\//);
+  const id = new URL(page.url()).pathname.split("/").at(-1)!;
+  await page.getByLabel("Message to the creator").fill("fixture add pier lore");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  const proposal = page.getByRole("region", { name: "Proposal review" });
+  await expect(proposal).toBeVisible();
+  await proposal.getByRole("button", { name: "Apply proposal" }).click();
+  await expect(page.getByText("Proposal applied", { exact: true })).toBeVisible();
+  const { headRevisionId } = await (await request.get(`/api/works/${id}`)).json();
+  const rev = await (await request.get(`/api/works/${id}/revisions/${headRevisionId}`)).json();
+  expect(rev.definition.worldbook.pier_lore).toEqual({
+    enabled: true, keywords: ["旧码头", "老码头"], content: "A silver key lies under the old pier.",
+  });
+
+  for (const [input, reply] of [
+    ["码头有船吗？", "This turn has no pier lore."],
+    ["请问老码头在哪里？", "The pier lore reached the model."],
+  ]) {
+    await page.goto(`/play/${id}`);
+    await page.getByRole("button", { name: "Start", exact: true }).click();
     await page.getByLabel("Message to character").fill(input);
     await page.getByRole("button", { name: "Send to character" }).click();
     await expect(page.getByRole("listitem").filter({ hasText: reply })).toBeVisible();

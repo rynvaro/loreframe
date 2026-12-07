@@ -86,3 +86,29 @@ func TestCreatorStatefulInteractionUsesAdvertisedSchema(t *testing.T) {
 	}
 	t.Fatal("propose_changes wire schema missing")
 }
+
+func TestCreatorWorldbookSchemaRequiresExplicitEnablement(t *testing.T) {
+	for _, def := range creatorToolDefinitions() {
+		if def.Name != ToolProposeChanges {
+			continue
+		}
+		wrap := func(fields string) string {
+			return `{"operations":[{"op":"upsert_worldbook_entry","id":"pier","entry":{` + fields + `,"content":"The tide exposes a hidden door."}}]}`
+		}
+		for _, tc := range []struct {
+			fields string
+			valid  bool
+		}{
+			{`"enabled":true,"keywords":["旧码头","老码头"]`, true},
+			{`"enabled":false,"keywords":["旧码头"],"when":{"all":[{"variable":"tide","equals":"low"}]}`, true},
+			{`"keywords":["旧码头"]`, false},
+			{`"enabled":true,"keywords":"旧码头、老码头"`, false},
+		} {
+			if err := tool.ValidateArguments(def, wrap(tc.fields)); (err == nil) != tc.valid {
+				t.Errorf("worldbook arguments %s: got %v, want valid=%t", tc.fields, err, tc.valid)
+			}
+		}
+		return
+	}
+	t.Fatal("propose_changes definition missing")
+}

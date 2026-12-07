@@ -153,7 +153,7 @@ func (a *StoryInitializer) Prepare(ctx context.Context, i storydraft.Intent) (st
 	}
 	instructions := storyInitializationPrompt
 	if i.IncludeInitialWorldbook {
-		instructions += "Optionally stage up to three complete initialWorldbook entries grounded in the brief, each with one to five distinct literal keywords or short phrases that a player is likely to type, plus short setting text. Put one keyword per array item. Do not join keywords with punctuation inside an item. Keep multiword names intact; do not split on spaces or into individual Chinese characters. Prefer specific names, places and objects, not broad terms like story or world. Keep that setting text out of the player-facing opening."
+		instructions += "Optionally stage up to three complete initialWorldbook entries grounded in the brief, each with one to five distinct literal keywords or short phrases that a player is likely to type, plus short setting text. Put one keyword per array item. Do not join keywords with punctuation inside an item. Keep multiword names intact; do not split on spaces or into individual Chinese characters. Matching is literal against the player’s current message. Use short phrases in the brief’s language that a player would actually type, and keep likely alternate names as separate items. Prefer specific names, places and objects, not broad terms like story or world. Keep that setting text out of the player-facing opening."
 	} else {
 		instructions += "Do not return initialWorldbook."
 	}
