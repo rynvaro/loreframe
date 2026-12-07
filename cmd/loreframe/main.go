@@ -291,6 +291,9 @@ func run(ctx context.Context, cfg Config, logger *log.Logger) error {
 	} else {
 		logger.Printf("no built UI at %s; serving the API only on %s", cfg.WebDir, listener.Addr())
 	}
+	if cfg.SVGDiagnostics {
+		logger.Printf("SVG_DIAG_READY listen=%s", listener.Addr())
+	}
 	logger.Printf("loreframe listening on %s (database %s)", listener.Addr(), cfg.DatabasePath)
 	serveErr := serve(ctx, server, listener, 5*time.Second)
 	stopSweep()

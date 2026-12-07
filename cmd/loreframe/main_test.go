@@ -507,10 +507,11 @@ func (b *lockedBuffer) String() string {
 func TestRunRealSocketHostEnforcement(t *testing.T) {
 	dir := t.TempDir()
 	cfg := Config{
-		Addr:             "127.0.0.1:0",
-		DatabasePath:     filepath.Join(dir, "loreframe.db"),
-		AssetCatalogPath: filepath.Join("..", "..", "assets", "catalog.json"),
-		LLMBaseURL:       "https://api.openai.com/v1",
+		Addr:               "127.0.0.1:0",
+		DatabasePath:       filepath.Join(dir, "loreframe.db"),
+		AssetCatalogPath:   filepath.Join("..", "..", "assets", "catalog.json"),
+		LLMBaseURL:         "https://api.openai.com/v1",
+		CreatorDiagnostics: true,
 	}
 	logBuf := &lockedBuffer{}
 	logger := log.New(logBuf, "", log.LstdFlags)
@@ -552,6 +553,10 @@ func TestRunRealSocketHostEnforcement(t *testing.T) {
 		if port == 0 {
 			time.Sleep(50 * time.Millisecond)
 		}
+	}
+
+	if strings.Contains(logBuf.String(), "SVG_DIAG_READY") {
+		t.Error("Creator diagnostics alone must not enable SVG diagnostics")
 	}
 
 	client := &http.Client{Timeout: 5 * time.Second}
@@ -639,6 +644,7 @@ func TestRunServesSessionsOffline(t *testing.T) {
 		AssetCatalogPath: filepath.Join("..", "..", "assets", "catalog.json"),
 		LLMBaseURL:       "https://api.openai.com/v1",
 		WebDir:           webDir,
+		SVGDiagnostics:   true,
 	}
 	logBuf := &lockedBuffer{}
 	logger := log.New(logBuf, "", log.LstdFlags)
@@ -674,6 +680,9 @@ func TestRunServesSessionsOffline(t *testing.T) {
 		if port == 0 {
 			time.Sleep(50 * time.Millisecond)
 		}
+	}
+	if !strings.Contains(logBuf.String(), fmt.Sprintf("SVG_DIAG_READY listen=127.0.0.1:%d", port)) {
+		t.Error("startup did not confirm enabled SVG diagnostics and the actual bound address")
 	}
 	if !strings.Contains(logBuf.String(), "serving the built UI from") {
 		t.Errorf("startup log = %q, want the UI-serving line", logBuf.String())
