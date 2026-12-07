@@ -115,6 +115,7 @@ func NewServerWithOptions(svc *work.WorkService, catalog *assets.Catalog, db *sq
 		library:          opts.Library,
 		generator:        opts.Generator,
 		assetUpload:      make(chan struct{}, 2),
+		creatorActivity:  make(chan struct{}, 16),
 		db:               db,
 		allowedHosts:     hosts,
 		maxResponseBytes: MaxHTTPResponseBytes,
@@ -142,6 +143,7 @@ func (s *Server) registerSessionRoutes() {
 	s.mux.HandleFunc("/api/works/{id}/creator-sessions", s.handleCreatorSessions)
 	s.mux.HandleFunc("/api/creator-sessions/{id}", s.handleCreatorSession)
 	s.mux.HandleFunc("/api/creator-sessions/{id}/messages", s.handleCreatorMessages)
+	s.mux.HandleFunc("/api/creator-sessions/{id}/activity", s.handleCreatorActivity)
 	s.mux.HandleFunc("/api/play-sessions", s.handlePlaySessions)
 	s.mux.HandleFunc("/api/play-sessions/{id}", s.handlePlaySession)
 	s.mux.HandleFunc("/api/play-sessions/{id}/actions", s.handlePlayActions)

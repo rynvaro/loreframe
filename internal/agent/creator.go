@@ -100,6 +100,7 @@ type CreatorMessageRequest struct {
 	Input               string
 	Selection           *work.CreatorSelection
 	verifiedAssetChoice bool
+	activity            *creatorActivitySlot
 }
 
 // CreatorOutcomeKind distinguishes what a completed Run produced.
@@ -309,6 +310,9 @@ func (s *CreatorService) SendMessageRetained(ctx context.Context, req CreatorMes
 		return nil, nil, mapStartError(err)
 	}
 	ref := handle.Ref()
+	if req.activity != nil {
+		defer observeCreatorActivity(handle, req.activity, req.RequestID)()
+	}
 
 	// Wait is authoritative. It waits with the caller's context:
 	// it governs only the wait. A nil error returns the terminal

@@ -64,6 +64,7 @@ type Server struct {
 	library          *assets.Library
 	generator        *assets.Generator
 	assetUpload      chan struct{}
+	creatorActivity  chan struct{}
 	db               *sql.DB
 	allowedHosts     map[string]bool
 	maxResponseBytes int

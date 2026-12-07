@@ -42,6 +42,8 @@ import {
 } from "../api";
 import type { ResourceSelection } from "./domain/editor-contracts";
 
+export type CreatorActivityTarget = { sessionId: string; requestId: string };
+
 export type AssetOffer = {
   answer: CreatorMessageResponse;
   baseRevisionId: string;
@@ -109,6 +111,7 @@ type SubmitContext = Pick<CreatorConversationProps, "dirty" | "headBlocked" | "h
   "selection" | "canDispatchNewMessage" | "onDirtyGuard" | "onProposalSaved">;
 
 interface ConversationSnapshot {
+  activity: CreatorActivityTarget | null;
   sessionId: string | null;
   messages: AssistantMessage[];
   input: string;
@@ -122,7 +125,7 @@ interface ConversationSnapshot {
 
 export function createCreatorConversation({ client, workId, generation, onCreationRisk, onCleanupFailed }: CreationScope) {
   let state: ConversationSnapshot = {
-    sessionId: null, messages: [], input: "", pending: false, error: null, lostFrozen: null,
+    activity: null, sessionId: null, messages: [], input: "", pending: false, error: null, lostFrozen: null,
     creationLost: false, sessionGone: false, offline: false,
   };
   const listeners = new Set<() => void>();
@@ -146,7 +149,7 @@ export function createCreatorConversation({ client, workId, generation, onCreati
   const closeKnown = (id: string) => {
     if (closing?.id === id) return closing.promise;
     const promise = Promise.resolve().then(() => client.closeCreatorSession(id)).then(() => {
-      if (state.sessionId === id) change({ sessionId: null });
+      if (state.sessionId === id) change({ sessionId: null, activity: null });
     }).finally(() => {
       if (closing?.promise === promise) closing = null;
     });
@@ -229,6 +232,7 @@ export function createCreatorConversation({ client, workId, generation, onCreati
       setError("No creator session is open.");
       return false;
     }
+    change({ activity: { sessionId: id, requestId: frozen.requestId } });
     try {
       const response = await client.sendCreatorMessage(id, frozen);
       if (response.outcome === "proposal_saved" && response.proposalId) {
@@ -476,7 +480,7 @@ export function createCreatorConversation({ client, workId, generation, onCreati
           return;
         }
       }
-      change({ sessionId: null });
+      change({ sessionId: null, activity: null });
       setSessionGone(false);
       setLostFrozen(null);
       setCreationLost(false);
