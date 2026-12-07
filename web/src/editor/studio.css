@@ -108,13 +108,16 @@
 .studio-new-card button span { font-size: 1.6rem; }
 
 .studio-copilot .studio-thread {
-  min-height: 0;
-  flex: 1 1 auto;
+  min-block-size: 4rem;
+  flex: 1 0 4rem;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-inline: .3rem;
 }
-.studio-copilot .studio-composer { padding-top: .7rem; border-top: 1px solid var(--lf-border); min-width: 0; }
+.studio-copilot .studio-composer {
+  flex: none; padding-top: .7rem; border-top: 1px solid var(--lf-border); min-width: 0;
+}
+.studio-copilot .studio-composer textarea { max-block-size: 8rem; resize: vertical; }
 .studio-prompts p { font-size: .82rem; color: var(--lf-text-muted); margin: .2rem 0; }
 .studio-prompts .ed-button { font-size: .82rem; }
 .studio-thread .ed-chat-message { flex: none; min-width: 0; box-sizing: border-box; }
@@ -232,16 +235,24 @@
 .studio-advanced > summary { cursor: pointer; min-height: 2.75rem; align-content: center; font-weight: 650; }
 
 /* Current grounded options remain with the composer, outside the scrollable thread. */
-.studio-active-choices { min-width: 0; padding-block: .35rem; }
+.studio-active-choices {
+  min-inline-size: 0; min-block-size: 6.5rem; padding-block: .35rem;
+  display: flex; flex-direction: column; flex: 0 1 auto;
+}
+.studio-active-choices .lf-shelf { min-block-size: 0; display: flex; flex-direction: column; }
 .studio-active-choices h3 { margin-block: .25rem; font-size: 1rem; }
 .studio-active-choices .lf-story-grid {
   display: grid; grid-auto-flow: column; grid-template-columns: none;
-  grid-auto-columns: minmax(8.75rem, 12rem); gap: .5rem; overflow-x: auto;
+  grid-auto-columns: minmax(8.75rem, 12rem); gap: .5rem; align-items: start;
+  min-block-size: 3.5rem; max-block-size: clamp(7rem, 24dvh, 12rem); overflow: auto;
   margin-block: .25rem; padding: 0 .15rem .35rem;
 }
 .studio-active-choices .lf-catalog-preview { aspect-ratio: auto; height: 4rem; }
 .studio-active-choices .lf-catalog-preview img { width: 100%; height: 100%; object-fit: contain; }
+.studio-active-choices .lf-shelf-card-body :is(h4, p, button) { overflow-wrap: anywhere; }
+.studio-active-choices .lf-shelf-card-body h4 { margin-block: .2rem; font-size: .9rem; line-height: 1.3; }
 .studio-active-choices .lf-product-button { min-height: 2.75rem; white-space: normal; }
+.studio-composer-error { max-block-size: 4rem; overflow: auto; }
 
 /* Boards 05–07 share one workspace header, semantic surfaces and responsive rail. */
 .studio-work-header {
@@ -343,7 +354,10 @@
 }
 .studio-change-summary { margin: .4rem 0; padding-inline-start: 1.25rem; font-size: .9rem; }
 .studio-proposal-diff[open] .ed-diff { max-height: 17rem; overflow: auto; overscroll-behavior: contain; }
-.studio-compose-dock { flex: none; background: var(--lf-surface); border-radius: var(--lf-radius); }
+.studio-compose-dock {
+  display: flex; flex-direction: column; flex: 0 1 auto; min-block-size: 0; overflow-y: auto;
+  background: var(--lf-surface); border-radius: var(--lf-radius);
+}
 .studio-copilot { display: flex; flex-direction: column; min-width: 0; min-height: 0; box-sizing: border-box; height: clamp(28rem, calc(100dvh - 12rem), 60rem); }
 .studio-proposal-meta { display: flex; flex-wrap: wrap; gap: .35rem .65rem; align-items: center; color: var(--lf-text-muted); font-size: .8rem; }
 .studio-chat-proposal { margin-block-start: .55rem; }
@@ -385,7 +399,7 @@
 
 /* Use the space left after both real toolbars, not an estimated header height.
  * Very short viewports retain document scrolling so all controls stay reachable. */
-@media (min-width: 65.01rem) and (min-height: 36rem) {
+@media (min-width: 65.01rem) and (min-height: 42rem) {
   #root:has(> .ed-studio[data-viewport-workspace]) { height: 100dvh; display: flex; flex-direction: column; }
   #root:has(> .ed-studio[data-viewport-workspace]) > .lf-product-header { flex: none; }
   #root > .ed-studio[data-viewport-workspace] { min-height: 0; flex: 1; }
@@ -422,5 +436,18 @@
   .studio-context[data-view="advanced"] .studio-properties, .studio-advanced-fieldset { grid-column: 1; grid-row: auto; }
   .studio-versions { grid-template-columns: minmax(0, 1fr); }
   .studio-copilot { height: clamp(24rem, 70dvh, 52rem); }
+  .studio-copilot:has(.studio-active-choices, .studio-composer-error) { height: auto; }
+  .studio-copilot:has(.studio-active-choices, .studio-composer-error) .studio-thread {
+    flex: 0 1 auto; max-block-size: 36dvh;
+  }
   .studio-workspace-empty { min-height: 0; }
+}
+
+
+/* Below the viewport workspace's minimum height, let the document
+ * reach the whole composer and keep the nested transcript bounded. */
+@media (max-height: 41.99rem) {
+  .studio-copilot { height: auto; }
+  .studio-copilot .studio-thread { flex: 0 1 auto; max-block-size: 36dvh; }
+  .studio-compose-dock { overflow-y: visible; }
 }

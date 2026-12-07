@@ -690,6 +690,10 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
             />
   ) : null;
 
+  // A locally loaded head can still be the pre-mutation revision.
+  // Dirty and guided edits do not change which saved revision we know.
+  const savedPlayBlocked = busy || recovery.kind === "sync-required" ||
+    (recovery.kind === "unknown" && recovery.operation.kind !== "reject");
   const receiptLabel = notice && !error && recovery.kind === "none" ? revisionReceiptLabel(notice) : null;
   const revisionReceipt = notice && receiptLabel ? { notice, label: receiptLabel } : null;
 
@@ -711,7 +715,8 @@ export function Workbench({ navigation, sessionCleanup, initialWorkId, sharedCli
           onSave={() => void save()}
           onLibrary={requestLibrary}
           onHistory={() => switchWorkspaceView("versions")}
-          playHref={openWorkId && head ? playPath(openWorkId, head.revisionId) : undefined}
+          playHref={openWorkId && head && !savedPlayBlocked ? playPath(openWorkId, head.revisionId) : undefined}
+          savedPlayBlocked={savedPlayBlocked}
           onPreview={() => {
              if (!assetLockRef.current && pendingGuideRef.current === null) {
                if (view !== "preview") setWorkspacePreviewSource(null);

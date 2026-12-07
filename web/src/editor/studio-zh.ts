@@ -116,6 +116,8 @@ export const zhStudio: Readonly<Record<string, string>> = {
   "Open the saved version in a new tab.": "在新标签页打开已保存版本。",
   "Play saved (opens in a new tab)": "游玩已保存版本（在新标签页打开）",
   "Play this revision (opens in a new tab)": "游玩此版本（在新标签页打开）",
+  "Play saved unavailable while confirming the current version": "正在确认当前版本，暂不可试玩已保存版本",
+  "Confirm the current version before opening saved play.": "确认当前版本后即可试玩。",
   "Play saved": "游玩已保存版本",
   "Versions": "版本",
   "Editing context: {name}": "当前编辑对象：{name}",

@@ -226,13 +226,23 @@ test("a missing pinned revision never falls back to the latest version", async (
   await expect(page.getByRole("button", { name: "Start", exact: true })).toHaveCount(0);
 });
 
-test("Studio translates a committed-but-unread save and keeps the revision through locale change", async ({ page, request }) => {
-  const { workId } = await seed(request, "Unread head fixture");
+test("saved play waits for a committed but unread head and opens the reconciled revision", async ({ page, request }) => {
+  const { workId, revisionId } = await seed(request, "Unread head fixture");
+  const playMutations: string[] = [];
+  page.on("request", req => {
+    if (req.method() !== "GET" && new URL(req.url()).pathname.startsWith("/api/play-sessions")) playMutations.push(req.method());
+  });
   await page.goto("/studio");
   await openStudioWork(page, workId);
   await page.getByRole("button", { name: "Title", exact: true }).click();
   await page.getByRole("textbox", { name: "Title", exact: true }).fill("Committed by the server");
+  const savedPlay = page.getByRole("link", { name: /Play saved/ });
+  await expect(savedPlay).toHaveAttribute("href", `/play/${workId}?revision=${revisionId}`);
   let committed = "";
+  let releaseRead!: () => void;
+  let enteredRead!: () => void;
+  const readHeld = new Promise<void>(resolve => { releaseRead = resolve; });
+  const readStarted = new Promise<void>(resolve => { enteredRead = resolve; });
   let failedHeadRead = false;
   await page.route(`**/api/works/${workId}/revisions`, async route => {
     if (route.request().method() !== "POST") return route.continue();
@@ -240,20 +250,43 @@ test("Studio translates a committed-but-unread save and keeps the revision throu
     committed = (await response.json()).revisionId;
     await route.fulfill({ response });
   });
-  await page.route(`**/api/works/${workId}`, route => {
+  await page.route(`**/api/works/${workId}`, async route => {
     if (!committed || failedHeadRead) return route.continue();
     failedHeadRead = true;
+    enteredRead();
+    await readHeld;
     return route.fulfill({ status: 503, json: { error: { code: "execution_failed", message: "fixture read failure" } } });
   });
   await page.getByRole("button", { name: "Save", exact: true }).click();
+  const pendingPlay = page.getByRole("button", { name: "Play saved unavailable while confirming the current version" });
+  try {
+    await readStarted;
+    await expect(pendingPlay).toBeDisabled();
+    await expect(savedPlay).toHaveCount(0);
+  } finally {
+    releaseRead();
+  }
   await expect(page.getByText(/The save committed, but the current head could not be read/)).toBeVisible();
   expect(committed).toMatch(/^rev_/);
+  await expect(pendingPlay).toBeDisabled();
+  await expect(savedPlay).toHaveCount(0);
+  await page.getByRole("button", { name: "Versions", exact: true }).click();
+  const original = page.getByRole("listitem").filter({ hasText: "Unread head fixture" });
+  await original.getByRole("button", { name: "Inspect", exact: true }).click();
+  await expect(page.getByRole("link", { name: /Play this revision/ })).toHaveAttribute("href", `/play/${workId}?revision=${revisionId}`);
   await choosePreference(page, "Language", "zh-CN");
   await expect(page.getByText(/保存已提交，但无法读取当前版本/)).toBeVisible();
   await expect(page.getByRole("alert").filter({ hasText: committed })).toContainText("fixture read failure");
   await page.getByRole("button", { name: "重载当前版本", exact: true }).click();
   await expect(page.getByText(`已重载当前版本 ${committed}。`, { exact: true })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Committed by the server", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Committed by the server", exact: true }).first()).toBeVisible();
+  const currentPlay = page.getByRole("link", { name: "游玩已保存版本（在新标签页打开）", exact: true });
+  await expect(currentPlay).toHaveAttribute("href", `/play/${workId}?revision=${committed}`);
+  const [play] = await Promise.all([page.waitForEvent("popup"), currentPlay.click()]);
+  expect(new URL(play.url()).searchParams.get("revision")).toBe(committed);
+  await expect(play.getByRole("heading", { name: "Committed by the server", exact: true })).toBeVisible();
+  await expect(play.getByRole("region", { name: "Interactive player" })).toHaveCount(0);
+  expect(playMutations).toEqual([]);
 });
 
 test("AI Create identifies the current named resource and preserves draft text across views", async ({ page, request }) => {

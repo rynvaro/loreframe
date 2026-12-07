@@ -138,19 +138,21 @@ export function CreatorAssetChoiceCards({ answer, workId, sessionId, disabled, o
   return cards.length > 0 ? <section aria-label={copy.choices} className="lf-shelf">
     <h3>{copy.choices}</h3>
     <ul className="lf-story-grid">
-      {cards.map((choice, index) => <li className="lf-shelf-card" key={choice.catalogId}>
-        <div className="lf-catalog-preview">
-          <img src={workAssetImageURL(workId, choice.catalogId)} alt="" loading="lazy" />
-        </div>
-        <div className="lf-shelf-card-body">
-          <h4>{choice.name}</h4>
-          {choice.style && <p>{choice.style}</p>}
-          <button type="button" disabled={disabled} className="lf-product-button"
-            onClick={() => onChoose(choice.catalogId)}>{copy.pick}: {choice.name}
-            {cards.some((other, i) => i !== index && other.name === choice.name) ? ` (${index + 1})` : ""}
-          </button>
-        </div>
-      </li>)}
+      {cards.map((choice, index) => {
+        const disambiguator = cards.some((other, i) => i !== index && other.name === choice.name) ? ` (${index + 1})` : "";
+        return <li className="lf-shelf-card" key={choice.catalogId}>
+          <div className="lf-catalog-preview">
+            <img src={workAssetImageURL(workId, choice.catalogId)} alt="" loading="lazy" />
+          </div>
+          <div className="lf-shelf-card-body">
+            <h4>{choice.name}</h4>
+            {choice.style && <p>{choice.style}</p>}
+            <button type="button" disabled={disabled} className="lf-product-button"
+              aria-label={`${copy.pick}: ${choice.name}${disambiguator}`}
+              onClick={() => onChoose(choice.catalogId)}>{copy.pick}{disambiguator}</button>
+          </div>
+        </li>;
+      })}
     </ul>
   </section> : null;
 }

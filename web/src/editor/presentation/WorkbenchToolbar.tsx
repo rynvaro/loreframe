@@ -23,6 +23,7 @@ interface ToolbarProps {
   onLibrary: () => void;
   onHistory: () => void;
   playHref?: string;
+  savedPlayBlocked: boolean;
   onPreview: () => void;
   viewBlocked: boolean;
   versionsActive: boolean;
@@ -53,7 +54,7 @@ function RevisionReceipt({ receipt, onHistory, disabled, inVersions }: {
 
 export function WorkbenchToolbar(props: ToolbarProps) {
   const { works, openWorkId, openTitle, workSelectionBlocked, hasHead, dirty, isSaved, saving, saveBlocked, discardBlocked,
-    onSwitchWork, onNewWork, onSave, onDiscard, onLibrary, onHistory, playHref, onPreview, viewBlocked, versionsActive } = props;
+    onSwitchWork, onNewWork, onSave, onDiscard, onLibrary, onHistory, playHref, savedPlayBlocked, onPreview, viewBlocked, versionsActive } = props;
   const t = useStudioText();
   const workSelector = <>
     <label htmlFor="work-select">{t("Work:")} </label>
@@ -83,8 +84,12 @@ export function WorkbenchToolbar(props: ToolbarProps) {
       <button type="button" className="ed-button ed-button-primary" disabled={saveBlocked} onClick={onSave}>
         <Save aria-hidden size={16} /> {t(saving ? "Saving…" : "Save")}
       </button>
-      {playHref && <a className="ed-button studio-play-action" href={playHref} target="_blank" rel="noopener" aria-label={t("Play saved (opens in a new tab)")}
-        title={t("Open the saved version in a new tab.")}>
+      {savedPlayBlocked ? <button type="button" disabled className="ed-button studio-play-action"
+        aria-label={t("Play saved unavailable while confirming the current version")}
+        title={t("Confirm the current version before opening saved play.")}>
+        <ExternalLink aria-hidden size={16} /> {t("Play saved")}
+      </button> : playHref && <a className="ed-button studio-play-action" href={playHref} target="_blank" rel="noopener"
+        aria-label={t("Play saved (opens in a new tab)")} title={t("Open the saved version in a new tab.")}>
         <ExternalLink aria-hidden size={16} /> {t("Play saved")}
       </a>}
       <details className="studio-work-tools">

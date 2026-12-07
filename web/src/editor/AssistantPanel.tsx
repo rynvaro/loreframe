@@ -150,7 +150,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
           </label>
         </div>
         {error ? (
-          <p className="ed-status ed-status-error" role="alert">
+          <p className="ed-status ed-status-error studio-composer-error" role="alert" tabIndex={0}>
             {studioStatus(t, error)}
           </p>
         ) : null}
