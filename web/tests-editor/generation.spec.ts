@@ -166,3 +166,38 @@ test("Studio retains the generation recovery owner from the first held status re
   await expect(owner).toHaveCount(0);
   expect((await (await request.get(`${base}/${id}`)).json()).outcome).toEqual({ state: "cancelled" });
 });
+
+test("a generated image can be selected as a guided scene background and explicitly saved", async ({ page, request }) => {
+  const made = await request.post("/api/works", { data: {
+    requestId: randomUUID(), title: "Guided generator", opening: "Welcome.",
+    character: { name: "Mira", persona: "A guide." },
+  } });
+  expect(made.ok(), await made.text()).toBeTruthy();
+  const { workId, revisionId } = await made.json();
+  await page.goto(`/studio/works/${workId}`);
+  await page.getByRole("button", { name: "Add scene", exact: true }).click();
+  const guide = page.getByRole("region", { name: "Add scene", exact: true });
+  await guide.getByRole("button", { name: "Generate SVG", exact: true }).click();
+  const generator = guide.getByRole("region", { name: "Generate SVG" });
+  await generator.getByLabel("Image name").fill("Guided vector");
+  await generator.getByLabel("Drawing brief").fill("A quiet room.");
+  await generator.getByRole("button", { name: "Review generation", exact: true }).click();
+  await expect(guide.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
+  const generated = page.waitForResponse(r => r.url().endsWith(`/works/${workId}/asset-library/generations`) && r.ok());
+  await generator.getByRole("button", { name: "Confirm and generate" }).click();
+  const receipt = await (await generated).json();
+  const asset = receipt.outcome.asset.catalogId;
+  await guide.getByRole("searchbox").fill("Guided vector");
+  await guide.getByRole("button", { name: "Guided vector", exact: true }).click();
+  await guide.getByRole("button", { name: "Use this image", exact: true }).click();
+  await expect(page.locator(".studio-preview img.lf-scene-background")).toHaveAttribute("src", new RegExp(asset));
+  expect((await (await request.get(`/api/works/${workId}`)).json()).headRevisionId).toBe(revisionId);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator(".studio-preview")).toContainText("Saved preview");
+  const saved = (await (await request.get(`/api/works/${workId}`)).json()).headRevisionId;
+  const def = (await (await request.get(`/api/works/${workId}/revisions/${saved}`)).json()).definition;
+  const scene = (Object.values(def.pages) as { layout: { kind: string; aspectRatio: number; backgroundAssetId: string } }[])
+    .find(page => page.layout.kind === "scene")!;
+  expect(scene.layout.aspectRatio).toBe(1.6);
+  expect(def.assets[scene.layout.backgroundAssetId].catalogId).toBe(asset);
+});

@@ -205,7 +205,12 @@ export function PreviewPane({
   const pageId = selectedPageId ?? localPageId;
   const [sourceDefinition, setSourceDefinition] =
     useState<WorkDefinition | null>(null);
-  const [preview, setPreview] = useState<PreviewResponse | null>(null);
+  const [result, setResult] = useState<{ key: string; response: PreviewResponse } | null>(null);
+  const manualOperations = choice.kind === "manual" ? operationsText : undefined;
+  const manualBase = choice.kind === "manual" ? baseRevisionId : undefined;
+  const blockedManual = choice.kind === "manual" && manualBlocked;
+  const previewKey = JSON.stringify([workId, choice, pageId, manualBase, manualOperations]);
+  const preview = result?.key === previewKey && !blockedManual ? result.response : null;
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -229,13 +234,13 @@ export function PreviewPane({
     if (sourceChanged) {
       // Hide the obsolete view while the new source loads: the old
       // PageView must never sit under the new source label.
-      setPreview(null);
+      setResult(null);
       setError(null);
     }
     if (choice.kind === "manual" && manualBlocked) {
       // A manual preview omits invalid draft text: do not fetch
       // or render one while a field is invalid.
-      setPreview(null);
+      setResult(null);
       setError(null);
       setLoading(false);
       return;
@@ -289,7 +294,7 @@ export function PreviewPane({
           },
         );
         if (problem !== null) {
-          setPreview(null);
+          setResult(null);
           setError(problem);
           return;
         }
@@ -297,18 +302,22 @@ export function PreviewPane({
         // same source: the old failure must not linger next to
         // the fresh view.
         setError(null);
-        setPreview(response);
+        setResult({ key: previewKey, response });
       } catch (err) {
         if (cancelled) return;
-        setPreview(null);
+        setResult(null);
         setError(describeApiError(err));
       } finally {
         if (!cancelled) setLoading(false);
       }
     };
-    void run();
+    // Coalesce keystrokes. Each result is tied to its exact source,
+    // page and operation bytes before it can be displayed or clicked.
+    const timer = mode === "canvas" && choice.kind === "manual" ? window.setTimeout(() => { void run(); }, 120) : null;
+    if (timer === null) void run();
     return () => {
       cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
     };
     // choiceKey serializes the choice so the effect refires when the
     // source changes; operationsText is part of the manual source.
@@ -318,10 +327,11 @@ export function PreviewPane({
     workId,
     pageId,
     choiceKey,
-    baseRevisionId,
-    operationsText,
+    manualBase,
+    manualOperations,
     manualDefinition,
-    manualBlocked,
+    blockedManual,
+    mode,
   ]);
 
   // The page list, opening and default page come from the exact

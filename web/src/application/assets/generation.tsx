@@ -22,9 +22,10 @@ const refusalCodes: Partial<Record<string, Refusal>> = {
 const safeId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const safeAnchor = /^[\p{L}\p{N}][\p{L}\p{N}\p{M}_-]{0,63}$/u;
 
-export function AssetGeneration({ client, navigation, workId, storyTitle, onLocked, onUploaded }: {
+export function AssetGeneration({ client, navigation, workId, storyTitle, onLocked, onUploaded, manageDeparture = true, canStart }: {
   client: LoreFrameClient; navigation: Navigation; workId?: string; storyTitle?: string;
   onLocked: (locked: boolean) => void; onUploaded: (asset: LibraryAsset) => void;
+  manageDeparture?: boolean; canStart?: () => boolean;
 }) {
   const copy = useGenerationCopy();
   const fields = useAssetCopy();
@@ -43,10 +44,10 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
   const blocked = useRef(false);
   const generations = `${assetLibraryBase(workId)}/generations`;
 
-  useEffect(() => navigation.register({
+  useEffect(() => manageDeparture ? navigation.register({
     warnOnUnload: () => blocked.current,
     prepare: () => proceed => { if (!blocked.current) proceed(() => !blocked.current); },
-  }), [navigation]);
+  }) : undefined, [navigation, manageDeparture]);
 
   function syncLock() {
     const next = operationLocked.current || readingStatus.current;
@@ -61,6 +62,7 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
 
   function prepare(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (canStart?.() === false) return;
     const form = new FormData(event.currentTarget);
     const raw = (key: string) => String(form.get(key) ?? "");
     const text = (key: string) => raw(key).trim();
@@ -138,7 +140,7 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
   }
 
   function begin(draft: Draft) {
-    if (current.current) return;
+    if (current.current || canStart?.() === false) return;
     const id = newRequestId();
     const op = { id, request: freezeJson("POST", generations, id, { generationOperationId: id, ...draft }) };
     current.current = op;
@@ -237,7 +239,7 @@ export function AssetGeneration({ client, navigation, workId, storyTitle, onLock
     </div>}
     {!operation && !review && <form onSubmit={event => {
       event.preventDefault();
-      if (!safeId.test(recoverId)) return;
+      if (!safeId.test(recoverId) || canStart?.() === false) return;
       const op = { id: recoverId };
       current.current = op;
       setOperation(op);

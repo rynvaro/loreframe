@@ -1,9 +1,11 @@
+import { planScene } from "./guided-scene";
+import type { LibraryAsset } from "../../api";
 import {
   describeApiError, type AssetSummary, type ElementKind, type FrozenRequest, type LoreFrameClient,
 } from "../../api";
 import type { Operation } from "../operations";
 import type { AddKind, ResourceSelection } from "./editor-contracts";
-import { draftText, editDraft, removeDraftElement, makeResource, projectDraft } from "./draft";
+import { draftText, editDraft, editDraftBatch, removeDraftElement, makeResource, projectDraft } from "./draft";
 import { readHead, reloadHead, saveHead, refreshCommittedHead, type HeadCommands } from "./workbench-head";
 import { emptyScope, type EditorSnapshot } from "./workbench-state";
 import { describeHeadOperation, sameHeadOperation, type HeadOperation } from "./head-operation";
@@ -39,6 +41,15 @@ export class WorkbenchCoordinator {
       const draft = projectDraft(next.head, next.buffer, next.baseDefinition);
       next.workingDefinition = draft.workingDefinition;
       if (draft.draftError) next.error = draft.draftError;
+      const selectedPage = next.selection?.kind === "page" ? next.selection.id :
+        next.selection?.kind === "element" ? next.selection.pageId : null;
+      const definition = next.workingDefinition;
+      if (!next.formInvalid && next.workGen === previous.workGen && selectedPage &&
+          definition?.pages[definition.entryPageId] && !definition.pages[selectedPage] &&
+          previous.workingDefinition?.pages[selectedPage]) {
+        next.selection = { kind: "page", id: definition.entryPageId };
+        next.notice = "The selected page is no longer in this draft. Preview shows the entry page.";
+      }
     }
     if (next.buffer !== previous.buffer) next.operationsText = draftText(next.buffer);
     next.dirty = next.buffer.length > 0 || next.formInvalid;
@@ -219,6 +230,18 @@ export class WorkbenchCoordinator {
   onOperation = (op: Operation) => {
     if (this.state.editsBlocked) return;
     this.change({ ...editDraft(this.state, op), notice: null });
+  };
+
+  applyGuidedScene = (asset: LibraryAsset, pageId?: string) => {
+    const { openWorkId, workingDefinition, editsBlocked, formInvalid, staleDraft } = this.state;
+    if (!openWorkId || !workingDefinition || editsBlocked || formInvalid || staleDraft) return false;
+    const plan = planScene(workingDefinition, asset, openWorkId, pageId);
+    const next = plan && editDraftBatch(this.state, plan.operations);
+    if (!plan || !next) return false;
+    this.change({ ...next, selection: { kind: "page", id: plan.pageId },
+      // The same-page replacement must refresh clean local form fields.
+      formEpoch: this.state.formEpoch + 1, notice: null });
+    return true;
   };
 
   onRemoveElement = (pageId: string, elementId: string) => {

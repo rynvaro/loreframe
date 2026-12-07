@@ -104,6 +104,14 @@ export function editDraft(source: DraftSource, operation: Operation) {
   return { ...pinIfEmpty(source), buffer };
 }
 
+/** Commit a related batch in one coordinator publication against one base. */
+export function editDraftBatch(source: DraftSource, operations: readonly Operation[]) {
+  const buffer = operations.reduce(replaceBufferOp, source.buffer);
+  const projected = projectDraft(source.head, buffer, source.baseDefinition);
+  if (projected.draftError) return null;
+  return { ...pinIfEmpty(source), buffer };
+}
+
 export function removeDraftElement(source: DraftSource, pageId: string, elementId: string) {
   const base = source.buffer.length ? source.baseDefinition : source.head?.definition;
   const inBase = base?.pages[pageId]?.elements.some((element) => element.id === elementId);
