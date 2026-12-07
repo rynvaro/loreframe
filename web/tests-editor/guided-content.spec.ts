@@ -166,7 +166,7 @@ test("phone guide keyboard entry keeps its Chinese title through a theme change"
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
 });
 
-test("an unfinished guide on a clean story survives declined route and play departure", async ({ page, request }) => {
+test("an unfinished guide on a clean story survives opening saved play and declining route departure", async ({ page, request }) => {
   const response = await request.post("/api/works", { data: {
     requestId: randomUUID(), title: "Guide departure", opening: "Hello.", character: { name: "Mira", persona: "A guide." },
   } });
@@ -182,10 +182,12 @@ test("an unfinished guide on a clean story survives declined route and play depa
   expect(await page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })))).toBeTruthy();
 
   const prompt = page.getByRole("alertdialog");
-  await button(page, "Play saved").click();
-  await expect(prompt).toContainText("Discard the unfinished form before continuing?");
-  await expect(button(prompt, "Save and continue")).toHaveCount(0);
-  await button(prompt, "Cancel").click();
+  const [play] = await Promise.all([
+    page.waitForEvent("popup"),
+    page.getByRole("link", { name: /Play saved/ }).click(),
+  ]);
+  await expect(play.getByRole("button", { name: "Start", exact: true })).toBeVisible();
+  await expect(prompt).toHaveCount(0);
   await expect(chat.getByLabel("Page title")).toHaveValue("Unsubmitted chat");
 
   const assets = page.getByRole("link", { name: "Assets", exact: true });

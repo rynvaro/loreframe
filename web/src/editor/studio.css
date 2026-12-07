@@ -45,6 +45,7 @@
   border-color: var(--studio-accent);
 }
 .ed-studio .ed-button { min-height: 2.3rem; }
+.ed-studio a.ed-button { display: inline-flex; align-items: center; gap: .35rem; text-decoration: none; }
 .ed-studio .studio-play-action {
   background: var(--studio-tint);
   border-color: var(--studio-accent);

@@ -7,12 +7,12 @@ import type { CleanupFailure } from "../sessions/cleanup";
 import { useLocale } from "./locale";
 import type { Navigation } from "./navigation";
 
-export function SavedWorkEntry({ workId, client, navigation, onCleanupFailed }: {
-  workId: string; client: LoreFrameClient; navigation: Navigation; onCleanupFailed: (failure: CleanupFailure) => void;
+export function SavedWorkEntry({ workId, revisionId, client, navigation, onCleanupFailed }: {
+  workId: string; revisionId?: string; client: LoreFrameClient; navigation: Navigation; onCleanupFailed: (failure: CleanupFailure) => void;
 }) {
   const { copy } = useLocale();
   const t = usePlayText();
-  const [work, setWork] = useState<WorkSummary | null>(null);
+  const [work, setWork] = useState<Pick<WorkSummary, "title" | "headRevisionId"> | null>(null);
   const [problem, setProblem] = useState<{ start: boolean; detail: string } | null>(null);
   const [lookup, setLookup] = useState(0);
   const [launching, setLaunching] = useState(false);
@@ -25,13 +25,19 @@ export function SavedWorkEntry({ workId, client, navigation, onCleanupFailed }: 
 
   useEffect(() => {
     let current = true;
-    void client.getWork(workId).then(summary => {
+    const load = revisionId ? client.getRevision(workId, revisionId).then(revision => {
+      if (revision.workId !== workId || revision.revisionId !== revisionId) {
+        throw new Error("The saved version response did not match the selected version.");
+      }
+      return { title: revision.title, headRevisionId: revision.revisionId };
+    }) : client.getWork(workId);
+    void load.then(summary => {
       if (current) setWork(summary);
     }, error => {
       if (current) setProblem({ start: false, detail: describeApiError(error) });
     });
     return () => { current = false; explicitRead.current = null; };
-  }, [client, workId, lookup]);
+  }, [client, workId, revisionId, lookup]);
 
   // Preference changes do not replace either the guard or the play owner.
   useEffect(() => navigation.register({
@@ -53,8 +59,8 @@ export function SavedWorkEntry({ workId, client, navigation, onCleanupFailed }: 
     setLaunching(true);
     setProblem(null);
     try {
-      // Re-read and pin the authoritative head only on an explicit action.
-      const latest = await client.getWork(workId);
+      // A Studio link already pins a revision; gallery starts re-read the current head.
+      const latest = revisionId ? work : await client.getWork(workId);
       if (explicitRead.current !== request) return;
       live.current = request;
       setWork(latest);
@@ -81,7 +87,7 @@ export function SavedWorkEntry({ workId, client, navigation, onCleanupFailed }: 
       {work ? <>
         <p className="lf-player-kicker">{t("Interactive story")}</p>
         <h2>{work.title}</h2>
-        <p>{t("Start a new session from the latest saved revision.")}</p>
+        <p>{t(revisionId ? "Start a new session from this saved revision." : "Start a new session from the latest saved revision.")}</p>
       </> : null}
       {!work && !problem ? <p role="status">{copy.loadingWork}</p> : null}
       {problem ? <div role="alert">
@@ -109,6 +115,7 @@ export function SavedWorkEntry({ workId, client, navigation, onCleanupFailed }: 
       revisionId={launch.revisionId}
       storyTitle={work?.title}
       presentation="public"
+      pinned={Boolean(revisionId)}
       onClose={finish}
       onRestart={() => {
         finish();

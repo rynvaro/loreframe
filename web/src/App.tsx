@@ -46,7 +46,7 @@ function Product() {
           : route.kind === "draft" ? <StoryDraftEditor key={route.draftId} draftId={route.draftId} client={client} navigation={navigation} />
           : route.kind === "directCreate" ? <NewStory client={client} navigation={navigation} />
           : route.kind === "assets" ? <AssetLibrary client={client} navigation={navigation} />
-          : route.kind === "play" ? <SavedWorkEntry key={route.workId} workId={route.workId} client={client}
+          : route.kind === "play" ? <SavedWorkEntry key={`${route.workId}:${route.revisionId ?? ""}`} workId={route.workId} revisionId={route.revisionId} client={client}
             navigation={navigation} onCleanupFailed={cleanup.report} />
           : <h1>{copy.notFound}</h1>}
       </AppShell>}

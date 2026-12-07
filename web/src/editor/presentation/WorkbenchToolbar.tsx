@@ -1,4 +1,4 @@
-import { ArrowLeft, History, Play, Save } from "lucide-react";
+import { ArrowLeft, ExternalLink, History, Save } from "lucide-react";
 import { useStudioText } from "../studio-copy";
 import type { WorkSummary } from "../../api";
 
@@ -19,16 +19,15 @@ interface ToolbarProps {
   onDiscard: () => void;
   onLibrary: () => void;
   onHistory: () => void;
-  onPlay: () => void;
+  playHref?: string;
   onPreview: () => void;
-  playBlocked: boolean;
   viewBlocked: boolean;
   versionsActive: boolean;
 }
 
 export function WorkbenchToolbar(props: ToolbarProps) {
   const { works, openWorkId, openTitle, workSelectionBlocked, hasHead, dirty, isSaved, saving, saveBlocked, discardBlocked,
-    onSwitchWork, onNewWork, onSave, onDiscard, onLibrary, onHistory, onPlay, onPreview, playBlocked, viewBlocked, versionsActive } = props;
+    onSwitchWork, onNewWork, onSave, onDiscard, onLibrary, onHistory, playHref, onPreview, viewBlocked, versionsActive } = props;
   const t = useStudioText();
   const workSelector = <>
     <label htmlFor="work-select">{t("Work:")} </label>
@@ -58,10 +57,10 @@ export function WorkbenchToolbar(props: ToolbarProps) {
       <button type="button" className="ed-button ed-button-primary" disabled={saveBlocked} onClick={onSave}>
         <Save aria-hidden size={16} /> {t(saving ? "Saving…" : "Save")}
       </button>
-      <button type="button" className="ed-button studio-play-action" onClick={onPlay}
-        title={t("Show how the saved story plays.")} disabled={playBlocked}>
-        <Play aria-hidden size={16} /> {t("Play saved")}
-      </button>
+      {playHref && <a className="ed-button studio-play-action" href={playHref} target="_blank" rel="noopener" aria-label={t("Play saved (opens in a new tab)")}
+        title={t("Open the saved version in a new tab.")}>
+        <ExternalLink aria-hidden size={16} /> {t("Play saved")}
+      </a>}
       <details className="studio-work-tools">
         <summary>{t("Work tools")}</summary>
         <div className="studio-work-tools-body">

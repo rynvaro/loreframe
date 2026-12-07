@@ -6,11 +6,11 @@ export type Route =
   | { kind: "draft"; draftId: string }
   | { kind: "work"; workId: string }
   | { kind: "assets" }
-  | { kind: "play"; workId: string }
+  | { kind: "play"; workId: string; revisionId?: string }
   | { kind: "missing" };
 
 const workSegment = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-export function parseRoute(path: string): Route {
+export function parseRoute(path: string, search = ""): Route {
   if (path === "/") return { kind: "gallery" };
   if (path === "/studio") return { kind: "studio" };
   if (path === "/studio/new") return { kind: "create" };
@@ -23,7 +23,11 @@ export function parseRoute(path: string): Route {
   for (const [prefix, kind] of [["/play/", "play"], ["/studio/works/", "work"]] as const) {
     if (!path.startsWith(prefix)) continue;
     const workId = path.slice(prefix.length);
-    if (workSegment.test(workId)) return { kind, workId };
+    if (!workSegment.test(workId)) continue;
+    if (kind === "work") return { kind, workId };
+    const revisions = new URLSearchParams(search).getAll("revision");
+    if (!revisions.length) return { kind, workId };
+    if (revisions.length === 1 && workSegment.test(revisions[0])) return { kind, workId, revisionId: revisions[0] };
   }
   return { kind: "missing" };
 }
@@ -36,8 +40,9 @@ export function studioWorkPath(workId: string) {
   return `/studio/works/${encodeURIComponent(workId)}`;
 }
 
-export function playPath(workId: string) {
-  return `/play/${encodeURIComponent(workId)}`;
+export function playPath(workId: string, revisionId?: string) {
+  const path = `/play/${encodeURIComponent(workId)}`;
+  return revisionId === undefined ? path : `${path}?revision=${encodeURIComponent(revisionId)}`;
 }
 
 // One check per navigation intent. Its owner can reuse consent to an exact
@@ -75,7 +80,7 @@ export function createNavigation(browser: Window) {
   };
 
   let current: Entry = { index: indexOf(history.state) ?? 0, url: url() };
-  let route = parseRoute(location.pathname);
+  let route = parseRoute(location.pathname, location.search);
   let guard: DepartureGuard | null = null;
   let traversal: Traversal | null = null;
   let attemptId = 0;
@@ -83,7 +88,8 @@ export function createNavigation(browser: Window) {
 
   const commit = (entry: Entry) => {
     current = entry;
-    route = parseRoute(new URL(entry.url, location.origin).pathname);
+    const target = new URL(entry.url, location.origin);
+    route = parseRoute(target.pathname, target.search);
     listeners.forEach(listener => listener());
   };
   const ask = (
@@ -164,7 +170,7 @@ export function createNavigation(browser: Window) {
     },
     navigate(path: string) {
       const target = new URL(path, location.origin);
-      if (target.origin !== location.origin || parseRoute(target.pathname).kind === "missing") return;
+      if (target.origin !== location.origin || parseRoute(target.pathname, target.search).kind === "missing") return;
       const nextUrl = target.pathname + target.search + target.hash;
       if (traversal || nextUrl === current.url) return;
       ask(() => {

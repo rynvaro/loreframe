@@ -64,11 +64,15 @@ test("manual edit flow: create, edit, save, preview, history, restore, play", as
   await page.getByRole("button", { name: "Restore as new head" }).click();
   await expect(page.getByText(/Restored as new head revision/)).toBeVisible();
 
-  // Play entry starts a real play session from the restored head.
-  await page.getByRole("button", { name: "Inspect" }).first().click();
-  await page.getByRole("button", { name: "Play this revision" }).click();
-  await expect(page.getByText(/Play session /)).toBeVisible();
-  const player = page.getByRole("region", { name: "Interactive player" });
+  // History opens the selected older snapshot, not the restored head.
+  await page.getByRole("listitem").filter({ hasText: "The Quiet Bookshop, Revised" }).getByRole("button", { name: "Inspect" }).click();
+  const link = page.getByRole("link", { name: /Play this revision/ });
+  const href = await link.getAttribute("href");
+  const [play] = await Promise.all([page.waitForEvent("popup"), link.click()]);
+  await expect(play).toHaveURL(new URL(href!, page.url()).href);
+  await expect(play.getByRole("heading", { name: "The Quiet Bookshop, Revised" })).toBeVisible();
+  await play.getByRole("button", { name: "Start", exact: true }).click();
+  const player = play.getByRole("region", { name: "Interactive player" });
   await expect(player.getByText("Welcome.", { exact: false })).toBeVisible();
   await expect(player.getByLabel("Message to character")).toBeVisible();
 });

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { Archive, Clock3 } from "lucide-react";
+import { Archive, Clock3, ExternalLink } from "lucide-react";
+import { playPath } from "../application/navigation";
 import { studioStatus, useStudioText } from "./studio-copy";
 import { useRevisionHistory, type HistoryPanelProps } from "./use-revision-history";
 
@@ -7,7 +8,7 @@ export type { HistoryPanelProps } from "./use-revision-history";
 
 export function HistoryPanel(props: HistoryPanelProps & { renderPreview?: (revisionId: string) => ReactNode }) {
   const t = useStudioText();
-  const { headRevisionId, onPreviewRevision, onPlayRevision, busy, recoveryActive, retainedOperation } = props;
+  const { headRevisionId, onPreviewRevision, workId, busy, recoveryActive, retainedOperation } = props;
   const { revisions, revisionsHasMore, selected, error, pending, loading, loadMoreRevisions, inspect, requestRestore } = useRevisionHistory(props);
   return (
     <section className="studio-versions" aria-label={t("Versions")}>
@@ -73,12 +74,9 @@ export function HistoryPanel(props: HistoryPanelProps & { renderPreview?: (revis
               onClick={() => onPreviewRevision(selected.revisionId)}
             >
               {t("Preview this revision")}</button>
-            <button
-              type="button"
-              className="ed-button"
-              onClick={() => onPlayRevision(selected.revisionId)}
-            >
-              {t("Play this revision")}</button>
+            <a className="ed-button" href={playPath(workId, selected.revisionId)} target="_blank" rel="noopener" aria-label={t("Play this revision (opens in a new tab)")}>
+              <ExternalLink aria-hidden size={16} /> {t("Play this revision")}
+            </a>
             <button
               type="button"
               className="ed-button ed-button-primary"
