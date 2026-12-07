@@ -21,7 +21,8 @@ const (
 	MaxGenerationOperations = 1024
 	MaxGenerationAttempts   = 3
 	MaxActiveGenerations    = 2
-	generationTimeout       = 45 * time.Second
+	// Allow the isolated Run to reach its deadline and finish cleanup.
+	generationTimeout = 75 * time.Second
 )
 
 type GenerationConstraints struct {

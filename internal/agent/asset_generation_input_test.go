@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rynvaro/axiom/domain"
 	"github.com/rynvaro/loreframe/internal/assets"
@@ -33,6 +35,54 @@ func TestVectorRunFailureDistinguishesKernelDeadlines(t *testing.T) {
 		if got := errors.Is(vectorRunFailure(failure), context.DeadlineExceeded); got != tc.timedOut {
 			t.Errorf("%s: %q, deadline = %t, want %t", tc.code, tc.message, got, tc.timedOut)
 		}
+	}
+}
+
+type vectorDeadlineTransport func(*http.Request) (*http.Response, error)
+
+func (f vectorDeadlineTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestSVGGenerationAllowsSixtySecondModelInvocation(t *testing.T) {
+	f := newDiscoveryFixture(t, context.Background())
+	var modelBudget, attemptBudget time.Duration
+	transport := vectorDeadlineTransport(func(req *http.Request) (*http.Response, error) {
+		deadline, _ := req.Context().Deadline()
+		modelBudget = time.Until(deadline)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sseTextAnswer("No drawing submitted."))),
+		}, nil
+	})
+	rt, err := NewRuntime(ProviderConfig{
+		BaseURL: "http://127.0.0.1", ModelRef: "test-model",
+		HTTPClient: &http.Client{Transport: transport},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	produce := func(ctx context.Context, intent assets.GenerationIntent, publish assets.VectorPublisher) error {
+		deadline, _ := ctx.Deadline()
+		attemptBudget = time.Until(deadline)
+		return rt.GenerateVector(ctx, intent, publish)
+	}
+	generator := assets.NewGenerator(f.library, produce, nil, nil)
+	intent := assets.GenerationIntent{Brief: "Draw a circle.", Constraints: assets.GenerationConstraints{
+		Width: 64, Height: 64, Metadata: assets.Metadata{Name: "Circle", Role: "background"},
+	}}
+	// Use the actual context passed through the host and kernel instead
+	// of sleeping for a model timeout to check that neither cuts it short.
+	if status, err := generator.Generate(context.Background(), "", "", "svg-budget", intent); err != nil ||
+		status.Outcome.Failure != "no_valid_drawing" {
+		t.Fatalf("generation = %+v, %v", status, err)
+	}
+	if modelBudget <= 55*time.Second || modelBudget > 60*time.Second {
+		t.Errorf("model budget = %s, want about 60s", modelBudget)
+	}
+	if attemptBudget <= 70*time.Second || attemptBudget > 75*time.Second {
+		t.Errorf("host attempt budget = %s, want about 75s", attemptBudget)
 	}
 }
 

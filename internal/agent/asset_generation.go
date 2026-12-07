@@ -87,7 +87,8 @@ func (r *Runtime) GenerateVector(ctx context.Context, intent assets.GenerationIn
 	agent := domain.AgentDefinition{
 		ID: "loreframe-vector-generation", Instructions: instructions, ModelRef: r.cfg.ModelRef,
 		AllowedTools: []string{ToolGenerateAsset}, FailureHistoryPolicy: domain.FailureHistoryIsolate,
-		DefaultLimits: domain.RunLimits{MaxSteps: 6, Timeout: 40 * time.Second, InvocationTimeout: 30 * time.Second},
+		// Leave room for the drawing tool and the final model turn.
+		DefaultLimits: domain.RunLimits{MaxSteps: 6, Timeout: 70 * time.Second, InvocationTimeout: 60 * time.Second},
 	}
 	if err := ValidateInput(input); err != nil {
 		return err
