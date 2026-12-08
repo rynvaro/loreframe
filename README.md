@@ -111,23 +111,41 @@ standalone executable at `dist/loreframe`. SQLite data and model credentials
 remain external. See the [standalone deployment guide](docs/design/standalone-deployment.md)
 for configuration and verification.
 
-Configuration is environment based; the service never loads a `.env` file.
-`.env.example` lists the variables (loopback address, database path, LLM base
-URL, model and key) for reference. Either pass them inline:
+### Configure a model for AI features
+
+`make run-app` also works without a model: you can browse saved stories, use
+deterministic interactions, and edit manually. AI story setup, the Creator
+assistant, character replies, and AI SVG generation require a configured
+provider. A successful startup or `/healthz` check does not verify model access.
+
+| Environment variable | What to set |
+| --- | --- |
+| `LLM_BASE_URL` | Base URL of an OpenAI-compatible Chat Completions API, without `/chat/completions`. Defaults to `https://api.openai.com/v1`. |
+| `LLM_MODEL` | Exact model ID from the provider. Leave empty for model-free mode. Choose a model that supports tool calling for AI creation. |
+| `LLM_API_KEY` | API key for that provider. Leave empty only in model-free mode or for an endpoint that does not require authentication. |
+
+For example, to use [DeepSeek](https://api-docs.deepseek.com/), set these
+variables in the shell that starts Loreframe:
 
 ```sh
-LOREFRAME_ADDR=127.0.0.1:8080 LOREFRAME_DB_PATH=./data/loreframe.db make run-app
+export LLM_BASE_URL='https://api.deepseek.com'
+export LLM_MODEL='deepseek-flash'
+export LLM_API_KEY='replace-with-your-own-api-key'
+make run-app
 ```
 
-or export them first (`set -a; source .env; set +a`). Defaults work without
-live credentials; `LLM_API_KEY` may stay empty for local builds and tests that
-do not call a live provider. Frontend dependencies install from the lockfile
-(`npm ci`); intentional dependency updates use `npm install` outside the
-Makefile targets.
+For an already built standalone release, use the same three environment
+variables and replace `make run-app` with `./dist/loreframe` (or the path to
+the copied executable). After starting, send a message in a story's Creator
+Studio to verify the model connection. Restart Loreframe after changing the
+settings.
 
-For live AI features set `LLM_BASE_URL`, `LLM_MODEL` and `LLM_API_KEY`
-as required by your provider. Leave `LLM_MODEL` empty for model-free local
-work/action checks; creator and character dialogue require a configured model.
+The server reads only its process environment, not a `.env` file. For a
+source checkout, you can copy [`.env.example`](.env.example) to `.env`, edit
+the values, then run `set -a; . ./.env; set +a` before `make run-app`.
+Keep the API key server-side and out of Git. For the standalone release, leave
+the catalog and web directory overrides unset unless you want to replace the
+embedded files.
 
 Verification: run `make test`, `make vet`, `make lint`, `make web-build`
 and `CGO_ENABLED=0 go test -tags loreframe_embed ./...` for the standalone
